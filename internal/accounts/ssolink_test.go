@@ -62,6 +62,9 @@ func TestSSOLinkAndUnlink(t *testing.T) {
 	if res.StatusCode != http.StatusSeeOther {
 		t.Fatalf("link callback: %d", res.StatusCode)
 	}
+	if loc := res.Header.Get("Location"); loc != "/settings#sso" {
+		t.Errorf("link callback went to %q, want /settings#sso", loc)
+	}
 	if countAudit(t, e.s, "sso.link") != 1 {
 		t.Error("link not audited")
 	}

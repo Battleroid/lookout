@@ -143,6 +143,7 @@ func (s *Service) Register(r *web.Router) {
 	r.Handle(web.Route{Pattern: "POST /password/forgot", Access: web.AccessPublic, Handler: http.HandlerFunc(s.forgotSubmit)})
 	r.Handle(web.Route{Pattern: "GET /password/reset/{token}", Access: web.AccessPublic, Redact: true, Handler: http.HandlerFunc(s.resetPage)})
 	r.Handle(web.Route{Pattern: "POST /password/reset/{token}", Access: web.AccessPublic, Redact: true, Handler: http.HandlerFunc(s.resetSubmit)})
+	s.registerMe(r)
 	s.registerMFA(r)
 	s.registerSSO(r)
 }
@@ -268,6 +269,12 @@ const SiteName = "Lookout"
 // after the change is committed and never holds a transaction; a user with no
 // email, or mail turned off, gets nothing, and a failure is only logged.
 func (s *Service) notify(ctx context.Context, u User, kind string, d mail.Data) {
+	s.sendMail(ctx, u, kind, d)
+}
+
+// Notify is notify for other packages (the admin pages): call it after the
+// change is committed.
+func (s *Service) Notify(ctx context.Context, u User, kind string, d mail.Data) {
 	s.sendMail(ctx, u, kind, d)
 }
 

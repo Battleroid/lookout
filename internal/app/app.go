@@ -12,10 +12,12 @@ import (
 	"time"
 
 	"github.com/Battleroid/lookout/internal/accounts"
+	"github.com/Battleroid/lookout/internal/admin"
 	"github.com/Battleroid/lookout/internal/config"
 	"github.com/Battleroid/lookout/internal/db"
 	"github.com/Battleroid/lookout/internal/invites"
 	"github.com/Battleroid/lookout/internal/mail"
+	"github.com/Battleroid/lookout/internal/settings"
 	"github.com/Battleroid/lookout/internal/web"
 )
 
@@ -102,6 +104,8 @@ func New(cfg config.Config, log *slog.Logger, opts ...Option) (a *App, err error
 	acc.Register(rt)
 	inv := invites.New(invites.Deps{Cfg: cfg, Log: log, DB: d, Render: rd, Errors: errs, Accounts: acc, Mail: sender, Clock: o.clock})
 	inv.Register(rt)
+	admin.New(admin.Deps{Cfg: cfg, DB: d, Log: log, Render: rd, Errors: errs, Accounts: acc, Invites: inv, Mail: sender}).Register(rt)
+	settings.New(settings.Deps{Cfg: cfg, Log: log, Render: rd, Errors: errs, Accounts: acc}).Register(rt)
 	rt.SetAuthenticator(acc)
 	rt.Handle(web.Route{Pattern: "GET /{$}", Access: web.AccessReader, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rd.Page(w, r, http.StatusOK, "home/index", web.View{Path: r.URL.Path})

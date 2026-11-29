@@ -3,3 +3,8 @@
   font: 400 var(--pb-text-12)/16px var(--font-mono);
   color: var(--ink-muted);
 }
+
+.lk-meta {
+  font: 400 var(--pb-text-12)/16px var(--font-mono);
+  color: var(--ink-muted);
+}

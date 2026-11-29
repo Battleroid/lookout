@@ -139,7 +139,10 @@ func (s *Service) completeLink(w http.ResponseWriter, r *http.Request, st *oidcS
 	if err != nil {
 		return err
 	}
-	redirect(w, r, "/")
+	// Back to the account page's single sign-on section. web.SafeNext would
+	// drop the fragment, so the fixed, same-origin Location is set directly.
+	w.Header().Set("Cache-Control", "no-store")
+	http.Redirect(w, r, "/settings#sso", http.StatusSeeOther)
 	return nil
 }
 

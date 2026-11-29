@@ -198,3 +198,86 @@ func (m *Sessions) Sweep(ctx context.Context) error {
 		return err
 	})
 }
+
+// SessionInfo is one live session as the account page lists it.
+type SessionInfo struct {
+	ID         string    `json:"id"` // hex, as in Principal.SessionID
+	Current    bool      `json:"current"`
+	Method     string    `json:"method"`
+	IP         string    `json:"ip"`
+	UserAgent  string    `json:"userAgent"`
+	CreatedAt  time.Time `json:"createdAt"`
+	LastSeenAt time.Time `json:"lastSeenAt"`
+}
+
+// List returns uid's live sessions, newest first; current is the id of the
+// caller's own session.
+func (m *Sessions) List(ctx context.Context, uid, current string) ([]SessionInfo, error) {
+	now := db.Millis(m.now())
+	rows, err := m.db.R.QueryContext(ctx, `SELECT id, created_at, last_seen_at, coalesce(ip, ''), coalesce(user_agent, ''), method
+		FROM sessions WHERE user_id = ? AND expires_at > ? AND last_seen_at > ? ORDER BY created_at DESC, id`,
+		uid, now, now-SessionIdle.Milliseconds())
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := []SessionInfo{}
+	for rows.Next() {
+		var (
+			id            []byte
+			created, seen int64
+			si            SessionInfo
+		)
+		if err := rows.Scan(&id, &created, &seen, &si.IP, &si.UserAgent, &si.Method); err != nil {
+			return nil, err
+		}
+		m.mu.Lock()
+		if p, ok := m.pending[string(id)]; ok && p > seen {
+			seen = p
+		}
+		m.mu.Unlock()
+		si.ID = hex.EncodeToString(id)
+		si.Current = si.ID == current
+		si.CreatedAt, si.LastSeenAt = db.Time(created), db.Time(seen)
+		out = append(out, si)
+	}
+	return out, rows.Err()
+}
+
+// RevokeOwned ends session id (hex) when it belongs to uid; ErrNotFound
+// otherwise, so one user can't end another's.
+func (m *Sessions) RevokeOwned(ctx context.Context, uid, id string) error {
+	hash, err := hex.DecodeString(id)
+	if err != nil || len(hash) != 32 {
+		return ErrNotFound
+	}
+	return m.db.Tx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE id = ? AND user_id = ?`, hash, uid)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
+}
+
+// RevokeOthers ends every session of uid except keepID (hex) and returns how many.
+func (m *Sessions) RevokeOthers(ctx context.Context, uid, keepID string) (int, error) {
+	n := 0
+	err := m.db.Tx(ctx, func(tx *sql.Tx) error {
+		keep, err := hex.DecodeString(keepID)
+		if err != nil || len(keep) != 32 {
+			keep = []byte{}
+		}
+		res, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ? AND id != ?`, uid, keep)
+		if err != nil {
+			return err
+		}
+		c, _ := res.RowsAffected()
+		n = int(c)
+		return nil
+	})
+	return n, err
+}

@@ -1,0 +1,93 @@
+{{/* Admin users (internal/admin pages.go, js/admin.js). Data: .Users []userRow, .Invites pending invites, .MailEnabled, .MyEmail, .ReauthPassword, .Me. */}}
+{{define "content"}}{{template "admin.users" .Data}}<script type="module" src="{{asset "js/admin.js"}}"></script>{{end}}
+{{define "admin.users"}}<header class="pb-pagehead">
+  <h1 class="pb-pagehead__title" id="users-h">Users</h1>
+  <p class="pb-pagehead__desc">Everyone with an account. New people join by invite.</p>
+  <div class="pb-pagehead__actions">
+    {{if .MailEnabled}}<button type="button" class="pb-btn" data-mail-test><span class="pb-icon pb-icon--mail" aria-hidden="true"></span>Send a test mail</button>{{end}}
+    <button type="button" class="pb-btn pb-btn--primary" data-pb-open="#invite-dialog" data-invite-new><span class="pb-icon pb-icon--plus" aria-hidden="true"></span>Invite</button>
+  </div>
+</header>
+<div class="pb-notice" data-status="down" role="alert" data-admin-notice hidden><span class="pb-icon pb-icon--status-down" aria-hidden="true"></span><p class="pb-notice__title" data-admin-notice-text></p></div>
+{{if not .MailEnabled}}<div class="pb-notice" data-status="info" role="status" data-mail-off><span class="pb-icon pb-icon--status-info" aria-hidden="true"></span><p class="pb-notice__title">Mail isn't set up.</p><p class="pb-notice__body">An invite shows its link once, for you to hand over. Password reset by email is unavailable.</p></div>{{end}}
+<div class="pb-tablewrap">
+  <div class="pb-tablescroll" data-stack>
+    <table class="pb-table pb-table--compact" data-users-table aria-labelledby="users-h">
+      <thead><tr><th scope="col">User</th><th scope="col">Email</th><th scope="col">Role</th><th scope="col">Status</th><th scope="col">Two-factor</th><th scope="col">SSO</th><th scope="col" class="pb-num">Last sign-in</th><th scope="col" class="pb-cell-actions"><span class="pb-sr">Actions</span></th></tr></thead>
+      <tbody>{{range .Users}}
+        <tr data-user-row data-user-id="{{.ID}}" data-username="{{.Username}}" data-role="{{.Role}}" data-user-state="{{.Status}}"{{if .Self}} data-self{{end}}>
+          <td><span class="pb-table__name">{{.Username}}</span>{{if .Self}} <span class="pb-mono">you</span>{{end}}</td>
+          <td>{{if .Email}}<span class="pb-mono">{{.Email}}</span>{{else}}—{{end}}</td>
+          <td><span class="pb-pill{{if eq .Role "admin"}} pb-pill--yellow{{end}}" data-user-role-pill>{{.Role}}</span></td>
+          <td>{{if eq .Status "active"}}<span class="pb-badge" data-status="ok"><span class="pb-icon"></span>active</span>{{else}}<span class="pb-badge" data-status="paused"><span class="pb-icon"></span>{{.Status}}</span>{{end}}{{if .MustChangePassword}} <span class="pb-badge" data-status="warn"><span class="pb-icon"></span>temporary password</span>{{end}}</td>
+          <td>{{if .Factors.Any}}<span class="pb-badge" data-status="ok" data-mfa-state="on"><span class="pb-icon"></span>{{if .Factors.TOTP}}app{{end}}{{if and .Factors.TOTP .Factors.Passkeys}} + {{end}}{{if .Factors.Passkeys}}{{.Factors.Passkeys}} passkey(s){{end}}</span>{{else if .HasPassword}}<span class="pb-badge" data-status="paused" data-mfa-state="off"><span class="pb-icon"></span>off</span>{{else}}<span class="pb-badge" data-status="unknown" data-mfa-state="sso"><span class="pb-icon"></span>via SSO</span>{{end}}</td>
+          <td>{{if .HasSSO}}{{range $i, $n := .SSO}}{{if $i}}, {{end}}<span class="pb-mono" data-sso-identity>{{$n}}</span>{{end}}{{else}}—{{end}}</td>
+          <td class="pb-num pb-mono">{{with .LastLoginAt}}<time datetime="{{iso .}}">{{date .}}</time>{{else}}never{{end}}</td>
+          <td class="pb-cell-actions"><button type="button" class="pb-btn pb-btn--ghost pb-btn--icon pb-btn--sm" popovertarget="user-menu-{{.ID}}" aria-haspopup="menu" aria-label="More for {{.Username}}" data-user-actions><span class="pb-icon pb-icon--more" aria-hidden="true"></span></button>
+            <div class="pb-menu" id="user-menu-{{.ID}}" popover role="menu" data-align="end">
+              {{if eq .Role "admin"}}<button type="button" class="pb-menu__item" role="menuitem" data-user-set-role="reader"><span class="pb-icon pb-icon--user" aria-hidden="true"></span>Make reader</button>{{else}}<button type="button" class="pb-menu__item" role="menuitem" data-user-set-role="admin"><span class="pb-icon pb-icon--shield" aria-hidden="true"></span>Make admin</button>{{end}}
+              {{if and .Factors.Any (not .Self)}}<button type="button" class="pb-menu__item" role="menuitem" data-user-mfa-reset><span class="pb-icon pb-icon--key" aria-hidden="true"></span>Reset two-factor…</button>{{end}}
+              {{if not .Self}}<hr class="pb-menu__sep">
+              {{if eq .Status "active"}}<button type="button" class="pb-menu__item" role="menuitem" data-user-set-status="disabled"><span class="pb-icon pb-icon--lock" aria-hidden="true"></span>Disable</button>{{else}}<button type="button" class="pb-menu__item" role="menuitem" data-user-set-status="active"><span class="pb-icon pb-icon--unlock" aria-hidden="true"></span>Enable</button>{{end}}
+              <button type="button" class="pb-menu__item pb-menu__item--danger" role="menuitem" data-user-remove><span class="pb-icon pb-icon--trash" aria-hidden="true"></span>Remove…</button>{{end}}
+            </div></td>
+        </tr>{{end}}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<h2 id="invites-h">Pending invites</h2>
+{{if .Invites}}<div class="pb-tablewrap">
+  <div class="pb-tablescroll" data-stack>
+    <table class="pb-table pb-table--compact" data-invites-table aria-labelledby="invites-h">
+      <thead><tr><th scope="col">Email</th><th scope="col">Role</th><th scope="col">Invited by</th><th scope="col" class="pb-num">Expires</th><th scope="col" class="pb-cell-actions"><span class="pb-sr">Actions</span></th></tr></thead>
+      <tbody>{{range .Invites}}<tr data-invite-row data-invite-id="{{.ID}}" data-invite-email="{{.Email}}">
+        <td class="pb-mono">{{.Email}}</td>
+        <td><span class="pb-pill">{{.Role}}</span></td>
+        <td>{{if .CreatedByName}}{{.CreatedByName}}{{else}}—{{end}}</td>
+        <td class="pb-num pb-mono"><time datetime="{{iso .ExpiresAt}}">{{date .ExpiresAt}}</time></td>
+        <td class="pb-cell-actions"><button type="button" class="pb-btn pb-btn--sm" data-invite-revoke aria-label="Revoke the invite for {{.Email}}">Revoke</button></td>
+      </tr>{{end}}</tbody>
+    </table>
+  </div>
+</div>{{else}}<p class="pb-field__help" data-no-invites>No invites are waiting.</p>{{end}}
+
+<dialog class="pb-dialog pb-dialog--sm" id="invite-dialog" aria-labelledby="invite-title">
+<form method="dialog" data-invite-form>
+  <div class="pb-dialog__head"><div><h3 class="pb-dialog__title" id="invite-title">Invite someone</h3><p class="pb-dialog__sub">{{if .MailEnabled}}They get an email with a link that works once, for 7 days.{{else}}Mail isn't set up, so you get the link to hand over. It is shown once.{{end}}</p></div>
+    <button class="pb-btn pb-btn--ghost pb-btn--icon pb-btn--sm" value="cancel" formnovalidate aria-label="Close"><span class="pb-icon pb-icon--close"></span></button></div>
+  <div class="pb-dialog__body pb-form">
+    <div class="pb-field"><label class="pb-field__label" for="invite-email">Email address</label><span class="pb-input"><input id="invite-email" name="email" type="email" required autocomplete="off"></span></div>
+    <div class="pb-field"><label class="pb-field__label" for="invite-role">Role</label><span class="pb-select"><select id="invite-role" name="role"><option value="reader" selected>reader</option><option value="admin">admin</option></select></span></div>
+    <div class="pb-notice" data-status="down" role="alert" data-invite-err hidden><span class="pb-icon pb-icon--status-down" aria-hidden="true"></span><p class="pb-notice__title" data-invite-err-text></p></div>
+  </div>
+  <div class="pb-dialog__foot"><button class="pb-btn pb-btn--ghost" value="cancel" formnovalidate>Cancel</button><button class="pb-btn pb-btn--primary" value="go" data-invite-go>Send invite</button></div>
+</form>
+</dialog>
+
+<dialog class="pb-dialog" id="invite-link-dialog" aria-labelledby="invite-link-title">
+<form method="dialog">
+  <div class="pb-dialog__head"><div><h3 class="pb-dialog__title" id="invite-link-title">Invite link</h3><p class="pb-dialog__sub">Copy it now: it won't be shown again. It works once and expires in 7 days.</p></div></div>
+  <div class="pb-dialog__body pb-form">
+    <div class="pb-field"><label class="pb-field__label" for="invite-link">Link for <span data-invite-link-who></span></label><span class="pb-input"><span class="pb-icon pb-icon--link" aria-hidden="true"></span><input id="invite-link" class="pb-mono" readonly spellcheck="false" data-invite-link><button type="button" class="pb-input__action" data-copy-target="#invite-link"><span class="pb-icon pb-icon--copy" aria-hidden="true"></span>Copy</button></span></div>
+  </div>
+  <div class="pb-dialog__foot"><button class="pb-btn pb-btn--primary" value="done">Done</button></div>
+</form>
+</dialog>
+
+<dialog class="pb-dialog pb-dialog--sm" id="mfa-reset-dialog" aria-labelledby="mfa-reset-title">
+<form method="dialog" data-mfa-reset-form>
+  <div class="pb-dialog__head"><div><h3 class="pb-dialog__title" id="mfa-reset-title">Reset two-factor authentication?</h3><p class="pb-dialog__sub" data-mfa-reset-sub>Their authenticator app, passkeys and recovery codes stop working and they are signed out everywhere. Their password alone signs them in next time.</p></div>
+    <button class="pb-btn pb-btn--ghost pb-btn--icon pb-btn--sm" value="cancel" formnovalidate aria-label="Close"><span class="pb-icon pb-icon--close"></span></button></div>
+  <div class="pb-dialog__body pb-form">
+    {{if .ReauthPassword}}<p>Confirm it's you.</p>
+    <input type="text" name="username" autocomplete="username" hidden>
+    <div class="pb-field"><label class="pb-field__label" for="mr-current">Your password</label><span class="pb-input"><input id="mr-current" name="current" type="password" required autocomplete="current-password"></span></div>
+    <div class="pb-field"><label class="pb-field__label" for="mr-code">Your authenticator or recovery code</label><span class="pb-input"><input id="mr-code" class="pb-mono" name="code" maxlength="24" autocomplete="one-time-code" spellcheck="false"></span><p class="pb-field__help">Needed when you have two-factor on yourself.</p></div>
+    {{else}}<p>This needs a sign-in from the last 10 minutes.</p>{{end}}
+    <div class="pb-notice" data-status="down" role="alert" data-mfa-reset-err hidden><span class="pb-icon pb-icon--status-down" aria-hidden="true"></span><p class="pb-notice__title" data-mfa-reset-err-text></p></div>
+  </div>
+  <div class="pb-dialog__foot"><button class="pb-btn pb-btn--ghost" value="cancel" formnovalidate>Cancel</button><button class="pb-btn pb-btn--danger" value="go" data-mfa-reset-go>Reset two-factor</button></div>
+</form>
+</dialog>{{end}}

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/Battleroid/lookout/internal/auth"
 	"github.com/Battleroid/lookout/internal/version"
@@ -111,6 +112,9 @@ func (rd *Renderer) funcs() template.FuncMap {
 	return template.FuncMap{
 		"asset":   func(p string) (string, error) { return rd.assets.URL(p) },
 		"version": func() string { return version.Version },
-		"commit":  version.Short,
+		// date shows a time in UTC; the machine-readable form goes in datetime=.
+		"date":   func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") },
+		"iso":    func(t time.Time) string { return t.UTC().Format(time.RFC3339) },
+		"commit": version.Short,
 	}
 }

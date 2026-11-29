@@ -457,6 +457,50 @@ func (s *Store) Disable(ctx context.Context, uid string, actor Actor) error {
 	})
 }
 
+// Enable lets a disabled user sign in again.
+func (s *Store) Enable(ctx context.Context, uid string, actor Actor) error {
+	return s.db.Tx(ctx, func(tx *sql.Tx) error {
+		_, status, err := userStateTx(ctx, tx, uid)
+		if err != nil {
+			return err
+		}
+		if status == StatusActive {
+			return nil
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE users SET status = 'active', updated_at = ? WHERE id = ?`, db.Millis(s.now()), uid); err != nil {
+			return err
+		}
+		return auditTx(ctx, tx, actor, "user.enable", userTarget(uid), nil, s.now())
+	})
+}
+
+// OtherActiveAdmins counts the active admins besides uid.
+func (s *Store) OtherActiveAdmins(ctx context.Context, uid string) (int, error) {
+	var n int
+	err := s.db.R.QueryRowContext(ctx, `SELECT count(*) FROM users WHERE role = 'admin' AND status = 'active' AND id != ?`, uid).Scan(&n)
+	return n, err
+}
+
+// SetEmail changes uid's address (an empty email clears it). The address is
+// unverified afterwards, and the password-reset links mailed to the old one
+// die in the same transaction. ErrEmailTaken when another account has it.
+func (s *Store) SetEmail(ctx context.Context, uid, email string, actor Actor) error {
+	return mapConstraint(s.db.Tx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE users SET email = ?, email_verified_at = NULL, updated_at = ? WHERE id = ?`,
+			nullStr(email), db.Millis(s.now()), uid)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNotFound
+		}
+		if err := s.RevokeResetChallengesTx(ctx, tx, uid); err != nil {
+			return err
+		}
+		return auditTx(ctx, tx, actor, "user.email_change", userTarget(uid), nil, s.now())
+	}))
+}
+
 // Remove deletes a user; their sessions, identities and factors go with them.
 // The last active admin can't be removed (ErrLastAdmin).
 func (s *Store) Remove(ctx context.Context, uid string, actor Actor) error {
