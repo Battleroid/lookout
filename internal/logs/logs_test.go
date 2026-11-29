@@ -3,6 +3,7 @@ package logs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"strconv"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Battleroid/lookout/internal/sources/httpx"
 	"github.com/Battleroid/lookout/internal/sources/loki"
 )
 
@@ -180,23 +182,24 @@ func TestFetchLimitClamp(t *testing.T) {
 }
 
 func TestSinceAfter(t *testing.T) {
+	base := t0.Add(-time.Minute).UnixNano()
 	var es []loki.Entry
 	for i := 1; i <= 600; i++ {
-		es = append(es, entry(int64(i), "l"))
+		es = append(es, entry(base+int64(i), "l"))
 	}
 	l := &stubLoki{streams: []loki.Stream{{Labels: map[string]string{}, Entries: es}}}
 	s := newSvc(l)
-	lines, err := s.Since(context.Background(), Query{Stack: "shop", Limit: 1000}, 100)
+	lines, err := s.Since(context.Background(), Query{Stack: "shop", Limit: 1000}, base+100)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !l.fwd || l.lastLim != 500 || l.lastFrom.UnixNano() != 100 {
+	if !l.fwd || l.lastLim != 500 || l.lastFrom.UnixNano() != base+100 {
 		t.Fatalf("fwd=%v lim=%d from=%v", l.fwd, l.lastLim, l.lastFrom)
 	}
-	if len(lines) != 500 || lines[0].NS != "101" || lines[499].NS != "600" {
+	if len(lines) != 500 || lines[0].NS != strconv.FormatInt(base+101, 10) || lines[499].NS != strconv.FormatInt(base+600, 10) {
 		t.Fatalf("%d %s %s", len(lines), lines[0].NS, lines[len(lines)-1].NS)
 	}
-	lines, _ = s.Since(context.Background(), Query{Stack: "shop"}, 600)
+	lines, _ = s.Since(context.Background(), Query{Stack: "shop"}, base+600)
 	if len(lines) != 0 {
 		t.Fatalf("%d", len(lines))
 	}
@@ -229,19 +232,34 @@ func TestErrorRate(t *testing.T) {
 				t.Errorf("point %d = %v", i, v)
 			}
 		default:
-			if !math.IsNaN(v) {
-				t.Errorf("point %d = %v, want NaN", i, v)
+			if v != 0 {
+				t.Errorf("point %d = %v, want 0", i, v)
 			}
 		}
 	}
 	if l.queries[0] != `sum(count_over_time({compose_project="shop",level="error"}[1m]))` {
 		t.Fatal(l.queries[0])
 	}
-	// No series at all: all NaN.
-	l2 := &stubLoki{}
-	ser, err = newSvc(l2).ErrorRate(context.Background(), "shop", end)
-	if err != nil || len(ser.Points) != 60 || !math.IsNaN(ser.Points[30]) {
+	// A success with no series at all: 60 zeros, not NaN.
+	ser, err = newSvc(&stubLoki{}).ErrorRate(context.Background(), "shop", end)
+	if err != nil || len(ser.Points) != 60 {
 		t.Fatalf("%v %v", ser, err)
+	}
+	for i, v := range ser.Points {
+		if v != 0 {
+			t.Fatalf("point %d = %v", i, v)
+		}
+	}
+	// An error is the down signal, not zeros.
+	if ser, err = newSvc(&stubLoki{err: errors.New("loki: down")}).ErrorRate(context.Background(), "shop", end); err == nil || len(ser.Points) != 0 {
+		t.Fatalf("%v %v", ser, err)
+	}
+	// Callers get a copy of the cached points.
+	s2 := newSvc(&stubLoki{})
+	a, _ := s2.ErrorRate(context.Background(), "shop", end)
+	a.Points[3] = 99
+	if b, _ := s2.ErrorRate(context.Background(), "shop", end); b.Points[3] != 0 {
+		t.Fatal("cache shares the points slice")
 	}
 }
 
@@ -317,4 +335,84 @@ func TestDisabled(t *testing.T) {
 	if _, err := s.LogQL(Query{Stack: "x"}); !errors.Is(err, ErrDisabled) {
 		t.Error(err)
 	}
+}
+
+func TestSinceClampsCursor(t *testing.T) {
+	now := t0
+	e := entry(now.Add(-5*time.Second).UnixNano(), "recent")
+	l := &stubLoki{streams: []loki.Stream{{Labels: map[string]string{}, Entries: []loki.Entry{
+		entry(now.Add(-2*time.Hour).UnixNano(), "ancient"),
+		entry(now.Add(-30*time.Minute).UnixNano(), "stale"),
+		entry(now.Add(-9*time.Minute).UnixNano(), "nine"), e,
+	}}}}
+	s := newSvc(l)
+	for _, tc := range []struct {
+		name   string
+		cursor int64
+		from   time.Duration // expected start, relative to now
+		first  string
+	}{
+		{"none", 0, -10 * time.Second, "recent"},
+		{"negative", -5, -10 * time.Second, "recent"},
+		{"one", 1, -10 * time.Minute, "nine"},
+		{"stale 2h", now.Add(-2 * time.Hour).UnixNano(), -10 * time.Minute, "nine"},
+		{"future", now.Add(time.Hour).UnixNano(), -10 * time.Second, "recent"},
+		{"in range", now.Add(-9*time.Minute - time.Second).UnixNano(), -9*time.Minute - time.Second, "nine"},
+	} {
+		lines, err := s.Since(context.Background(), Query{Stack: "shop"}, tc.cursor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := l.lastFrom.Sub(now); got != tc.from {
+			t.Errorf("%s: start %v, want %v", tc.name, got, tc.from)
+		}
+		if len(lines) == 0 || lines[0].Line != tc.first {
+			t.Errorf("%s: %+v", tc.name, lines)
+		}
+		for _, ln := range lines {
+			if ln.Line == "ancient" || ln.Line == "stale" {
+				t.Errorf("%s replayed %q", tc.name, ln.Line)
+			}
+		}
+	}
+}
+
+type tooLargeLoki struct {
+	stubLoki
+	limits []int
+}
+
+func (s *tooLargeLoki) QueryRange(ctx context.Context, q string, a, b time.Time, limit int) (loki.QueryRangeResult, error) {
+	s.limits = append(s.limits, limit)
+	if limit > 250 {
+		return loki.QueryRangeResult{}, fmt.Errorf("loki: %w", httpx.ErrTooLarge)
+	}
+	return loki.QueryRangeResult{Streams: []loki.Stream{{Entries: []loki.Entry{entry(1, "ok")}}}}, nil
+}
+
+func TestFetchRetriesTooLarge(t *testing.T) {
+	l := &tooLargeLoki{}
+	lines, err := New(l, nil).Fetch(context.Background(), Query{Stack: "shop", Limit: 1000})
+	if err != nil || len(lines) != 1 || len(l.limits) != 2 || l.limits[1] != 250 {
+		t.Fatalf("%v %v %v", lines, err, l.limits)
+	}
+	l = &tooLargeLoki{}
+	if _, err := New(l, nil).Fetch(context.Background(), Query{Stack: "shop", Limit: 2000 * 4}); err != nil {
+		t.Fatal(err) // clamped to 1000, then 250 succeeds
+	}
+	// Still too large after the retry: the sentinel comes back.
+	always := &alwaysLarge{}
+	if _, err := New(always, nil).Fetch(context.Background(), Query{Stack: "shop", Limit: 1000}); !errors.Is(err, httpx.ErrTooLarge) || always.n != 2 {
+		t.Fatalf("%v n=%d", err, always.n)
+	}
+}
+
+type alwaysLarge struct {
+	stubLoki
+	n int
+}
+
+func (s *alwaysLarge) QueryRange(context.Context, string, time.Time, time.Time, int) (loki.QueryRangeResult, error) {
+	s.n++
+	return loki.QueryRangeResult{}, fmt.Errorf("loki: %w", httpx.ErrTooLarge)
 }

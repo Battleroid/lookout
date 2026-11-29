@@ -54,8 +54,9 @@ func NewSources(cfg config.Config, log *slog.Logger) (*Sources, error) {
 		s.Readings = r
 	}
 	if sc.Loki != "" {
-		// Lines are capped after the read, so the body cap must fit a full
-		// page of oversized lines.
+		// Lines are capped after the read, so the body cap bounds the raw
+		// page. A page over 16 MiB fails with a too-large error;
+		// logs.Service.Fetch retries once with a quarter of the limit.
 		s.Logs = logs.New(loki.New(sc.Loki, httpx.New(sourceTimeout, 16<<20)), time.Now)
 	}
 	if sc.Alertmanager != "" {

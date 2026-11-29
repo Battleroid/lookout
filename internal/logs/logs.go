@@ -6,6 +6,7 @@ package logs
 
 import (
 	"context"
+	"errors"
 	"math"
 	"sort"
 	"strconv"
@@ -15,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Battleroid/lookout/internal/readings"
+	"github.com/Battleroid/lookout/internal/sources/httpx"
 	"github.com/Battleroid/lookout/internal/sources/loki"
 )
 
@@ -31,6 +33,9 @@ const (
 	rateTimeout  = 5 * time.Second
 	ratePoints   = 60
 	rateCacheMax = 256
+
+	sinceFresh  = 10 * time.Second
+	sinceMaxAge = 10 * time.Minute
 )
 
 // allowedLabels are the stream labels a Line carries. compose_project is
@@ -96,6 +101,11 @@ func (s *Service) Fetch(ctx context.Context, q Query) ([]Line, error) {
 	}
 	limit := min(max(q.Limit, 1), MaxFetch)
 	res, err := s.c.QueryRange(ctx, logql, q.From, q.To, limit)
+	if errors.Is(err, httpx.ErrTooLarge) && limit > 1 {
+		// The page of lines outgrew the body cap: retry once with a quarter.
+		limit = max(limit/4, 1)
+		res, err = s.c.QueryRange(ctx, logql, q.From, q.To, limit)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -106,8 +116,11 @@ func (s *Service) Fetch(ctx context.Context, q Query) ([]Line, error) {
 	return lines, nil
 }
 
-// Since returns the oldest lines (at most 500) strictly after afterNS, oldest
-// first, up to q.To (now when zero). It ignores q.From and q.Limit.
+// Since returns the oldest lines (at most 500) strictly after the cursor
+// afterNS, oldest first, up to q.To (now when zero). It ignores q.From and
+// q.Limit. The cursor comes from a client, so it is clamped: a missing (<= 0)
+// or future cursor starts 10s ago, and a stale one starts no earlier than 10
+// minutes ago.
 func (s *Service) Since(ctx context.Context, q Query, afterNS int64) ([]Line, error) {
 	if s == nil {
 		return nil, ErrDisabled
@@ -119,6 +132,12 @@ func (s *Service) Since(ctx context.Context, q Query, afterNS int64) ([]Line, er
 	end := q.To
 	if end.IsZero() {
 		end = s.now()
+	}
+	now := s.now()
+	if afterNS <= 0 || afterNS > now.UnixNano() {
+		afterNS = now.Add(-sinceFresh).UnixNano()
+	} else {
+		afterNS = max(afterNS, now.Add(-sinceMaxAge).UnixNano())
 	}
 	res, err := s.c.QueryRangeForward(ctx, logql, time.Unix(0, afterNS), end, MaxSince)
 	if err != nil {
@@ -177,7 +196,9 @@ func capLine(s string) string {
 }
 
 // ErrorRate returns the stack's error-level lines per minute over the hour
-// ending at end: 60 points, oldest first, NaN where Loki returned no point.
+// ending at end: 60 points, oldest first. Loki omits steps with no matching
+// lines, so on success every point it didn't return is 0; only an error
+// means the source is down.
 // Results are cached per stack for 15s, failures included, and concurrent
 // callers share one query that is not bound to any caller's context.
 func (s *Service) ErrorRate(ctx context.Context, stack string, end time.Time) (readings.Series, error) {
@@ -196,7 +217,7 @@ func (s *Service) ErrorRate(ctx context.Context, stack string, end time.Time) (r
 	if e.have && s.now().Sub(e.at) < rateCacheTTL {
 		ser, err := e.series, e.err
 		s.mu.Unlock()
-		return ser, err
+		return cloneSeries(ser), err
 	}
 	f := e.flight
 	if f == nil {
@@ -207,10 +228,18 @@ func (s *Service) ErrorRate(ctx context.Context, stack string, end time.Time) (r
 	s.mu.Unlock()
 	select {
 	case <-f.done:
-		return f.series, f.err
+		return cloneSeries(f.series), f.err
 	case <-ctx.Done():
 		return readings.Series{}, ctx.Err()
 	}
+}
+
+// cloneSeries copies the points, so a caller can't edit the cached series.
+func cloneSeries(s readings.Series) readings.Series {
+	if s.Points == nil {
+		return s
+	}
+	return readings.Series{Points: append([]float64(nil), s.Points...)}
 }
 
 // sweepLocked drops expired entries that have no fetch in flight.
@@ -245,9 +274,6 @@ func (s *Service) queryRate(ctx context.Context, stack string, end time.Time) (r
 		return readings.Series{}, err
 	}
 	pts := make([]float64, ratePoints)
-	for i := range pts {
-		pts[i] = math.NaN()
-	}
 	if len(m.Series) > 0 {
 		for _, p := range m.Series[0].Points {
 			i := int(math.Round(p.T.Sub(start).Minutes()))
