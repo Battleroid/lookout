@@ -6,6 +6,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
+	"mime"
 	"net/http"
 )
 
@@ -45,17 +46,22 @@ func (c *CSRF) Valid(sessionID, token string) bool {
 // unsafeMethod reports whether a method changes state.
 func unsafeMethod(m string) bool {
 	switch m {
-	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
 		return false
 	}
 	return true
 }
 
 // requestToken is the token a request presents: the X-CSRF-Token header, else
-// the csrf form field. Callers must have applied the body limits first.
+// the csrf form field, read only from a urlencoded body so that a multipart or
+// large-body route can never trigger a form parse here. Callers must have
+// applied the body limits first.
 func requestToken(r *http.Request) string {
 	if t := r.Header.Get("X-CSRF-Token"); t != "" {
 		return t
+	}
+	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/x-www-form-urlencoded" {
+		return ""
 	}
 	return r.PostFormValue("csrf")
 }

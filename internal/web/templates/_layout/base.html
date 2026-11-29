@@ -12,9 +12,6 @@ styles, scripts or handlers anywhere (templates_test.go).
   <a class="pb-menu__item" role="menuitem" href="/settings"><span class="pb-icon pb-icon--settings" aria-hidden="true"></span>Settings</a>
   {{if .P.IsAdmin}}<a class="pb-menu__item" role="menuitem" href="/admin"><span class="pb-icon pb-icon--shield" aria-hidden="true"></span>Admin</a>{{end}}
   <hr class="pb-menu__sep">
-  <div class="pb-menu__label">Theme</div>
-  {{template "theme.switch"}}
-  <hr class="pb-menu__sep">
   <form method="post" action="/logout"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" class="pb-menu__item pb-menu__item--danger" role="menuitem"><span class="pb-icon pb-icon--log-out" aria-hidden="true"></span>Sign out</button></form>
 </div>{{end}}
 {{define "base"}}<!doctype html>
@@ -45,7 +42,7 @@ styles, scripts or handlers anywhere (templates_test.go).
   <header class="pb-shell__head">
     <button type="button" class="pb-shell__navbtn" data-nav-toggle aria-expanded="false" aria-controls="nav" aria-label="Menu"><span class="pb-icon pb-icon--menu" aria-hidden="true"></span></button>
     <a class="pb-brand" href="/"><span class="pb-brand__mark" aria-hidden="true">L</span>{{.Site}}</a>
-    <div class="pb-shell__tools">{{if .P}}{{template "user.menu" .}}{{else}}{{template "theme.switch"}}{{end}}</div>
+    <div class="pb-shell__tools">{{template "theme.switch"}}{{if .P}}{{template "user.menu" .}}{{end}}</div>
   </header>
   <nav class="pb-shell__nav" id="nav" aria-label="Main">
     <ul class="pb-nav">

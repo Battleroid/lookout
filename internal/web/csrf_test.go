@@ -165,7 +165,7 @@ func TestFooterHiddenSignedOut(t *testing.T) {
 		t.Error("signed-out page shows signed-in chrome")
 	}
 	in := do(homeRouter(t, &auth.Principal{Username: "ann", Role: auth.RoleAdmin, SessionID: "s1"}), "GET", "/", "").Body.String()
-	for _, want := range []string{version.Version, `<meta name="csrf-token" content="` + NewCSRF(testSecret).Token("s1") + `"`, `action="/logout"`, `name="csrf"`, "/admin", "/settings"} {
+	for _, want := range []string{version.Version, `<meta name="csrf-token" content="` + NewCSRF(testSecret).Token("s1") + `"`, `action="/logout"`, `name="csrf" value="` + NewCSRF(testSecret).Token("s1") + `"`, "/admin", "/settings"} {
 		if !strings.Contains(in, want) {
 			t.Errorf("signed-in page lacks %q", want)
 		}
@@ -181,7 +181,24 @@ func TestLibJSSendsCSRF(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(b), "X-CSRF-Token") {
-		t.Fatal("lib.js does not send X-CSRF-Token")
+	for _, want := range []string{"X-CSRF-Token", "new URL(", "target.origin !== location.origin", "data.error.message"} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("lib.js lacks %q", want)
+		}
+	}
+}
+
+func TestCSRFFieldOnlyFromUrlencoded(t *testing.T) {
+	p := &auth.Principal{Role: auth.RoleReader, SessionID: "sess1"}
+	r, c := csrfRouter(p)
+	req := httptest.NewRequest("POST", "/act", strings.NewReader("csrf="+c.Token("sess1")))
+	req.Header.Set("Content-Type", "text/plain")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != 403 {
+		t.Fatalf("token in a non-form body: %d", w.Code)
+	}
+	if w := do(r, "TRACE", "/act", ""); w.Code == 204 {
+		t.Fatal("TRACE passed")
 	}
 }
