@@ -4,7 +4,7 @@ Lookout is read-only observability for the Docker Compose stacks on one host. Te
 
 ## Status
 
-Milestone 1 of 8: the scaffold and release pipeline. The binary serves a Patchbay-styled hello page, a healthcheck and its version, and the image is built and published by CI. Sources, auth and the real pages arrive in later milestones; design notes and milestone plans are kept privately by the maintainer.
+Milestone 2 of 8: accounts and sign-in (password, TOTP, passkeys, SSO) and optional mail, on top of the scaffold and release pipeline. Sources and the real pages arrive in later milestones; design notes and milestone plans are kept privately by the maintainer.
 
 ## Quick start
 
@@ -18,6 +18,32 @@ make help     # every target
 ```
 
 See [CLAUDE.md](CLAUDE.md) for the layout and development rules.
+
+## Signing in
+
+Lookout has its own accounts. Roles are `admin` and `reader`. Passwords, TOTP, passkeys and SSO through your Gitea (any OIDC provider) are supported. Mail is optional.
+
+First run:
+
+1. Set `LOOKOUT_BASE_URL` and `LOOKOUT_SECRET_KEY` (see [deploy/compose.yml](deploy/compose.yml)) and start the container.
+2. While there are no users, Lookout writes a setup token to `<data>/setup-token` (mode 0600; `/data/setup-token` in the container). The log only says where it was written, never the token. It is valid for 30 minutes and works once; a restart within that time keeps the same token, and a later restart replaces an expired one.
+3. Read it with `docker exec lookout cat /data/setup-token`, open `https://lookout.example.com/setup`, paste it and create the first admin. The file is deleted and `/setup` then answers 404.
+4. Sign in. With the default `LOOKOUT_REQUIRE_MFA=all` you are asked to set up a second factor (TOTP or a passkey) for password sign-ins.
+5. Invite other people from the admin pages. They arrive as `reader`. Without mail, the invite link is shown to you once.
+
+Recovery and bootstrap from the host (passwords are read from stdin only, never from arguments):
+
+```sh
+printf '%s\n' "$PASSWORD" | docker exec -i lookout lookout admin create-user --username alice --email alice@example.com --admin --password-stdin
+printf '%s\n' "$PASSWORD" | docker exec -i lookout lookout admin reset-password --username alice --password-stdin
+docker exec lookout lookout admin reset-mfa --username alice
+docker exec lookout lookout admin set-role --username alice --role reader
+docker exec lookout lookout admin list-users
+```
+
+`create-user` and `reset-password` make the user change that password at the next sign-in unless you pass `--keep-password`. The last active admin can never be demoted, disabled or removed, by any path.
+
+Mail is optional. Set `LOOKOUT_SMTP_HOST` and `LOOKOUT_SMTP_FROM` to enable invites by email, password-reset links and security notices. SSO is optional too; see the allowlist advice in [docs/configuration.md](docs/configuration.md) (prefer `sub:<id>` entries).
 
 ## Configuration
 
