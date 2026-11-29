@@ -65,7 +65,21 @@ func TestCheckSources(t *testing.T) {
 	if strings.Contains(out, "127.0.0.1") {
 		t.Errorf("down line leaks an address:\n%s", out)
 	}
+	if code, _, _ := runCS("--timeout", "6m"); code != 2 {
+		t.Errorf("--timeout 6m: exit %d, want 2", code)
+	}
 	if code, _, _ := runCS("--bogus"); code != 2 {
 		t.Errorf("bad flag: exit %d, want 2", code)
+	}
+}
+
+func TestCheckSourcesInterrupted(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var out, errb bytes.Buffer
+	env := map[string]string{"LOOKOUT_BASE_URL": "https://l.example", "LOOKOUT_SECRET_KEY": strings.Repeat("k", 32), "LOOKOUT_DOCKER_HOST": "tcp://127.0.0.1:1"}
+	code := run(ctx, []string{"check-sources"}, strings.NewReader(""), &out, &errb, envMap(env))
+	if code != 1 || !strings.Contains(errb.String(), "interrupted") || strings.Contains(errb.String(), "timed out") {
+		t.Fatalf("exit %d: %s", code, errb.String())
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"time"
 
 	"github.com/Battleroid/lookout/internal/inventory"
 	"github.com/Battleroid/lookout/internal/web"
@@ -23,7 +24,7 @@ type stackSummary struct {
 
 type stacksResponse struct {
 	Loading bool           `json:"loading"`
-	BuiltAt any            `json:"built_at,omitempty"`
+	BuiltAt *time.Time     `json:"built_at,omitempty"`
 	Stacks  []stackSummary `json:"stacks"`
 }
 
@@ -61,7 +62,7 @@ func registerInventoryAPI(rt *web.Router, inv *inventory.Inventory) {
 		snap := inv.Snapshot()
 		out := stacksResponse{Loading: snap.BuiltAt.IsZero(), Stacks: []stackSummary{}}
 		if !out.Loading {
-			out.BuiltAt = snap.BuiltAt
+			out.BuiltAt = &snap.BuiltAt
 		}
 		for _, s := range snap.Stacks {
 			out.Stacks = append(out.Stacks, summarize(s))

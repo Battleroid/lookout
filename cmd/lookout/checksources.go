@@ -15,6 +15,9 @@ import (
 	"github.com/Battleroid/lookout/internal/inventory"
 )
 
+// maxCheckTimeout bounds --timeout.
+const maxCheckTimeout = 5 * time.Minute
+
 var errSourcesDown = errors.New("one or more sources are down")
 
 // checkSources builds the inventory once and prints one line per source. It
@@ -31,6 +34,9 @@ func checkSources(ctx context.Context, args []string, stdout, stderr io.Writer, 
 	if fs.NArg() > 0 || *timeout <= 0 {
 		return usageError{"check-sources takes only --dump and --timeout"}
 	}
+	if *timeout > maxCheckTimeout {
+		return usageError{"--timeout must be at most 5m"}
+	}
 	cfg, err := config.Load(getenv)
 	if err != nil {
 		return err
@@ -40,11 +46,15 @@ func checkSources(ctx context.Context, args []string, stdout, stderr io.Writer, 
 	if err != nil {
 		return err
 	}
+	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, *timeout)
 	defer cancel()
 	src.Prime()
 	src.Inv.BuildOnce(ctx)
 	snap := src.Inv.Snapshot()
+	if parent.Err() != nil {
+		return errors.New("check-sources: interrupted")
+	}
 	if snap.BuiltAt.IsZero() {
 		return errors.New("check-sources: timed out before the first build finished")
 	}

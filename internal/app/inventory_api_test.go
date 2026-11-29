@@ -142,3 +142,44 @@ func TestHomeNoticeListsDownSources(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+// A default test server must reach nothing real: only an unreachable Docker
+// host is configured.
+func TestNewServerSourcesAreHermetic(t *testing.T) {
+	s := testutil.NewServer(t)
+	c := s.SignIn(t, s.CreateUser(t, "ann", "reader").ID)
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		_, body := s.Get(t, c, "/api/sources")
+		var v struct {
+			Loading bool
+			Sources []struct{ Name, State string }
+		}
+		_ = json.Unmarshal([]byte(body), &v)
+		if !v.Loading {
+			for _, st := range v.Sources {
+				want := "disabled"
+				if st.Name == "docker" {
+					want = "down"
+				}
+				if st.State != want {
+					t.Errorf("source %s is %s, want %s", st.Name, st.State, want)
+				}
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("inventory never built")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestStacksAPIMFAPending(t *testing.T) {
+	s := testutil.NewServer(t, testutil.Env("REQUIRE_MFA", "all"))
+	c := s.SignIn(t, s.CreateUser(t, "ann", "reader").ID)
+	res, body := s.Get(t, c, "/api/stacks")
+	if res.StatusCode != 403 || !strings.Contains(body, "mfa_required") {
+		t.Fatalf("%d %s", res.StatusCode, body)
+	}
+}

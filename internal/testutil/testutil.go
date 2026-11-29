@@ -159,6 +159,9 @@ func NewServer(t testing.TB, opts ...Option) *Server {
 		"LOOKOUT_SECRET_KEY":  SecretKey,
 		"LOOKOUT_DATA_DIR":    t.TempDir(),
 		"LOOKOUT_REQUIRE_MFA": "off",
+		// Hermetic: never the real Docker socket. Other sources stay unset;
+		// FakeSources points them at the synthetic world.
+		"LOOKOUT_DOCKER_HOST": "tcp://127.0.0.1:1",
 	}}
 	for _, o := range opts {
 		o(s)
