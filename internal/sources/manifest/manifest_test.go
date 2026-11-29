@@ -1,17 +1,17 @@
 package manifest
 
 import (
-	"fmt"
-	"sync"
-	"syscall"
-	"time"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
+	"time"
 )
 
 const validShop = `{
