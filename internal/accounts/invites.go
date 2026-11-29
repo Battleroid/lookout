@@ -14,9 +14,6 @@ import (
 	"errors"
 	"net/http"
 	"time"
-
-	"github.com/coreos/go-oidc/v3/oidc"
-	"golang.org/x/oauth2"
 )
 
 // ErrInviteInvalid is an invite token that is unknown, used, revoked or
@@ -66,20 +63,15 @@ func (s *Service) StartInviteSSO(w http.ResponseWriter, r *http.Request, token s
 		s.d.Errors.NotFound(w, r)
 		return
 	}
-	st := oidcState{
-		State:    randomString(),
-		Nonce:    randomString(),
-		Verifier: oauth2.GenerateVerifier(),
-		Invite:   token,
-		Expires:  s.oidc.now().Add(oidcStateTTL).Unix(),
+	if ok, wait := s.allow(s.lim.oidc, r); !ok {
+		s.tooMany(w, r, wait)
+		return
 	}
-	p, err := s.oidc.discover(r.Context())
+	u, err := s.beginOIDC(w, r, oidcState{Invite: token})
 	if err != nil {
 		s.oidcUnavailable(w, r, err)
 		return
 	}
-	s.setOIDCCookie(w, s.oidc.seal(st))
-	u := s.oidc.oauth(p).AuthCodeURL(st.State, oidc.Nonce(st.Nonce), oauth2.S256ChallengeOption(st.Verifier))
 	w.Header().Set("Cache-Control", "no-store")
 	http.Redirect(w, r, u, http.StatusFound) // #nosec G710 -- the authorize URL comes from the configured issuer's discovery document
 }
@@ -122,7 +114,7 @@ func (s *Service) completeInviteSSO(w http.ResponseWriter, r *http.Request, st *
 	switch {
 	case errors.Is(err, ErrInviteInvalid):
 		return errInviteGone
-	case errors.Is(err, ErrIdentityTaken):
+	case errors.Is(err, ErrIdentityTaken), errors.Is(err, ErrUserLinked):
 		return ssoFail(http.StatusConflict, "This "+s.d.Cfg.OIDC.Name+" account is already linked to an account here. Sign in with it instead.")
 	case err != nil:
 		return err

@@ -187,7 +187,7 @@ func TestOIDCAllowlist(t *testing.T) {
 		t.Fatalf("alice: %+v %v", u, ok)
 	}
 
-	for _, tc := range []struct{ name, user string }{{"not listed", "mallory"}, {"case differs", "Alice"}, {"empty", ""}} {
+	for _, tc := range []struct{ name, user string }{{"not listed", "mallory"}, {"case differs", "Alice"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := userCount(t, s)
 			p.SetUser(oidctest.User{Subject: "99-" + tc.user, PreferredUsername: tc.user})
@@ -202,7 +202,6 @@ func TestOIDCAllowlist(t *testing.T) {
 		})
 	}
 
-	// A missing preferred_username falls back to nickname; the stub sends none.
 	p.SetUser(oidctest.User{Subject: "11", PreferredUsername: "bob"})
 	if res, _ := ssoFlow(t, s, s.Client(), "/login/sso"); res.StatusCode != http.StatusSeeOther {
 		t.Errorf("bob: %d", res.StatusCode)
@@ -599,5 +598,140 @@ func TestOIDCInvite(t *testing.T) {
 	}
 	if signedIn(t, s, c) {
 		t.Error("dana's session survived the refusal")
+	}
+}
+
+func TestOIDCNicknameIsNotAName(t *testing.T) {
+	p := oidctest.New(t)
+	s := ssoServer(t, p, "alice")
+	s.CreateUser(t, "first", auth.RoleAdmin)
+	p.SetUser(oidctest.User{Subject: "5", Nickname: "alice"}) // free text: never an identity
+	c := s.Client()
+	res, body := ssoFlow(t, s, c, "/login/sso")
+	if res.StatusCode != http.StatusBadRequest || !strings.Contains(body, msgDidntComplete) {
+		t.Fatalf("%d", res.StatusCode)
+	}
+	if _, ok := userNamed(t, s, "alice"); ok || userCount(t, s) != 1 || signedIn(t, s, c) {
+		t.Error("an account or session came from a nickname")
+	}
+}
+
+func TestOIDCSubEntry(t *testing.T) {
+	p := oidctest.New(t)
+	s := ssoServer(t, p, "sub:42,sub:")
+	s.CreateUser(t, "first", auth.RoleAdmin)
+	p.SetUser(oidctest.User{Subject: "42", PreferredUsername: "whoever"})
+	c := s.Client()
+	if res, _ := ssoFlow(t, s, c, "/login/sso"); res.StatusCode != http.StatusSeeOther || !signedIn(t, s, c) {
+		t.Fatalf("sub 42: %d", res.StatusCode)
+	}
+	// Renamed at the provider: still the same subject, still in.
+	p.SetUser(oidctest.User{Subject: "42", PreferredUsername: "renamed"})
+	c2 := s.Client()
+	if res, _ := ssoFlow(t, s, c2, "/login/sso"); res.StatusCode != http.StatusSeeOther || !signedIn(t, s, c2) {
+		t.Fatalf("sub 42 renamed: %d", res.StatusCode)
+	}
+	for _, sub := range []string{"43", "4"} { // another sub, and a prefix of the listed one
+		p.SetUser(oidctest.User{Subject: sub, PreferredUsername: "whoever"})
+		if res, _ := ssoFlow(t, s, s.Client(), "/login/sso"); res.StatusCode != http.StatusForbidden {
+			t.Errorf("sub %s: %d", sub, res.StatusCode)
+		}
+	}
+	if userCount(t, s) != 2 {
+		t.Errorf("%d users", userCount(t, s))
+	}
+}
+
+// A plain entry trusts a name the provider's users choose, so the first
+// subject to use it keeps it.
+func TestOIDCNameBoundToSubject(t *testing.T) {
+	p := oidctest.New(t)
+	logs := &testutil.LogBuffer{}
+	s := ssoServer(t, p, "alice", testutil.LogTo(logs))
+	s.CreateUser(t, "first", auth.RoleAdmin)
+	p.SetUser(oidctest.User{Subject: "1", PreferredUsername: "alice"})
+	if res, _ := ssoFlow(t, s, s.Client(), "/login/sso"); res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("sub 1: %d", res.StatusCode)
+	}
+	p.SetUser(oidctest.User{Subject: "2", PreferredUsername: "alice"})
+	c := s.Client()
+	res, body := ssoFlow(t, s, c, "/login/sso")
+	if res.StatusCode != http.StatusBadRequest || !strings.Contains(body, msgDidntComplete) {
+		t.Fatalf("sub 2: %d", res.StatusCode)
+	}
+	if _, ok := userNamed(t, s, "alice-2"); ok || userCount(t, s) != 2 || signedIn(t, s, c) {
+		t.Error("a second account or a session came from a bound name")
+	}
+	if countAudit(t, s, "sso.refused") != 1 {
+		t.Error("refusal not audited")
+	}
+	if !strings.Contains(logs.String(), "allowlisted name already bound to another subject") {
+		t.Error("refusal not logged")
+	}
+	// Sub 1 still signs in.
+	p.SetUser(oidctest.User{Subject: "1", PreferredUsername: "alice"})
+	if res, _ := ssoFlow(t, s, s.Client(), "/login/sso"); res.StatusCode != http.StatusSeeOther {
+		t.Errorf("sub 1 again: %d", res.StatusCode)
+	}
+}
+
+func TestOIDCNeverMergesLocalAccounts(t *testing.T) {
+	t.Run("same username", func(t *testing.T) {
+		for _, local := range []string{"ann", "Ann"} { // the case alone doesn't make it free
+			t.Run(local, func(t *testing.T) {
+				p := oidctest.New(t)
+				s := ssoServer(t, p, "ann")
+				createUser(t, s, local, "", auth.RoleReader)
+				p.SetUser(oidctest.User{Subject: "9", PreferredUsername: "ann"})
+				c := s.Client()
+				ssoFlow(t, s, c, "/login/sso")
+				if u, ok := userNamed(t, s, "ann-2"); !ok || !signedIn(t, s, c) {
+					t.Fatalf("not signed in as ann-2: %+v", u)
+				}
+				lu, _ := userNamed(t, s, local)
+				if ids, _ := s.App.Accounts().Store().Identities(context.Background(), lu.ID); len(ids) != 0 {
+					t.Error("local account got an identity")
+				}
+			})
+		}
+	})
+	t.Run("same verified email", func(t *testing.T) {
+		p := oidctest.New(t)
+		s := ssoServer(t, p, "remote")
+		createUser(t, s, "local", "shared@example.com", auth.RoleReader)
+		p.SetUser(oidctest.User{Subject: "10", PreferredUsername: "remote", Email: "shared@example.com", EmailVerified: true})
+		c := s.Client()
+		ssoFlow(t, s, c, "/login/sso")
+		u, ok := userNamed(t, s, "remote")
+		if !ok || !signedIn(t, s, c) {
+			t.Fatal("not signed in as remote")
+		}
+		if u.Email != "" {
+			t.Errorf("new account took an address in use: %q", u.Email)
+		}
+		lu, _ := userNamed(t, s, "local")
+		if ids, _ := s.App.Accounts().Store().Identities(context.Background(), lu.ID); len(ids) != 0 {
+			t.Error("linked by email")
+		}
+	})
+}
+
+func TestOIDCBadIDToken(t *testing.T) {
+	for _, fault := range []string{"iss", "aud", "expired", "sig"} {
+		t.Run(fault, func(t *testing.T) {
+			p := oidctest.New(t)
+			s := ssoServer(t, p, "alice")
+			s.CreateUser(t, "first", auth.RoleAdmin)
+			p.SetUser(oidctest.User{Subject: "10", PreferredUsername: "alice"})
+			p.Fault = fault
+			c := s.Client()
+			res, body := ssoFlow(t, s, c, "/login/sso")
+			if res.StatusCode != http.StatusBadRequest || !strings.Contains(body, msgDidntComplete) {
+				t.Fatalf("%d", res.StatusCode)
+			}
+			if s.Cookie(c) != "" || userCount(t, s) != 1 {
+				t.Error("a session or an account came from a bad token")
+			}
+		})
 	}
 }

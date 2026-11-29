@@ -99,7 +99,7 @@ func (s *Service) completeLink(w http.ResponseWriter, r *http.Request, st *oidcS
 	if p == nil || st.User == "" || p.UserID != st.User || p.SessionID != st.Session {
 		return ssoFail(http.StatusForbidden, "Linking "+name+" was started by another sign-in. Start again from your account page.")
 	}
-	if !s.allowedUsername(prof.Username) {
+	if !allowedAny(s, prof) {
 		return &ssoError{http.StatusForbidden, "Your " + name + " account isn't allowed to sign in here.", "link: username not allowed"}
 	}
 	ident, err := s.store.IdentityBySubject(ctx, prof.Provider, prof.Subject)
@@ -120,7 +120,10 @@ func (s *Service) completeLink(w http.ResponseWriter, r *http.Request, st *oidcS
 		return auditTx(ctx, tx, RequestActor(r), "sso.link", userTarget(p.UserID),
 			map[string]any{"provider": prof.Provider, "subject": prof.Subject}, now)
 	})
-	if errors.Is(err, ErrIdentityTaken) {
+	switch {
+	case errors.Is(err, ErrIdentityTaken):
+		return ssoFail(http.StatusConflict, "That "+name+" account is already linked to another account here.")
+	case errors.Is(err, ErrUserLinked):
 		return ssoFail(http.StatusConflict, "Your account already has a "+name+" account linked. Unlink it first.")
 	}
 	if err != nil {
@@ -135,7 +138,7 @@ var ErrLastSignIn = errors.New("accounts: the only way to sign in")
 
 // ssoUnlink handles POST /api/me/sso/unlink {"provider"?, Proof}: the
 // identity from that provider (the configured one when empty) is removed, if
-// the account still signs in another way (a password, or another identity).
+// the account still signs in another way (a password, a passkey, or another identity).
 // 204; 404 when nothing is linked; 409 for the last way in.
 func (s *Service) ssoUnlink(w http.ResponseWriter, r *http.Request) {
 	u, _, provider, ok := s.ssoUserProof(w, r)
@@ -145,7 +148,13 @@ func (s *Service) ssoUnlink(w http.ResponseWriter, r *http.Request) {
 	if provider == "" && s.oidc != nil {
 		provider = s.oidc.issuer
 	}
-	err := s.unlinkIdentity(r.Context(), u, provider, RequestActor(r))
+	f, err := s.store.Factors(r.Context(), u.ID)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	// A passkey signs in without a password, so it is a way in too.
+	err = s.unlinkIdentity(r.Context(), u, provider, f.Passkeys > 0, RequestActor(r))
 	switch {
 	case errors.Is(err, ErrNotFound):
 		s.apiError(w, r, http.StatusNotFound, "No single sign-on account is linked.")
@@ -161,7 +170,7 @@ func (s *Service) ssoUnlink(w http.ResponseWriter, r *http.Request) {
 
 // unlinkIdentity removes u's identity from provider, unless it is the
 // account's only way to sign in (ErrLastSignIn). ErrNotFound when there is none.
-func (s *Service) unlinkIdentity(ctx context.Context, u User, provider string, actor Actor) error {
+func (s *Service) unlinkIdentity(ctx context.Context, u User, provider string, hasPasskey bool, actor Actor) error {
 	return s.d.DB.Tx(ctx, func(tx *sql.Tx) error {
 		var id int64
 		err := tx.QueryRowContext(ctx, `SELECT id FROM user_identities WHERE user_id = ? AND provider = ?`, u.ID, provider).Scan(&id)
@@ -175,7 +184,7 @@ func (s *Service) unlinkIdentity(ctx context.Context, u User, provider string, a
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM user_identities WHERE user_id = ? AND id != ?`, u.ID, id).Scan(&others); err != nil {
 			return err
 		}
-		if others == 0 && !u.HasPassword() {
+		if others == 0 && !u.HasPassword() && !hasPasskey {
 			return ErrLastSignIn
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM user_identities WHERE id = ?`, id); err != nil {
@@ -183,4 +192,9 @@ func (s *Service) unlinkIdentity(ctx context.Context, u User, provider string, a
 		}
 		return auditTx(ctx, tx, actor, "sso.unlink", userTarget(u.ID), map[string]any{"provider": provider}, s.store.now())
 	})
+}
+
+func allowedAny(s *Service, prof ssoProfile) bool {
+	ok, _ := s.allowedBy(prof)
+	return ok
 }

@@ -1,6 +1,6 @@
 // Package oidctest is a stub OpenID Connect provider for tests: an httptest
 // TLS server with discovery, JWKS, an authorize endpoint that approves at once,
-// and token and userinfo endpoints. It enforces PKCE (S256), client
+// and a token endpoint. It enforces PKCE (S256), client
 // credentials and single-use codes, and signs ID tokens with RS256.
 //
 // Point the app at it with LOOKOUT_OIDC_ISSUER=p.URL and inject p.Client() (for
@@ -30,6 +30,7 @@ import (
 type User struct {
 	Subject           string
 	PreferredUsername string
+	Nickname          string // sent as the nickname claim when set
 	Email             string
 	EmailVerified     bool
 }
@@ -47,10 +48,11 @@ type Provider struct {
 	mu    sync.Mutex
 	user  User
 	codes map[string]grant
-	// access token -> user, for userinfo
-	tokens map[string]User
 
 	// Knobs for negative tests and provider quirks.
+	// Fault makes the ID token invalid: "iss" (wrong issuer), "aud" (wrong
+	// audience), "expired" or "sig" (signed with another key).
+	Fault         string
 	NonceOverride string // sign ID tokens with this nonce instead of the requested one
 	IssuerSlash   bool   // advertise and sign the issuer with a trailing slash, as Gitea does
 	Tokens        int    // successful token exchanges so far
@@ -78,7 +80,6 @@ func New(t testing.TB) *Provider {
 		key:          key,
 		kid:          "test-key",
 		codes:        map[string]grant{},
-		tokens:       map[string]User{},
 		user:         User{Subject: "1", PreferredUsername: "ann", Email: "ann@example.com", EmailVerified: true},
 	}
 	mux := http.NewServeMux()
@@ -86,7 +87,6 @@ func New(t testing.TB) *Provider {
 	mux.HandleFunc("GET /jwks", p.jwks)
 	mux.HandleFunc("GET /authorize", p.authorize)
 	mux.HandleFunc("POST /token", p.token)
-	mux.HandleFunc("GET /userinfo", p.userinfo)
 	p.srv = httptest.NewTLSServer(mux)
 	t.Cleanup(p.srv.Close)
 	p.URL = p.srv.URL
@@ -131,7 +131,6 @@ func (p *Provider) discovery(w http.ResponseWriter, _ *http.Request) {
 		"issuer":                                p.issuer(),
 		"authorization_endpoint":                p.URL + "/authorize",
 		"token_endpoint":                        p.URL + "/token",
-		"userinfo_endpoint":                     p.URL + "/userinfo",
 		"jwks_uri":                              p.URL + "/jwks",
 		"response_types_supported":              []string{"code"},
 		"subject_types_supported":               []string{"public"},
@@ -230,38 +229,37 @@ func (p *Provider) token(w http.ResponseWriter, r *http.Request) {
 		"preferred_username": g.user.PreferredUsername,
 		"email":              g.user.Email, "email_verified": g.user.EmailVerified,
 	}
-	idToken, err := p.sign(claims)
+	if g.user.Nickname != "" {
+		claims["nickname"] = g.user.Nickname
+	}
+	p.mu.Lock()
+	fault := p.Fault
+	p.mu.Unlock()
+	key := p.key
+	switch fault {
+	case "iss":
+		claims["iss"] = "https://other.example.com"
+	case "aud":
+		claims["aud"] = "someone-else"
+	case "expired":
+		claims["iat"], claims["exp"] = now.Add(-2*time.Hour).Unix(), now.Add(-time.Hour).Unix()
+	case "sig":
+		key, _ = rsa.GenerateKey(rand.Reader, 2048)
+	}
+	idToken, err := p.signWith(key, claims)
 	if err != nil {
 		oauthError(w, http.StatusInternalServerError, "server_error")
 		return
 	}
-	access := randomToken()
 	p.mu.Lock()
-	p.tokens[access] = g.user
 	p.Tokens++
 	p.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"access_token": access, "token_type": "Bearer", "expires_in": 300, "id_token": idToken,
+		"access_token": randomToken(), "token_type": "Bearer", "expires_in": 300, "id_token": idToken,
 	})
 }
 
-func (p *Provider) userinfo(w http.ResponseWriter, r *http.Request) {
-	tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	p.mu.Lock()
-	u, found := p.tokens[tok]
-	p.mu.Unlock()
-	if !ok || !found {
-		w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
-		http.Error(w, "invalid token", http.StatusUnauthorized)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"sub": u.Subject, "preferred_username": u.PreferredUsername,
-		"email": u.Email, "email_verified": u.EmailVerified,
-	})
-}
-
-func (p *Provider) sign(claims map[string]any) (string, error) {
+func (p *Provider) signWith(key *rsa.PrivateKey, claims map[string]any) (string, error) {
 	header, _ := json.Marshal(map[string]string{"alg": "RS256", "typ": "JWT", "kid": p.kid})
 	body, err := json.Marshal(claims)
 	if err != nil {
@@ -269,7 +267,7 @@ func (p *Provider) sign(claims map[string]any) (string, error) {
 	}
 	input := b64(header) + "." + b64(body)
 	sum := sha256.Sum256([]byte(input))
-	sig, err := rsa.SignPKCS1v15(rand.Reader, p.key, crypto.SHA256, sum[:])
+	sig, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, sum[:])
 	if err != nil {
 		return "", err
 	}

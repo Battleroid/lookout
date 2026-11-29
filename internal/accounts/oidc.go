@@ -3,16 +3,21 @@ package accounts
 // Gitea single sign-on (OpenID Connect, authorization code with PKCE S256,
 // state and nonce). Who may sign in:
 //
-//   - an identity that is already linked, while its provider username is still
-//     in LOOKOUT_OIDC_ALLOWED_USERS;
-//   - a provider username in that list (compared as sent, case-sensitively),
-//     which provisions a reader account;
+//   - an identity that is already linked, while it is still allowed by
+//     LOOKOUT_OIDC_ALLOWED_USERS;
+//   - one the list allows: an entry "sub:<subject>" matches the provider's
+//     immutable subject, a plain entry matches preferred_username as sent
+//     (case-sensitive; nickname is never used). That provisions a reader;
 //   - a valid site invite (invites.go).
 //
-// A linked identity whose username has left the list is refused and its
+// A provider name is mutable and chosen by the user, so a plain entry is
+// bound to the first subject that used it: while an identity holds that
+// name, another subject presenting it is refused.
+//
+// A linked identity that the list no longer allows is refused and its
 // user's sessions are revoked. An account made through an invite is linked
 // like any other, so once the invite is used it stays able to sign in only
-// while its username is on the list: invited users must also be allowlisted
+// while it is allowed by the list: invited users must also be allowlisted
 // to sign in again later.
 //
 // SSO never creates the first account: setup does. A sub in
@@ -195,7 +200,6 @@ func (b *flexBool) UnmarshalJSON(v []byte) error {
 
 type ssoClaims struct {
 	PreferredUsername string   `json:"preferred_username"`
-	Nickname          string   `json:"nickname"`
 	Email             string   `json:"email"`
 	EmailVerified     flexBool `json:"email_verified"`
 }
@@ -233,10 +237,22 @@ func (s *Service) clearOIDCCookie(w http.ResponseWriter) {
 	})
 }
 
-// allowedUsername reports whether name is in LOOKOUT_OIDC_ALLOWED_USERS,
-// exactly as the provider sent it.
-func (s *Service) allowedUsername(name string) bool {
-	return name != "" && slices.Contains(s.d.Cfg.OIDC.AllowedUsers, name)
+// allowedBy reports whether LOOKOUT_OIDC_ALLOWED_USERS allows prof, and
+// whether only through a plain name entry (a mutable claim) rather than a
+// "sub:<subject>" entry.
+func (s *Service) allowedBy(prof ssoProfile) (ok, byName bool) {
+	for _, e := range s.d.Cfg.OIDC.AllowedUsers {
+		if sub, isSub := strings.CutPrefix(e, "sub:"); isSub {
+			if sub != "" && sub == prof.Subject {
+				return true, false
+			}
+			continue
+		}
+		if prof.Username != "" && e == prof.Username {
+			ok, byName = true, true
+		}
+	}
+	return ok, byName
 }
 
 // oidcStart handles GET /login/sso (the "Sign in with ..." link): it
@@ -284,12 +300,12 @@ func (s *Service) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		s.d.Errors.NotFound(w, r)
 		return
 	}
+	// The state is single use: drop the cookie whatever the outcome.
+	s.clearOIDCCookie(w)
 	if ok, wait := s.allow(s.lim.oidc, r); !ok {
 		s.tooMany(w, r, wait)
 		return
 	}
-	// The state is single use: drop the cookie whatever the outcome.
-	s.clearOIDCCookie(w)
 	prof, st, err := s.oidcExchange(r)
 	if err == nil {
 		if st.Intent == intentLink {
@@ -330,7 +346,7 @@ func (s *Service) completeSSO(w http.ResponseWriter, r *http.Request, st *oidcSt
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return err
 	}
-	allowed := s.allowedUsername(prof.Username)
+	allowed, byName := s.allowedBy(prof)
 	if ident != nil {
 		return s.signInLinked(w, r, st, prof, ident, allowed)
 	}
@@ -341,6 +357,7 @@ func (s *Service) completeSSO(w http.ResponseWriter, r *http.Request, st *oidcSt
 		return &ssoError{http.StatusForbidden, "Your " + s.d.Cfg.OIDC.Name + " account isn't allowed to sign in here. Ask an admin for an invite.", "username not allowed"}
 	}
 	var uid string
+	refused := false
 	err = s.d.DB.Tx(ctx, func(tx *sql.Tx) error {
 		// While /setup is pending, the first account (and so the first
 		// admin) is the operator's to make: SSO never takes it. Checked
@@ -352,12 +369,30 @@ func (s *Service) completeSSO(w http.ResponseWriter, r *http.Request, st *oidcSt
 		if !exists {
 			return errSetupPending
 		}
+		if byName {
+			var bound bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM user_identities WHERE provider = ? AND username = ? AND subject != ?)`,
+				prof.Provider, prof.Username, prof.Subject).Scan(&bound); err != nil {
+				return err
+			}
+			if bound {
+				refused = true // audited and committed; no account is made
+				return auditTx(ctx, tx, s.ssoActor(r, ""), "sso.refused", "", map[string]any{
+					"provider": prof.Provider, "subject": prof.Subject, "username": prof.Username,
+					"reason": "allowlisted name already bound to another subject"}, s.store.now())
+			}
+		}
 		var err error
 		uid, err = s.provisionTx(ctx, tx, r, prof, s.ssoRole(prof.Subject, auth.RoleReader), "", false, "sso", nil)
 		return err
 	})
-	if err != nil {
+	switch {
+	case errors.Is(err, ErrIdentityTaken):
+		return ssoFail(http.StatusConflict, "This "+s.d.Cfg.OIDC.Name+" account is already linked to an account here. Sign in with it instead.")
+	case err != nil:
 		return err
+	case refused:
+		return &ssoError{http.StatusBadRequest, msgSSOFailed(s.d.Cfg.OIDC.Name), "allowlisted name already bound to another subject"}
 	}
 	return s.ssoSignIn(w, r, uid, st.Next)
 }
@@ -526,11 +561,10 @@ func (s *Service) oidcExchange(r *http.Request) (ssoProfile, *oidcState, error) 
 	if err := idt.Claims(&claims); err != nil {
 		return failSt("claims unreadable")
 	}
-	username := claims.PreferredUsername
-	if username == "" {
-		username = claims.Nickname
+	if claims.PreferredUsername == "" {
+		return failSt("no preferred_username")
 	}
-	prof := ssoProfile{Provider: s.oidc.issuer, Subject: idt.Subject, Username: username, EmailVerified: bool(claims.EmailVerified)}
+	prof := ssoProfile{Provider: s.oidc.issuer, Subject: idt.Subject, Username: claims.PreferredUsername, EmailVerified: bool(claims.EmailVerified)}
 	if e, err := NormalizeEmail(claims.Email); err == nil {
 		prof.Email = e
 	} else {

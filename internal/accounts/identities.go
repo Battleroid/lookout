@@ -23,9 +23,11 @@ type Identity struct {
 	LastLoginAt   *time.Time
 }
 
-// ErrIdentityTaken means the SSO account is already linked to another user,
-// or the user already has an identity from that provider.
+// ErrIdentityTaken means the SSO account is already linked to a user.
 var ErrIdentityTaken = errors.New("identity is already linked")
+
+// ErrUserLinked means the user already has an identity from that provider.
+var ErrUserLinked = errors.New("user already has an identity from that provider")
 
 const identityCols = `id, user_id, provider, subject, coalesce(username, ''), coalesce(email, ''), email_verified, created_at, last_login_at`
 
@@ -83,8 +85,14 @@ func linkIdentityTx(ctx context.Context, tx *sql.Tx, uid string, p ssoProfile, n
 	_, err := tx.ExecContext(ctx, `INSERT INTO user_identities (user_id, provider, subject, username, email, email_verified, created_at, last_login_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, uid, p.Provider, p.Subject, nullStr(p.Username), nullStr(p.Email), boolInt(p.EmailVerified),
 		db.Millis(now), db.Millis(now))
-	if err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed: user_identities") {
-		return ErrIdentityTaken
+	if err != nil {
+		msg := err.Error()
+		switch {
+		case strings.Contains(msg, "UNIQUE constraint failed: user_identities.provider, user_identities.subject"):
+			return ErrIdentityTaken
+		case strings.Contains(msg, "UNIQUE constraint failed: user_identities.user_id, user_identities.provider"):
+			return ErrUserLinked
+		}
 	}
 	return err
 }

@@ -153,3 +153,13 @@ func TestSSORoutesNeedSession(t *testing.T) {
 		}
 	}
 }
+
+// Without SSO there is nothing to link.
+func TestSSOLinkWithoutOIDC(t *testing.T) {
+	e := newEnv(t)
+	createUser(t, e.s, "ann", "ann@example.com", auth.RoleAdmin)
+	c := e.signIn("ann")
+	if code, _ := e.json(c, "POST", "/api/me/sso/link", map[string]string{"current": pw}); code != http.StatusNotFound {
+		t.Errorf("link without OIDC: %d", code)
+	}
+}
