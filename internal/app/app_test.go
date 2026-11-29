@@ -7,9 +7,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/Battleroid/lookout/internal/accounts"
 	"github.com/Battleroid/lookout/internal/config"
 	"github.com/Battleroid/lookout/internal/web"
 )
@@ -18,10 +21,11 @@ var testSecret = []byte(strings.Repeat("k", 32))
 
 func newApp(t *testing.T) *App {
 	t.Helper()
-	a, err := New(config.Config{BaseURL: "https://l.example", SecretKey: testSecret}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	a, err := New(config.Config{BaseURL: "https://l.example", SecretKey: testSecret, DataDir: t.TempDir()}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = a.Close() })
 	return a
 }
 
@@ -53,8 +57,8 @@ func TestEveryRouteDeclaresAccess(t *testing.T) {
 		if r.Access == 0 {
 			t.Errorf("route %q has no access", r.Pattern)
 		}
-		if r.Access != web.AccessPublic {
-			t.Errorf("route %q: unexpected access %d in M1", r.Pattern, r.Access)
+		if r.Access == web.AccessAdmin {
+			t.Errorf("route %q: unexpected admin access before the admin pages", r.Pattern)
 		}
 	}
 }
@@ -96,10 +100,11 @@ func TestTrustAllProxiesWarns(t *testing.T) {
 		warn bool
 	}{{"0.0.0.0/0", true}, {"::/0", true}, {"10.0.0.0/8", false}} {
 		var buf bytes.Buffer
-		_, err := New(config.Config{BaseURL: "https://l.example", SecretKey: testSecret, TrustedProxies: []netip.Prefix{netip.MustParsePrefix(tc.cidr)}}, slog.New(slog.NewTextHandler(&buf, nil)))
+		a, err := New(config.Config{BaseURL: "https://l.example", SecretKey: testSecret, DataDir: t.TempDir(), TrustedProxies: []netip.Prefix{netip.MustParsePrefix(tc.cidr)}}, slog.New(slog.NewTextHandler(&buf, nil)))
 		if err != nil {
 			t.Fatal(err)
 		}
+		_ = a.Close()
 		if got := strings.Contains(buf.String(), "trusts every address"); got != tc.warn {
 			t.Errorf("%s: warned %v, want %v: %q", tc.cidr, got, tc.warn, buf.String())
 		}
@@ -109,6 +114,34 @@ func TestTrustAllProxiesWarns(t *testing.T) {
 func TestShortSecretRefused(t *testing.T) {
 	if _, err := New(config.Config{BaseURL: "https://l.example", SecretKey: []byte("short")}, slog.New(slog.NewTextHandler(io.Discard, nil))); err == nil {
 		t.Fatal("short secret accepted")
+	}
+}
+
+// The data directory is private and the database files are owner-only, from
+// the first start (the process umask is restricted before the database opens).
+func TestDatabasePermissions(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	a, err := New(config.Config{BaseURL: "https://l.example", SecretKey: testSecret, DataDir: dir}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = a.Close() }()
+	// Force a write so the -wal and -shm files exist.
+	if _, err := a.Accounts().Store().CreateUser(t.Context(), accounts.NewUser{Username: "ann"}, accounts.Actor{}); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Stat(dir); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Errorf("data dir: %v %v", fi, err)
+	}
+	for _, name := range []string{"lookout.db", "lookout.db-wal", "lookout.db-shm"} {
+		fi, err := os.Stat(filepath.Join(dir, name))
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if fi.Mode().Perm() != 0o600 {
+			t.Errorf("%s is %v, want 0600", name, fi.Mode().Perm())
+		}
 	}
 }
 

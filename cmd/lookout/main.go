@@ -28,9 +28,14 @@ const usage = `usage:
   lookout [serve]
   lookout healthcheck
   lookout version
+  lookout admin create-user --username U --email E [--admin] [--keep-password] --password-stdin
+  lookout admin reset-password --username U [--keep-password] --password-stdin
+  lookout admin reset-mfa --username U
+  lookout admin set-role --username U --role admin|reader
+  lookout admin list-users
 `
 
-func run(ctx context.Context, args []string, _ io.Reader, stdout, stderr io.Writer, getenv func(string) string) int {
+func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) int {
 	cmd := "serve"
 	if len(args) > 0 {
 		cmd = args[0]
@@ -42,6 +47,8 @@ func run(ctx context.Context, args []string, _ io.Reader, stdout, stderr io.Writ
 	case "version", "--version", "-v":
 		_, _ = fmt.Fprintln(stdout, "lookout "+version.String())
 		return 0
+	case "admin":
+		err = admin(ctx, args[1:], stdin, stdout, stderr, getenv)
 	case "healthcheck":
 		err = healthcheck(getenv)
 	case "help", "-h", "--help":

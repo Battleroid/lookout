@@ -47,6 +47,19 @@ func serve(ctx context.Context, getenv func(string) string, stderr io.Writer, re
 	if err != nil {
 		return err
 	}
+	// Background work stops when serve returns; the database closes only
+	// after its final flush, so the order of these defers matters.
+	runCtx, stopRun := context.WithCancel(ctx)
+	var runWG sync.WaitGroup
+	defer func() {
+		stopRun()
+		runWG.Wait()
+		if cerr := a.Close(); cerr != nil {
+			log.Warn("close database", "err", cerr)
+		}
+	}()
+	runWG.Add(1)
+	go func() { defer runWG.Done(); a.Run(runCtx) }()
 
 	var lc net.ListenConfig
 	appLn, err := lc.Listen(ctx, "tcp", cfg.Listen)
