@@ -50,7 +50,8 @@ func TestDockerHost(t *testing.T) {
 			t.Fatalf("%s: %v %q", ok, err, c.Sources.DockerHost)
 		}
 	}
-	for _, bad := range []string{"http://x", "unix://", "tcp://", "tcp://u:p@proxy:2375", "/var/run/docker.sock"} {
+	for _, bad := range []string{"http://x", "unix://", "tcp://", "tcp://u:p@proxy:2375", "/var/run/docker.sock",
+		"unix:///run/x.sock?a=b", "unix:///run/x.sock#f", "tcp://h:1#frag", "tcp://h:1?x=y"} {
 		err := loadErr(t, validEnv("LOOKOUT_DOCKER_HOST", bad), "LOOKOUT_DOCKER_HOST")
 		if strings.Contains(err.Error(), "u:p") {
 			t.Fatalf("value echoed: %v", err)

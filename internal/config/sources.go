@@ -83,6 +83,10 @@ func (l *loader) dockerHost() string {
 		return defaultDockerHost
 	}
 	const msg = "LOOKOUT_DOCKER_HOST must be unix:///path or tcp://host:port"
+	if strings.ContainsAny(raw, "?#") {
+		l.fail("%s", msg)
+		return defaultDockerHost
+	}
 	switch {
 	case strings.HasPrefix(raw, "unix:///") && len(raw) > len("unix:///"):
 		return raw

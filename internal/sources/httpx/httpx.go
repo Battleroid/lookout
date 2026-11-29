@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -29,10 +30,15 @@ type Client struct {
 
 // New returns a Client with the given per-request timeout and body cap.
 func New(timeout time.Duration, maxBody int64) *Client {
+	// A dedicated transport: sources are dialed directly, so HTTP(S)_PROXY
+	// in the environment never carries source traffic.
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.Proxy = nil
 	return &Client{
 		maxBody: maxBody,
 		hc: &http.Client{
-			Timeout: timeout,
+			Transport: tr,
+			Timeout:   timeout,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
@@ -53,7 +59,7 @@ func (c *Client) GetJSON(ctx context.Context, url string, v any) error {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return ErrStatus
+		return fmt.Errorf("%w: %d", ErrStatus, resp.StatusCode)
 	}
 	if resp.ContentLength > c.maxBody {
 		return ErrTooLarge

@@ -80,3 +80,72 @@ func TestGetJSONErrorHasNoURL(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func TestGetJSONCapsChunkedBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f := w.(http.Flusher)
+		_, _ = w.Write([]byte(`{"a":"`))
+		f.Flush() // forces chunked encoding: no Content-Length
+		for i := 0; i < 50; i++ {
+			_, _ = w.Write([]byte(strings.Repeat("x", 100)))
+			f.Flush()
+		}
+		_, _ = w.Write([]byte(`"}`))
+	}))
+	defer srv.Close()
+	var v any
+	err := New(time.Second, 1000).GetJSON(context.Background(), srv.URL, &v)
+	if !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("want ErrTooLarge, got %v", err)
+	}
+}
+
+func TestGetJSONCancelled(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer srv.Close()
+	defer close(release)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { time.Sleep(50 * time.Millisecond); cancel() }()
+	var v any
+	err := New(5*time.Second, 1024).GetJSON(ctx, srv.URL, &v)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("want context.Canceled, got %v", err)
+	}
+}
+
+func TestGetJSONStatusCode(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(503) }))
+	defer srv.Close()
+	var v any
+	err := New(time.Second, 1024).GetJSON(context.Background(), srv.URL, &v)
+	if !errors.Is(err, ErrStatus) || !strings.Contains(err.Error(), "503") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestIgnoresProxyEnv(t *testing.T) {
+	hit := false
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hit = true }))
+	defer proxy.Close()
+	t.Setenv("HTTP_PROXY", proxy.URL)
+	t.Setenv("http_proxy", proxy.URL)
+	t.Setenv("NO_PROXY", "")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("{}")) }))
+	defer srv.Close()
+	// httptest binds 127.0.0.1, which the default proxy func bypasses, so
+	// check the transport itself.
+	c := New(time.Second, 1024)
+	if tr := c.hc.Transport.(*http.Transport); tr.Proxy != nil {
+		t.Fatal("transport has a proxy func")
+	}
+	var v any
+	if err := c.GetJSON(context.Background(), srv.URL, &v); err != nil || hit {
+		t.Fatalf("err=%v proxyHit=%v", err, hit)
+	}
+}
