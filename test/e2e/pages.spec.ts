@@ -38,6 +38,49 @@ function code(): string {
 // stackLink is a stack's row in the host page's stacks table.
 const stackLink = (name: string) => page.locator(`td.pb-table__name > a[href="/stacks/${name}"]`);
 
+// panels are the stack page's tab panels. showPanel opens one by its hash and asserts that it, and only it, is on screen.
+const PANELS = ['panel-overview', 'panel-containers', 'panel-networks', 'panel-storage'];
+async function showPanel(target: string, where = target) {
+  await page.goto(target);
+  const id = target.split('#')[1];
+  if (!id) return;
+  await expect(page.locator(`#${id}`), `${where}: #${id} is visible`).toBeVisible();
+  for (const other of PANELS.filter((p) => p !== id)) {
+    await expect(page.locator(`#${other}`), `${where}: #${other} is hidden`).toBeHidden();
+  }
+}
+
+// touching lists the pairs of stacked components with less than 4px between them, found the way the kit's
+// tests/k-spacing.spec.mjs does it: in the page column, in a stack, in the open tab panel, in a card, in a form and in the auth card, each pair of
+// neighboring visible block-level children that share a column. Inline children (a paragraph's spans) are not components.
+async function touching(p: Page = page): Promise<string[]> {
+  return p.evaluate((min) => {
+    const out: string[] = [];
+    const blockish = new Set(['block', 'grid', 'flex', 'table', 'flow-root', 'list-item']);
+    const name = (el: Element) => {
+      const cls = [...el.classList].map((c) => `.${c}`).join('');
+      return `${el.tagName.toLowerCase()}${el.id ? `#${el.id}` : ''}${cls}`;
+    };
+    const shown = (el: Element) => {
+      const cs = getComputedStyle(el);
+      const r = el.getBoundingClientRect();
+      return !(el as HTMLElement).hidden && cs.display !== 'none' && blockish.has(cs.display)
+        && cs.position !== 'absolute' && cs.position !== 'fixed' && cs.visibility !== 'hidden' && r.height > 0 && r.width > 0;
+    };
+    for (const parent of document.querySelectorAll('.pb-shell__inner, .pb-stack, .pb-tabpanel:not([hidden]), .pb-card, .pb-form, .pb-auth__card, .pb-settings__main')) {
+      const kids = [...parent.children].filter(shown);
+      for (let i = 0; i + 1 < kids.length; i++) {
+        const a = kids[i].getBoundingClientRect();
+        const b = kids[i + 1].getBoundingClientRect();
+        if (Math.min(a.right, b.right) - Math.max(a.left, b.left) <= 0 || b.top < a.top) continue; // side by side, or out of flow order
+        const gap = Math.round(b.top - a.bottom);
+        if (gap < min) out.push(`${name(kids[i])} then ${name(kids[i + 1])} in ${name(parent)}: ${gap}px apart`);
+      }
+    }
+    return [...new Set(out)];
+  }, 4);
+}
+
 async function keep(p: Page = page) {
   seen.set(p.url(), await p.content());
 }
@@ -176,6 +219,31 @@ test('container page lists env keys and says values are never read', async () =>
   await expect(page.locator('.pb-pill', { hasText: 'DB_PASSWORD' })).toBeVisible();
 });
 
+test('stacked components never touch, on every page, at desktop and phone width', async ({ browser }, info) => {
+  test.setTimeout(180_000);
+  const targets = ['/', '/stacks/shop#panel-overview', '/stacks/shop#panel-containers', '/stacks/shop#panel-networks', '/stacks/shop#panel-storage', '/stacks/shop/c/shop-api', '/settings', '/admin/users', '/admin/audit'];
+  // The sign-in page needs no session: a fresh context sees it, where this one would be sent on.
+  const anon = await browser.newContext({ baseURL: info.project.use.baseURL });
+  const login = await anon.newPage();
+  try {
+    for (const size of [DESKTOP, PHONE]) {
+      await page.setViewportSize(size);
+      for (const target of targets) {
+        const where = `${target} ${size.width}px`;
+        await showPanel(target, where);
+        await page.waitForLoadState('networkidle');
+        expect.soft(await touching(), `components touch on ${where}`).toEqual([]);
+      }
+      await login.setViewportSize(size);
+      await login.goto('/login');
+      expect.soft(await touching(login), `components touch on /login ${size.width}px`).toEqual([]);
+    }
+  } finally {
+    await anon.close();
+  }
+  await page.setViewportSize(DESKTOP);
+});
+
 test('axe finds nothing in light and dark, at phone and desktop width, and nothing overflows on a phone', async () => {
   test.setTimeout(240_000);
   await visit('/');
@@ -188,7 +256,7 @@ test('axe finds nothing in light and dark, at phone and desktop width, and nothi
       await page.emulateMedia({ colorScheme: scheme });
       for (const target of targets) {
         const where = `${target} ${scheme} ${size.width}x${size.height}`;
-        await page.goto(target);
+        await showPanel(target, where);
         await expect(page.locator('html'), where).toHaveAttribute('data-theme', scheme);
         await page.waitForLoadState('networkidle');
         await axe(where);

@@ -1,4 +1,4 @@
-{{define "content"}}<form method="post" action="/password/reset/{{.Data.Token}}" data-form="reset">
+{{define "content"}}<form class="pb-form" method="post" action="/password/reset/{{.Data.Token}}" data-form="reset">
   {{if .CSRF}}<input type="hidden" name="csrf" value="{{.CSRF}}">{{end}}
   <h1 class="pb-auth__title">Choose a new password</h1>
   <p class="pb-auth__sub">Every session of yours is signed out. You sign in again afterwards, with your second factor if you use one.</p>

@@ -29,7 +29,7 @@
   </dl>
 </div>
 
-<div class="pb-card">
+<div class="pb-card pb-stack pb-stack--sm">
   <div class="pb-card__head"><h2 class="pb-card__title">Ports</h2></div>
 {{if .Ports}}  <div class="pb-tablewrap">
     <div class="pb-tablescroll" data-stack>
@@ -49,7 +49,7 @@
 {{else}}  <div class="pb-empty pb-empty--compact"><p class="pb-empty__body">No ports</p></div>
 {{end}}</div>
 
-<div class="pb-card">
+<div class="pb-card pb-stack pb-stack--sm">
   <div class="pb-card__head"><h2 class="pb-card__title">Networks</h2></div>
 {{if .Networks}}  <div class="pb-tablewrap">
     <div class="pb-tablescroll" data-stack>
@@ -68,20 +68,22 @@
 {{else}}  <div class="pb-empty pb-empty--compact"><p class="pb-empty__body">No networks</p></div>
 {{end}}</div>
 
-<div class="pb-card">
+<div class="pb-card pb-stack pb-stack--sm">
   <div class="pb-card__head"><h2 class="pb-card__title">Mounts</h2></div>
 {{if $.Data.Mounts}}{{template "storage.table" (dict "Rows" $.Data.Mounts "Container" false)}}
 {{else}}  <div class="pb-empty pb-empty--compact"><p class="pb-empty__body">No mounts</p></div>
 {{end}}</div>
 
-<div class="pb-card">
+<div class="pb-card pb-stack pb-stack--sm">
   <div class="pb-card__head"><h2 class="pb-card__title">Environment</h2></div>
-  <p class="lk-meta">Values are never read.</p>
-{{if .EnvKeys}}  <div>{{range .EnvKeys}}<span class="pb-pill pb-mono">{{.}}</span> {{end}}</div>
-{{else}}  <div class="pb-empty pb-empty--compact"><p class="pb-empty__body">No environment variables</p></div>
-{{end}}</div>
+  <div class="pb-stack pb-stack--xs">
+    <p class="lk-meta">Values are never read.</p>
+{{if .EnvKeys}}    <div>{{range .EnvKeys}}<span class="pb-pill pb-mono">{{.}}</span> {{end}}</div>
+{{else}}    <div class="pb-empty pb-empty--compact"><p class="pb-empty__body">No environment variables</p></div>
+{{end}}  </div>
+</div>
 
-<div class="pb-card">
+<div class="pb-card pb-stack pb-stack--sm">
   <div class="pb-card__head"><h2 class="pb-card__title">Labels</h2></div>
 {{if $.Data.Labels}}  <dl class="pb-dl pb-dl--stack">
 {{range $.Data.Labels}}    <div><dt>{{index . 0}}</dt><dd class="pb-mono">{{index . 1}}</dd></div>

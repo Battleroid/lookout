@@ -12,7 +12,7 @@
   {{if $d.TOTP}}<div class="pb-auth__or">or</div>{{end}}
   {{end}}
 
-  {{if $d.TOTP}}<form method="post" action="/login/2fa" autocomplete="off" data-form="mfa-totp">
+  {{if $d.TOTP}}<form class="pb-form" method="post" action="/login/2fa" autocomplete="off" data-form="mfa-totp">
     {{if $.CSRF}}<input type="hidden" name="csrf" value="{{$.CSRF}}">{{end}}
     <input type="hidden" name="kind" value="totp">
     <div class="pb-field"{{if $d.Error}} data-invalid{{end}}><label class="pb-field__label" for="mfa-code">Code from your authenticator app</label><span class="pb-input"><input id="mfa-code" class="pb-mono" name="code" type="text" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9 ]{6,7}" maxlength="7" required autofocus spellcheck="false"></span></div>
@@ -22,7 +22,7 @@
   {{if $d.RecoveryLeft}}<details class="pb-details"{{if not (or $d.TOTP $d.Passkeys)}} open{{end}} data-mfa-recovery>
     <summary>Use a recovery code<span class="pb-details__meta">{{$d.RecoveryLeft}} left</span></summary>
     <div class="pb-details__body">
-      <form method="post" action="/login/2fa" autocomplete="off" data-form="mfa-recovery">
+      <form class="pb-form" method="post" action="/login/2fa" autocomplete="off" data-form="mfa-recovery">
         {{if $.CSRF}}<input type="hidden" name="csrf" value="{{$.CSRF}}">{{end}}
         <input type="hidden" name="kind" value="recovery">
         <div class="pb-field"><label class="pb-field__label" for="mfa-recovery">Recovery code</label><span class="pb-input"><input id="mfa-recovery" class="pb-mono" name="code" maxlength="24" required autocomplete="off" spellcheck="false"></span><p class="pb-field__help">Each one works once.</p></div>

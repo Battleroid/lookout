@@ -1,4 +1,4 @@
-{{define "content"}}<form method="post" action="/setup" data-form="setup">
+{{define "content"}}<form class="pb-form" method="post" action="/setup" data-form="setup">
   <h1 class="pb-auth__title">Create the first admin</h1>
   <p class="pb-auth__sub">Paste the setup token from the <code>setup-token</code> file in the server's data directory. Setup closes as soon as an account exists.</p>
   {{with .Data.Error}}<div class="pb-notice" data-status="down" role="alert"><span class="pb-icon pb-icon--status-down" aria-hidden="true"></span><p class="pb-notice__title">{{.}}</p></div>{{end}}

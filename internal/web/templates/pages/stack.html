@@ -14,7 +14,7 @@
   <button type="button" class="pb-tab" role="tab" id="tab-storage" aria-selected="false" aria-controls="panel-storage" tabindex="-1">Storage</button>
 </div>
 
-<div class="pb-tabpanel" role="tabpanel" id="panel-overview" aria-labelledby="tab-overview">
+<div class="pb-tabpanel pb-stack" role="tabpanel" id="panel-overview" aria-labelledby="tab-overview">
   <div class="pb-tiles">
 {{range $t := .Data.Tiles}}    <div class="pb-tile">
       <div class="pb-tile__label">{{.Label}}</div>
@@ -48,7 +48,7 @@
   </div>
 {{end}}</div>
 
-<div class="pb-tabpanel" role="tabpanel" id="panel-containers" aria-labelledby="tab-containers" hidden>
+<div class="pb-tabpanel pb-stack" role="tabpanel" id="panel-containers" aria-labelledby="tab-containers" hidden>
 {{if .Data.Containers}}  <div class="pb-tablewrap">
     <div class="pb-tablescroll" data-stack>
       <table class="pb-table pb-table--compact">
@@ -77,8 +77,8 @@
   </div>
 {{end}}</div>
 
-<div class="pb-tabpanel" role="tabpanel" id="panel-networks" aria-labelledby="tab-networks" hidden>
-{{range $n := .Data.Networks}}  <div class="pb-card">
+<div class="pb-tabpanel pb-stack" role="tabpanel" id="panel-networks" aria-labelledby="tab-networks" hidden>
+{{range $n := .Data.Networks}}  <div class="pb-card pb-stack pb-stack--sm">
     <div class="pb-card__head">
       <h2 class="pb-card__title pb-mono">{{.Name}}</h2>
       {{if .Internal}}<span class="pb-pill">internal</span>{{end}}{{if .Shared}} <span class="pb-badge" data-status="info"><span class="pb-icon"></span>shared</span>{{end}}
@@ -110,14 +110,14 @@
   </div>
 {{end}}</div>
 
-<div class="pb-tabpanel" role="tabpanel" id="panel-storage" aria-labelledby="tab-storage" hidden>
+<div class="pb-tabpanel pb-stack" role="tabpanel" id="panel-storage" aria-labelledby="tab-storage" hidden>
 {{if .Data.Storage}}{{template "storage.table" (dict "Rows" .Data.Storage "Container" true)}}{{else}}  <div class="pb-card">
     <div class="pb-empty pb-empty--compact">
       <h2 class="pb-empty__title">No mounts</h2>
       <p class="pb-empty__body">No containers of this stack mount storage.</p>
     </div>
   </div>
-{{end}}{{if .Data.Volumes}}  <div class="pb-card">
+{{end}}{{if .Data.Volumes}}  <div class="pb-card pb-stack pb-stack--sm">
     <div class="pb-card__head"><h2 class="pb-card__title">Declared volumes not mounted</h2></div>
     <ul>
 {{range .Data.Volumes}}      <li><span class="pb-mono">{{.Name}}</span>{{if or .Path .Dataset}} <span class="pb-mono">{{if .Path}}{{.Path}}{{else}}{{.Dataset}}{{end}}</span>{{end}}</li>
