@@ -1,0 +1,58 @@
+# Tests, lint, vulnerability check and the image build on every pull request and every
+# push to main.
+#
+# The jobs call the Makefile, which runs every tool in a pinned container
+# (docker/dev.Dockerfile), so CI and a local checkout use the same toolchain; the hosted
+# runner's Docker is all they need.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          # The Makefile's CACHE: Go build and module caches.
+          path: ~/.cache/lookout
+          key: lookout-${{ hashFiles('go.sum', 'docker/dev.Dockerfile') }}
+          restore-keys: lookout-
+      - name: make test
+        run: make test
+      - name: make lint
+        run: make lint
+      - name: make vuln
+        run: make vuln
+
+  image:
+    needs: [test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the image
+        run: make image IMAGE="lookout:ci-$GITHUB_SHA"
+      - name: Smoke test the image
+        run: make smoke IMAGE="lookout:ci-$GITHUB_SHA"
+      # Releases build and push multi-arch images from .github/workflows/release.yml.

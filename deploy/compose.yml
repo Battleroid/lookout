@@ -1,0 +1,24 @@
+# Sample deployment. The docker socket proxy, the `monitoring` network and the
+# read-only mounts arrive in milestone 3; see the deployment docs (milestone 8).
+# ./data must exist and be owned by 10001:10001: mkdir -p data && sudo chown 10001:10001 data
+services:
+  lookout:
+    image: ghcr.io/battleroid/lookout:0.1.0 # bumped by hand to the latest release (release-please does not touch this file)
+    container_name: lookout
+    restart: unless-stopped
+    environment:
+      LOOKOUT_BASE_URL: https://lookout.internal.example.com
+    volumes:
+      - ./data:/data
+    healthcheck:
+      test: ["CMD", "lookout", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      start_interval: 2s
+    networks:
+      - proxy
+
+networks:
+  proxy:
+    external: true

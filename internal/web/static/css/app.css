@@ -1,0 +1,5 @@
+/* Lookout's own styles. Kit tokens only (var(--...)); no raw colours. */
+.pb-shell__foot {
+  font: 400 var(--pb-text-12)/16px var(--font-mono);
+  color: var(--ink-muted);
+}

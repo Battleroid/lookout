@@ -1,0 +1,45 @@
+{{/*
+The document and the kit AppShell frame. Pages define "content". No inline
+styles, scripts or handlers anywhere (templates_test.go).
+*/}}
+{{define "content"}}{{end}}
+{{define "theme.switch"}}<div class="pb-seg pb-seg--icon pb-seg--sm pb-themeswitch" role="radiogroup" aria-label="Theme" data-theme-switch>
+<label title="Light"><input type="radio" name="theme" value="light" aria-label="Light"><span class="pb-icon pb-icon--sun"></span></label><label title="Dark"><input type="radio" name="theme" value="dark" aria-label="Dark"><span class="pb-icon pb-icon--moon"></span></label><label title="System"><input type="radio" name="theme" value="system" aria-label="System"><span class="pb-icon pb-icon--monitor"></span></label>
+</div>{{end}}
+{{define "base"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<link rel="icon" href="data:,">
+<title>{{if .Title}}{{.Title}} · {{end}}Lookout</title>
+<script src="{{asset "vendor/patchbay/pb-theme-boot.js"}}"></script>
+<link rel="preload" as="font" type="font/woff2" crossorigin href="/static/vendor/patchbay/fonts/SourceSerif4-Variable.woff2">
+<link rel="preload" as="font" type="font/woff2" crossorigin href="/static/vendor/patchbay/fonts/ObelMono-VF.woff2">
+<link rel="stylesheet" href="{{asset "vendor/patchbay/patchbay.css"}}">
+<link rel="stylesheet" href="{{asset "css/app.css"}}">
+<script type="module" src="{{asset "js/app.js"}}"></script>
+</head>
+<body class="pb">
+<a class="pb-skip" href="#main">Skip to content</a>
+<div class="pb-shell" data-shell>
+  <header class="pb-shell__head">
+    <button type="button" class="pb-shell__navbtn" data-nav-toggle aria-expanded="false" aria-controls="nav" aria-label="Menu"><span class="pb-icon pb-icon--menu" aria-hidden="true"></span></button>
+    <a class="pb-brand" href="/"><span class="pb-brand__mark" aria-hidden="true">L</span>Lookout</a>
+    <div class="pb-shell__tools">{{template "theme.switch"}}</div>
+  </header>
+  <nav class="pb-shell__nav" id="nav" aria-label="Main">
+    <ul class="pb-nav">
+      <li><a class="pb-nav__item" href="/"{{if eq .Path "/"}} aria-current="page"{{end}}><span class="pb-icon pb-icon--home" aria-hidden="true"></span>Stacks</a></li>
+    </ul>
+  </nav>
+  <main class="pb-shell__main" id="main">
+    <div class="pb-shell__inner">
+{{template "content" .}}
+    </div>
+  </main>
+  <footer class="pb-shell__foot">lookout {{version}} · {{commit}}</footer>
+</div>
+</body>
+</html>{{end}}
