@@ -1,0 +1,363 @@
+package docker
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+)
+
+var (
+	id64  = strings.Repeat("ab", 32)
+	net64 = strings.Repeat("cd", 32)
+)
+
+type countingTransport struct {
+	n    atomic.Int64
+	next http.RoundTripper
+}
+
+func (t *countingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	t.n.Add(1)
+	return t.next.RoundTrip(r)
+}
+
+func counted(t *testing.T, host string) (*Client, *countingTransport) {
+	t.Helper()
+	c, err := New(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ct := &countingTransport{next: c.hc.Transport}
+	c.hc.Transport = ct
+	return c, ct
+}
+
+func TestForbiddenPaths(t *testing.T) {
+	c, ct := counted(t, "tcp://127.0.0.1:1")
+	v := "/v1.47"
+	cases := []struct {
+		name, method, path string
+		q                  url.Values
+	}{
+		{"archive", "GET", v + "/containers/" + id64 + "/archive", nil},
+		{"export", "GET", v + "/containers/" + id64 + "/export", nil},
+		{"logs", "GET", v + "/containers/" + id64 + "/logs", nil},
+		{"attach ws", "GET", v + "/containers/" + id64 + "/attach/ws", nil},
+		{"exec", "GET", v + "/containers/" + id64 + "/exec", nil},
+		{"image get", "GET", v + "/images/" + id64 + "/get", nil},
+		{"traversal", "GET", v + "/containers/x/../../images/y/get", nil},
+		{"traversal hex", "GET", v + "/containers/" + id64 + "/../" + id64 + "/json", nil},
+		{"non-hex id", "GET", v + "/containers/not-hex/json", nil},
+		{"short id", "GET", v + "/containers/abcd/json", nil},
+		{"upper id", "GET", v + "/containers/" + strings.ToUpper(id64) + "/json", nil},
+		{"encoded slash", "GET", v + "/containers/" + id64 + "%2fjson", nil},
+		{"double slash", "GET", v + "//containers/json", nil},
+		{"trailing slash", "GET", v + "/containers/json/", nil},
+		{"extra segment", "GET", v + "/containers/" + id64 + "/json/x", nil},
+		{"no version", "GET", "/containers/json", nil},
+		{"other version", "GET", "/v1.41/containers/json", nil},
+		{"unversioned prefix trick", "GET", "/v1.47x/containers/json", nil},
+		{"post allowed path", "POST", v + "/containers/json", nil},
+		{"delete allowed path", "DELETE", v + "/networks/" + net64, nil},
+		{"head allowed path", "HEAD", v + "/version", nil},
+		{"stream query", "GET", v + "/containers/json", url.Values{"stream": {"1"}}},
+		{"query on version", "GET", v + "/version", url.Values{"all": {"1"}}},
+		{"bad all value", "GET", v + "/containers/json", url.Values{"all": {"x"}}},
+		{"multi value", "GET", v + "/events", url.Values{"since": {"1", "2"}}},
+		{"query in path", "GET", v + "/containers/json?all=1&stream=1", nil},
+		{"fragment in path", "GET", v + "/version#x", nil},
+		{"unlisted", "GET", v + "/volumes", nil},
+		{"system df", "GET", v + "/system/df", nil},
+		{"space", "GET", v + "/version ", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := c.do(context.Background(), tc.method, tc.path, tc.q)
+			if !errors.Is(err, ErrForbiddenPath) {
+				t.Fatalf("err = %v, want ErrForbiddenPath", err)
+			}
+		})
+	}
+	if _, err := c.Inspect(context.Background(), "not-hex"); !errors.Is(err, ErrForbiddenPath) {
+		t.Fatalf("Inspect(non-hex) err = %v", err)
+	}
+	if _, err := c.Network(context.Background(), id64+"/../x"); !errors.Is(err, ErrForbiddenPath) {
+		t.Fatalf("Network(traversal) err = %v", err)
+	}
+	if n := ct.n.Load(); n != 0 {
+		t.Fatalf("transport saw %d requests for forbidden calls, want 0", n)
+	}
+}
+
+func TestAllowedPathsReachTransport(t *testing.T) {
+	c, ct := counted(t, "tcp://127.0.0.1:1")
+	v := "/v1.47"
+	for _, p := range []string{"/version", "/info", "/containers/json", "/containers/" + id64 + "/json", "/networks", "/networks/" + net64, "/images/json", "/events"} {
+		if err := check("GET", v+p, nil); err != nil {
+			t.Errorf("%s refused: %v", p, err)
+		}
+	}
+	if err := check("GET", v+"/containers/json", url.Values{"all": {"1"}}); err != nil {
+		t.Error(err)
+	}
+	if err := check("GET", v+"/events", url.Values{"filters": {`{"type":["container"]}`}, "since": {"100"}}); err != nil {
+		t.Error(err)
+	}
+	// Port 1 refuses the connection, but the request must reach the transport.
+	_, _ = c.do(context.Background(), "GET", v+"/version", nil)
+	if ct.n.Load() != 1 {
+		t.Fatal("allowed request did not reach the transport")
+	}
+}
+
+func TestNoUpgradeHeaders(t *testing.T) {
+	var got http.Header
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Clone()
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+	c, _ := New("tcp://" + strings.TrimPrefix(srv.URL, "http://"))
+	if _, err := c.Version(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got.Get("Upgrade") != "" || strings.Contains(strings.ToLower(got.Get("Connection")), "upgrade") {
+		t.Fatalf("upgrade headers sent: %v", got)
+	}
+}
+
+const inspectJSON = `{
+ "Id": "` + "abababababababababababababababababababababababababababababababab" + `",
+ "Name": "/shop-api",
+ "Image": "sha256:1111",
+ "Created": "2026-01-02T03:04:05Z",
+ "RestartCount": 2,
+ "State": {"Status": "running", "StartedAt": "2026-01-02T03:04:06Z", "Health": {"Status": "healthy"}},
+ "Config": {
+  "Image": "registry.example.com/u:tok@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "Env": ["DB_PASSWORD=hunter2", "URL=postgres://u:hunter2@db", "PLAIN=1"],
+  "Cmd": ["redis-server", "--requirepass", "hunter2"],
+  "Entrypoint": ["/entry.sh"],
+  "Healthcheck": {"Test": ["CMD-SHELL", "curl -u u:hunter2 http://localhost"]},
+  "Labels": {
+   "com.docker.compose.project": "shop",
+   "com.docker.compose.service": "api",
+   "com.docker.compose.depends_on": "db:service_healthy:false,cache:service_started:true",
+   "org.opencontainers.image.version": "1.2.3",
+   "x.basicauth.users": "u:$2y$hash",
+   "traefik.note": "hunter2"
+  }
+ },
+ "HostConfig": {"Memory": 536870912, "NanoCpus": 1500000000},
+ "NetworkSettings": {
+  "Ports": {"8080/tcp": [{"HostIp": "0.0.0.0", "HostPort": "80"}], "9000/tcp": null},
+  "Networks": {"shop_default": {"NetworkID": "` + "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd" + `", "IPAddress": "192.0.2.10", "Aliases": ["api", "shop-api"]}}
+ },
+ "Mounts": [{"Type": "volume", "Source": "/data/shop", "Destination": "/data", "RW": true}]
+}`
+
+func TestRedactInspect(t *testing.T) {
+	var raw rawInspect
+	if err := json.Unmarshal([]byte(inspectJSON), &raw); err != nil {
+		t.Fatal(err)
+	}
+	c := redactInspect(raw)
+	b, _ := json.Marshal(c)
+	out := string(b)
+	for _, secret := range []string{"hunter2", "$2y$hash", "u:tok", "requirepass", "curl"} {
+		if strings.Contains(out, secret) {
+			t.Errorf("redacted output contains %q: %s", secret, out)
+		}
+	}
+	if strings.Join(c.EnvKeys, ",") != "DB_PASSWORD,PLAIN,URL" {
+		t.Errorf("EnvKeys = %v", c.EnvKeys)
+	}
+	if c.Labels["com.docker.compose.project"] != "shop" || c.Labels["org.opencontainers.image.version"] != "1.2.3" {
+		t.Errorf("kept labels lost: %v", c.Labels)
+	}
+	if c.Labels["x.basicauth.users"] != Hidden || c.Labels["traefik.note"] != Hidden {
+		t.Errorf("other labels not hidden: %v", c.Labels)
+	}
+	if c.Cmd != Hidden || c.Entrypoint != Hidden || c.Healthcheck != Hidden {
+		t.Errorf("cmd/entrypoint/healthcheck = %q %q %q", c.Cmd, c.Entrypoint, c.Healthcheck)
+	}
+	if !strings.HasPrefix(c.Image, "registry.example.com/u@sha256:") {
+		t.Errorf("Image = %q", c.Image)
+	}
+	if c.Name != "shop-api" || c.State != "running" || c.Health != "healthy" || c.RestartCount != 2 {
+		t.Errorf("basics: %+v", c)
+	}
+	if c.Project != "shop" || c.Service != "api" || c.MemLimit != 536870912 || c.NanoCPUs != 1500000000 {
+		t.Errorf("compose/limits: %+v", c)
+	}
+	if len(c.Ports) != 2 || c.Ports[0] != (Port{Private: 8080, Public: 80, Type: "tcp", IP: "0.0.0.0"}) {
+		t.Errorf("Ports = %+v", c.Ports)
+	}
+	if len(c.Networks) != 1 || c.Networks[0].IP != "192.0.2.10" || len(c.Networks[0].Aliases) != 2 {
+		t.Errorf("Networks = %+v", c.Networks)
+	}
+	if len(c.Mounts) != 1 || !c.Mounts[0].RW {
+		t.Errorf("Mounts = %+v", c.Mounts)
+	}
+}
+
+func TestCleanImage(t *testing.T) {
+	for in, want := range map[string]string{
+		"nginx:1.27":                    "nginx:1.27",
+		"registry.example.com:5000/a:1": "registry.example.com:5000/a:1",
+		"u:pw@registry.example.com/a:1": "registry.example.com/a:1",
+		"https://u:pw@example.com/a:1":  "https://example.com/a:1",
+		"example.com/a:t@sha256:ff":     "example.com/a@sha256:ff",
+		"sha256:abcd":                   "sha256:abcd",
+	} {
+		if got := cleanImage(in); got != want {
+			t.Errorf("cleanImage(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestDependsOnParse(t *testing.T) {
+	got := parseDependsOn("db:service_healthy:false,cache:service_started:true")
+	if strings.Join(got, ",") != "db,cache" {
+		t.Fatalf("got %v", got)
+	}
+	if got := parseDependsOn(""); len(got) != 0 {
+		t.Fatalf("empty = %v", got)
+	}
+	if got := parseDependsOn(" web:service_started:true , "); strings.Join(got, ",") != "web" {
+		t.Fatalf("spaced = %v", got)
+	}
+}
+
+func fakeDocker() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1.47/version", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"Version":"27.3.1","ApiVersion":"1.47","MinAPIVersion":"1.24","Os":"linux","Arch":"amd64"}`))
+	})
+	mux.HandleFunc("/v1.47/containers/json", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("all") != "1" {
+			http.Error(w, "need all=1", 400)
+			return
+		}
+		_, _ = w.Write([]byte(`[{"Id":"` + id64 + `","Names":["/shop-api"],"Image":"nginx:1","ImageID":"sha256:1","Command":"secret --pw hunter2","State":"running","Status":"Up","Labels":{"com.docker.compose.project":"shop","x.secret":"hunter2"}}]`))
+	})
+	mux.HandleFunc("/v1.47/containers/"+id64+"/json", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(inspectJSON))
+	})
+	mux.HandleFunc("/v1.47/networks", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`[{"Id":"` + net64 + `","Name":"shop_default","Driver":"bridge","Scope":"local"}]`))
+	})
+	mux.HandleFunc("/v1.47/networks/"+net64, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"Id":"` + net64 + `","Name":"shop_default","Driver":"bridge","Containers":{"` + id64 + `":{"Name":"shop-api","IPv4Address":"192.0.2.10/24"}}}`))
+	})
+	mux.HandleFunc("/v1.47/images/json", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`[{"Id":"sha256:1","RepoTags":["u:pw@example.com/a:1"],"Created":1700000000,"Size":5}]`))
+	})
+	return mux
+}
+
+func exercise(t *testing.T, c *Client) {
+	t.Helper()
+	ctx := context.Background()
+	v, err := c.Version(ctx)
+	if err != nil || v.APIVersion != "1.47" {
+		t.Fatalf("Version = %+v, %v", v, err)
+	}
+	cs, err := c.Containers(ctx)
+	if err != nil || len(cs) != 1 || cs[0].Names[0] != "shop-api" || cs[0].Project != "shop" || cs[0].Labels["x.secret"] != Hidden {
+		t.Fatalf("Containers = %+v, %v", cs, err)
+	}
+	if b, _ := json.Marshal(cs); strings.Contains(string(b), "hunter2") {
+		t.Fatalf("summary leaked: %s", b)
+	}
+	ct, err := c.Inspect(ctx, id64)
+	if err != nil || ct.Name != "shop-api" || ct.Cmd != Hidden {
+		t.Fatalf("Inspect = %+v, %v", ct, err)
+	}
+	ns, err := c.Networks(ctx)
+	if err != nil || len(ns) != 1 {
+		t.Fatalf("Networks = %+v, %v", ns, err)
+	}
+	n, err := c.Network(ctx, net64)
+	if err != nil || len(n.Containers) != 1 || n.Containers[0].IPv4 != "192.0.2.10" {
+		t.Fatalf("Network = %+v, %v", n, err)
+	}
+	ims, err := c.Images(ctx)
+	if err != nil || len(ims) != 1 || ims[0].RepoTags[0] != "example.com/a:1" {
+		t.Fatalf("Images = %+v, %v", ims, err)
+	}
+}
+
+func TestUnixAndTCP(t *testing.T) {
+	t.Run("tcp", func(t *testing.T) {
+		srv := httptest.NewServer(fakeDocker())
+		defer srv.Close()
+		c, err := New("tcp://" + strings.TrimPrefix(srv.URL, "http://"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		exercise(t, c)
+	})
+	t.Run("unix", func(t *testing.T) {
+		sock := filepath.Join(t.TempDir(), "d.sock")
+		l, err := net.Listen("unix", sock)
+		if err != nil {
+			t.Skip("unix sockets unavailable:", err)
+		}
+		srv := &http.Server{Handler: fakeDocker()}
+		go func() { _ = srv.Serve(l) }()
+		defer func() { _ = srv.Close() }()
+		c, err := New("unix://" + sock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		exercise(t, c)
+	})
+}
+
+func TestNewRejectsBadHosts(t *testing.T) {
+	for _, h := range []string{"", "http://x:1", "unix://relative", "unix://host/x", "tcp://", "ssh://x"} {
+		if _, err := New(h); err == nil {
+			t.Errorf("New(%q) accepted", h)
+		}
+	}
+}
+
+func TestBodyCapStatusRedirectAndErrors(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1.47/version":
+			_, _ = w.Write([]byte(strings.Repeat("x", maxBody+10)))
+		case "/v1.47/info":
+			http.Redirect(w, r, "/v1.47/version", http.StatusFound)
+		case "/v1.47/networks":
+			_, _ = w.Write([]byte(`{"secret":"hunter2" nope`))
+		default:
+			http.Error(w, "hunter2", 500)
+		}
+	}))
+	defer srv.Close()
+	c, _ := New("tcp://" + strings.TrimPrefix(srv.URL, "http://"))
+	ctx := context.Background()
+	if _, err := c.Version(ctx); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("big body: %v", err)
+	}
+	if _, err := c.do(ctx, "GET", "/v1.47/info", nil); !errors.Is(err, ErrStatus) {
+		t.Errorf("redirect: %v", err)
+	}
+	_, err := c.Networks(ctx)
+	if err == nil || strings.Contains(err.Error(), "hunter2") {
+		t.Errorf("decode error: %v", err)
+	}
+	if _, err := c.Images(ctx); !errors.Is(err, ErrStatus) || strings.Contains(err.Error(), "hunter2") {
+		t.Errorf("status error: %v", err)
+	}
+}
