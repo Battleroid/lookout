@@ -54,6 +54,7 @@ type setup struct {
 	logw  io.Writer
 	clock func() time.Time
 	mail  mail.Sender
+	base  string
 }
 
 // Env sets a LOOKOUT_* variable (without the prefix), e.g. Env("REQUIRE_MFA", "all").
@@ -67,6 +68,11 @@ func WithClock(now func() time.Time) Option { return func(s *setup) { s.clock = 
 
 // WithMail sends the app's mail to m (a *mail.Fake), with no queue.
 func WithMail(m mail.Sender) Option { return func(s *setup) { s.mail = m } }
+
+// BaseURL sets LOOKOUT_BASE_URL (and so the WebAuthn RP ID and origin) to u
+// instead of the test listener's address, which is an IP and can't name a
+// passkey relying party. The server still answers at Server.URL.
+func BaseURL(u string) Option { return func(s *setup) { s.base = u } }
 
 // LogBuffer is a concurrency-safe log sink.
 type LogBuffer struct {
@@ -131,6 +137,9 @@ func NewServer(t testing.TB, opts ...Option) *Server {
 	ts.StartTLS()
 	t.Cleanup(ts.Close)
 	s.env["LOOKOUT_BASE_URL"] = ts.URL
+	if s.base != "" {
+		s.env["LOOKOUT_BASE_URL"] = s.base
+	}
 	cfg, err := config.Load(func(k string) string { return s.env[k] })
 	if err != nil {
 		t.Fatalf("config: %v", err)

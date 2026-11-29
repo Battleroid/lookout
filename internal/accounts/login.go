@@ -34,6 +34,8 @@ func (s *Service) loginForm(w http.ResponseWriter, r *http.Request, status int, 
 		// doesn't say which part was wrong.
 		"Wrong":   msg == msgWrongLogin,
 		"NoUsers": n == 0,
+		// Passkeys: sign-in with one is offered (the server's address is a domain).
+		"Passkeys": s.passkeys,
 	}})
 }
 
@@ -116,8 +118,18 @@ func (s *Service) login(w http.ResponseWriter, r *http.Request) {
 		s.loginForm(w, r, http.StatusForbidden, login, next, "This account is disabled.")
 		return
 	}
-	// A second factor, when the user has one, is checked before the session
-	// starts; that step is added with two-factor sign-in.
+	// A user with a second factor gets no session until the second step works.
+	f, err := s.store.Factors(ctx, u.ID)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	if f.Any() {
+		if err := s.startMFA(ctx, w, r, u.ID, next); err != nil {
+			s.serverError(w, r, err)
+		}
+		return
+	}
 	if err := s.SignIn(w, r, u.ID, auth.MethodPassword); err != nil {
 		s.serverError(w, r, err)
 		return

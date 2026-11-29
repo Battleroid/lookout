@@ -1,0 +1,15 @@
+package accounts
+
+import (
+	"context"
+	"time"
+)
+
+// TOTPCode is the authenticator-app code for secret at t.
+func TOTPCode(secret []byte, t time.Time) string { return totpCode(secret, totpStep(t)) }
+
+// SetTOTPTime fixes the time codes are checked against.
+func (s *Service) SetTOTPTime(t time.Time) { s.totpAt.Store(&t) }
+
+// SweepChallengesForTest runs the hourly challenge sweep.
+func (s *Service) SweepChallengesForTest(ctx context.Context) error { return s.sweepChallenges(ctx) }

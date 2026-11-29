@@ -1,7 +1,7 @@
 // Small helpers the page scripts share.
 
 /** csrfToken is the signed-in session's token, from <meta name="csrf-token">; empty when signed out. */
-function csrfToken() {
+export function csrfToken() {
   const m = document.querySelector('meta[name="csrf-token"]');
   return m ? m.content : '';
 }

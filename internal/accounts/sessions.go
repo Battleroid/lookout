@@ -58,24 +58,32 @@ func (m *Sessions) Create(ctx context.Context, tx *sql.Tx, uid, ip, ua, method s
 // active or whose role is unknown. It only reads; the last-seen time is
 // batched in memory.
 func (m *Sessions) Principal(ctx context.Context, raw string) (*auth.Principal, error) {
+	p, _, err := m.lookup(ctx, raw)
+	return p, err
+}
+
+// lookup is Principal that also reports whether the user has a second factor
+// (an authenticator app or a passkey), read in the same query.
+func (m *Sessions) lookup(ctx context.Context, raw string) (*auth.Principal, bool, error) {
 	if !validSecretShape(raw) {
-		return nil, ErrNotFound
+		return nil, false, ErrNotFound
 	}
 	hash := hashSecret(raw)
 	var (
 		uid, username, role, status, method string
 		seen, exp                           int64
-		must                                bool
+		must, hasFactor                     bool
 	)
 	err := m.db.R.QueryRowContext(ctx, `SELECT s.user_id, s.last_seen_at, s.expires_at, s.method,
-		u.username, u.role, u.status, u.must_change_password
+		u.username, u.role, u.status, u.must_change_password,
+		EXISTS (SELECT 1 FROM user_totp t WHERE t.user_id = u.id) OR EXISTS (SELECT 1 FROM webauthn_credentials c WHERE c.user_id = u.id)
 		FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ?`, hash).Scan(&uid, &seen, &exp, &method,
-		&username, &role, &status, &must)
+		&username, &role, &status, &must, &hasFactor)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
+		return nil, false, ErrNotFound
 	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	nowMs := db.Millis(m.now())
 	key := string(hash)
@@ -85,14 +93,40 @@ func (m *Sessions) Principal(ctx context.Context, raw string) (*auth.Principal, 
 	}
 	m.mu.Unlock()
 	if nowMs >= exp || nowMs-seen >= SessionIdle.Milliseconds() || status != StatusActive || !validRole(role) {
-		return nil, ErrNotFound
+		return nil, false, ErrNotFound
 	}
 	if nowMs-seen >= seenThrottle.Milliseconds() {
 		m.mu.Lock()
 		m.pending[key] = nowMs
 		m.mu.Unlock()
 	}
-	return &auth.Principal{UserID: uid, Username: username, Role: role, SessionID: hex.EncodeToString(hash), Method: method, MustChangePassword: must}, nil
+	return &auth.Principal{UserID: uid, Username: username, Role: role, SessionID: hex.EncodeToString(hash), Method: method, MustChangePassword: must}, hasFactor, nil
+}
+
+// CreatedAt is when the session with id (hex, as in Principal.SessionID) was
+// made; the zero time when it is gone.
+func (m *Sessions) CreatedAt(ctx context.Context, id string) time.Time {
+	hash, err := hex.DecodeString(id)
+	if err != nil || len(hash) != 32 {
+		return time.Time{}
+	}
+	var at int64
+	if err := m.db.R.QueryRowContext(ctx, `SELECT created_at FROM sessions WHERE id = ?`, hash).Scan(&at); err != nil {
+		return time.Time{}
+	}
+	return db.Time(at)
+}
+
+// revokeOthersTx ends uid's sessions except keepID (hex, as in
+// Principal.SessionID), inside tx.
+func (m *Sessions) revokeOthersTx(ctx context.Context, tx *sql.Tx, uid, keepID string) error {
+	keep, err := hex.DecodeString(keepID)
+	if err != nil || len(keep) != 32 { // not a session id: keep nothing
+		_, err = tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ?`, uid)
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ? AND id != ?`, uid, keep)
+	return err
 }
 
 // Flush writes batched last_seen updates.

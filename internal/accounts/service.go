@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Battleroid/lookout/internal/auth"
@@ -46,6 +47,10 @@ type Service struct {
 	lim      limits
 
 	setupMu sync.Mutex // serializes writes and removal of the setup token file
+
+	passkeys bool                      // passkeys work here: BASE_URL names a domain
+	totpSeal *auth.Sealer              // seals authenticator-app secrets at rest
+	totpAt   atomic.Pointer[time.Time] // tests fix the time codes are checked against
 }
 
 type limits struct {
@@ -53,6 +58,10 @@ type limits struct {
 	loginAccount *ratelimit.Limiter // failed attempts per (account, address); unknown names per (name, address)
 	setup        *ratelimit.Limiter
 	password     *ratelimit.Limiter // current-password checks per signed-in user
+	// mfa: second-factor codes per (account, client address), a budget of
+	// its own: a correct password never refills it.
+	mfa          *ratelimit.Limiter
+	passkeyBegin *ratelimit.Limiter // passkey ceremonies started, per client address
 }
 
 // New builds the service. Call Register to add its routes.
@@ -66,17 +75,25 @@ func New(d Deps) (*Service, error) {
 	if d.Log == nil || d.DB == nil || d.Render == nil || d.Errors == nil {
 		return nil, errors.New("accounts: Log, DB, Render and Errors are required")
 	}
-	return &Service{
+	if len(d.Cfg.SecretKey) < 32 {
+		return nil, errors.New("accounts: LOOKOUT_SECRET_KEY must be at least 32 bytes")
+	}
+	svc := &Service{
 		d:        d,
 		store:    NewStore(d.DB, d.Clock),
 		sessions: NewSessions(d.DB, d.Clock),
+		totpSeal: auth.NewSealer(totpSealLabel, d.Cfg.SecretKey),
 		lim: limits{
 			loginIP:      ratelimit.New(10, time.Minute, 10),
 			loginAccount: ratelimit.New(5, 15*time.Minute, 5),
 			setup:        ratelimit.New(10, time.Minute, 10),
 			password:     ratelimit.New(5, 15*time.Minute, 5),
+			mfa:          ratelimit.New(5, 15*time.Minute, 5),
+			passkeyBegin: ratelimit.New(30, time.Minute, 30),
 		},
-	}, nil
+	}
+	svc.passkeys = svc.passkeysAvailable()
+	return svc, nil
 }
 
 // Store returns the account store.
@@ -95,11 +112,12 @@ func (s *Service) Register(r *web.Router) {
 	r.Handle(web.Route{Pattern: "POST /setup", Access: web.AccessPublic, Handler: http.HandlerFunc(s.setupSubmit)})
 	r.Handle(web.Route{Pattern: "GET /password", Access: web.AccessReader, PasswordChange: true, Handler: http.HandlerFunc(s.passwordPage)})
 	r.Handle(web.Route{Pattern: "POST /password", Access: web.AccessReader, PasswordChange: true, Handler: http.HandlerFunc(s.passwordSubmit)})
+	s.registerMFA(r)
 }
 
 // Run does the background work until ctx ends: it makes the first-run setup
 // token, writes batched session last-seen times every minute and sweeps dead
-// sessions hourly. On shutdown it flushes once more before returning.
+// sessions and expired sign-in challenges hourly. On shutdown it flushes once more before returning.
 func (s *Service) Run(ctx context.Context) {
 	if err := s.EnsureSetupToken(ctx); err != nil {
 		s.d.Log.Error("setup token", "err", err)
@@ -126,25 +144,31 @@ func (s *Service) Run(ctx context.Context) {
 			if err := s.sessions.Sweep(ctx); err != nil {
 				s.d.Log.Warn("session sweep", "err", err)
 			}
+			if err := s.sweepChallenges(ctx); err != nil {
+				s.d.Log.Warn("challenge sweep", "err", err)
+			}
 		}
 	}
 }
 
 // Authenticate resolves the session cookie to a principal; nil, nil is
 // anonymous. It runs before the CSRF check, so it only reads: no database
-// write, no cookie. MustEnrollMFA stays false until the factor check lands.
+// write, no cookie. MustEnrollMFA is set for a password session of a user
+// LOOKOUT_REQUIRE_MFA covers who has no second factor yet; passkey and SSO
+// sessions are never held. The factor check is part of the session lookup.
 func (s *Service) Authenticate(r *http.Request) (*auth.Principal, error) {
 	c, err := r.Cookie(SessionCookie)
 	if err != nil || c.Value == "" {
 		return nil, nil //nolint:nilerr // no cookie: anonymous
 	}
-	p, err := s.sessions.Principal(r.Context(), c.Value)
+	p, hasFactor, err := s.sessions.lookup(r.Context(), c.Value)
 	if errors.Is(err, ErrNotFound) {
 		return nil, nil // a stale or unknown cookie is just anonymous
 	}
 	if err != nil {
 		return nil, err
 	}
+	p.MustEnrollMFA = p.Method == auth.MethodPassword && !hasFactor && s.policyCovers(p.Role)
 	return p, nil
 }
 
@@ -153,6 +177,12 @@ func (s *Service) Authenticate(r *http.Request) (*auth.Principal, error) {
 // the browser already had is ended first, so there is no fixation and no
 // stacking. The caller redirects.
 func (s *Service) SignIn(w http.ResponseWriter, r *http.Request, userID, method string) error {
+	return s.signIn(w, r, userID, method, method)
+}
+
+// signIn is SignIn with the audit and mail label of the sign-in, which names
+// the second step too ("password+totp").
+func (s *Service) signIn(w http.ResponseWriter, r *http.Request, userID, method, label string) error {
 	switch method {
 	case auth.MethodPassword, auth.MethodPasskey, auth.MethodSSO:
 	default:
@@ -182,13 +212,13 @@ func (s *Service) SignIn(w http.ResponseWriter, r *http.Request, userID, method 
 		if err := s.store.touchLoginTx(ctx, tx, u.ID); err != nil {
 			return err
 		}
-		return auditTx(ctx, tx, actor, "auth.login", userTarget(u.ID), map[string]any{"method": method}, s.d.Clock())
+		return auditTx(ctx, tx, actor, "auth.login", userTarget(u.ID), map[string]any{"method": label}, s.d.Clock())
 	})
 	if err != nil {
 		return err
 	}
 	s.setSessionCookie(w, raw)
-	s.notifySignIn(ctx, u, clientip.From(ctx).String(), method)
+	s.notifySignIn(ctx, u, clientip.From(ctx).String(), label)
 	return nil
 }
 
@@ -246,6 +276,42 @@ func (s *Service) allow(l *ratelimit.Limiter, r *http.Request) (bool, time.Durat
 func (s *Service) tooMany(w http.ResponseWriter, r *http.Request, wait time.Duration) {
 	w.Header().Set("Retry-After", fmt.Sprint(int(wait.Seconds())+1))
 	s.d.Errors.Error(w, r, http.StatusTooManyRequests, "rate_limited", "Too many attempts. Try again in "+humanWait(wait)+".")
+}
+
+// auditReq writes an audit entry for the request's actor; a failure is only
+// logged, as the action it records has already happened or been refused.
+func (s *Service) auditReq(ctx context.Context, r *http.Request, action, target string, details map[string]any) {
+	if err := s.store.Audit(ctx, RequestActor(r), action, target, details); err != nil {
+		s.d.Log.WarnContext(ctx, "audit write failed", "action", action, "err", err)
+	}
+}
+
+// apiError answers an /api/ request with the API's error shape.
+func (s *Service) apiError(w http.ResponseWriter, r *http.Request, status int, msg string) {
+	s.d.Errors.Error(w, r, status, apiErrorCode(status), msg)
+}
+
+// apiErrorCode is the API error code for an HTTP status.
+func apiErrorCode(status int) string {
+	switch status {
+	case http.StatusBadRequest:
+		return "bad_request"
+	case http.StatusUnauthorized:
+		return "unauthenticated"
+	case http.StatusForbidden:
+		return "forbidden"
+	case http.StatusNotFound:
+		return "not_found"
+	case http.StatusConflict:
+		return "conflict"
+	case http.StatusUnprocessableEntity:
+		return "invalid"
+	case http.StatusTooManyRequests:
+		return "rate_limited"
+	case http.StatusServiceUnavailable:
+		return "unavailable"
+	}
+	return "internal"
 }
 
 func (s *Service) serverError(w http.ResponseWriter, r *http.Request, err error) {
