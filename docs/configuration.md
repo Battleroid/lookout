@@ -38,17 +38,19 @@ Every source is optional. An unset source is disabled, not an error. Lookout onl
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `LOOKOUT_DOCKER_HOST` | `unix:///var/run/docker.sock` | Docker Engine endpoint: `unix:///path` or `tcp://host:port`. Point it at a read-only socket proxy where you can. |
+| `LOOKOUT_DOCKER_HOST` | `unix:///var/run/docker.sock` | Docker Engine endpoint: `unix:///path` or `tcp://host:port`. Point it at a read-only socket proxy where you can; see [deploy.md](deploy.md). |
 | `LOOKOUT_PROMETHEUS_URL` | none | Prometheus base URL, `http` or `https`, no credentials, e.g. `http://prometheus.example.com:9090`. A trailing slash is stripped. |
 | `LOOKOUT_LOKI_URL` | none | Loki base URL, same rules. |
 | `LOOKOUT_ALERTMANAGER_URL` | none | Alertmanager base URL, same rules. |
 | `LOOKOUT_GRAFANA_URL` | none | Grafana base URL, same rules. Used for links out only. |
-| `LOOKOUT_MANIFEST_DIR` | none | Directory of stack manifests. |
-| `LOOKOUT_CADDYFILE` | none | Path of the Caddyfile to read routes from. |
+| `LOOKOUT_MANIFEST_DIR` | none | Directory of stack manifests, one `<stack>.json` each; see [manifest.md](manifest.md). Mount it read-only. |
+| `LOOKOUT_CADDYFILE` | none | Path of the Caddyfile to read routes from. It must be generated in the comment format described in [deploy.md](deploy.md#caddyfile-comment-format). Mount its directory read-only, not the single file. |
 | `LOOKOUT_LAN_ONLY_SUFFIXES` | none | Comma-separated host suffixes that are reachable only on the LAN, e.g. `lan.example.com`. Lowercased; a leading dot is ignored. |
 | `LOOKOUT_ZFS_METRICS_PREFIX` | none | Prefix of the ZFS textfile series, such as `<prefix>zfs_dataset_used_bytes`. Only `a-z`, `_` and `:`. |
 
 Requests to sources time out after 5 seconds, never follow redirects, and cap the response size. Errors name the source and never include response bodies.
+
+`lookout check-sources` shows which sources are reachable; see [deploy.md](deploy.md).
 
 Invalid configuration is reported all at once, each problem prefixed with its variable name.
 
