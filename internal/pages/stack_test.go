@@ -357,6 +357,24 @@ func TestRouteLink(t *testing.T) {
 	}
 }
 
+// A route whose host has a non-ASCII byte gets no readings, not those of the
+// ASCII host it would lowercase into.
+func TestRouteReadingsASCIIKey(t *testing.T) {
+	up := true
+	snap := inventory.Snapshot{BuiltAt: time.Now(), Stacks: []inventory.Stack{{Name: "shop", Routes: []inventory.Route{
+		{FQDN: "\u212Aitchen.example.com", Path: "/"},
+		{FQDN: "Kitchen.example.com", Path: "/"},
+	}}}}
+	r := readings.Readings{Hosts: map[string]readings.HostReading{"kitchen.example.com": {Requests: ser(3), ProbeUp: &up}}}
+	sp, _ := pages.StackView(snap, r, "shop")
+	if k := sp.Routes[0]; k.ProbeUp != nil || k.ReqRate != nil {
+		t.Errorf("Kelvin route has the ASCII host's readings: %+v", k)
+	}
+	if a := sp.Routes[1]; a.ProbeUp == nil || a.ReqRate == nil || *a.ReqRate != 3 {
+		t.Errorf("ASCII route lacks its readings: %+v", a)
+	}
+}
+
 func storageSnap() inventory.Snapshot {
 	i64 := func(v int64) *int64 { return &v }
 	return inventory.Snapshot{BuiltAt: time.Now(), Stacks: []inventory.Stack{

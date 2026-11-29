@@ -1,11 +1,15 @@
 package readings
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"log/slog"
 	"math"
 	"strings"
 	"sync"
@@ -13,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Battleroid/lookout/internal/sources/httpx"
 	"github.com/Battleroid/lookout/internal/sources/prom"
 )
 
@@ -25,6 +30,7 @@ type fakeProm struct {
 	vectors map[string][]prom.Sample
 	ranges  map[string][]prom.Series
 	fail    map[string]bool
+	errs    map[string]error // a query here fails with this error
 	delay   time.Duration
 }
 
@@ -33,6 +39,9 @@ func (f *fakeProm) Query(_ context.Context, q string, _ time.Time) (prom.Vector,
 	time.Sleep(f.delay)
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.errs[q]; err != nil {
+		return prom.Vector{}, err
+	}
 	if f.fail[q] {
 		return prom.Vector{}, errors.New("prometheus: unavailable")
 	}
@@ -44,6 +53,9 @@ func (f *fakeProm) QueryRange(_ context.Context, q string, _, _ time.Time, _ tim
 	time.Sleep(f.delay)
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.errs[q]; err != nil {
+		return prom.Matrix{}, err
+	}
 	if f.fail[q] {
 		return prom.Matrix{}, errors.New("prometheus: unavailable")
 	}
@@ -410,5 +422,137 @@ func TestReadRecoversFromPanic(t *testing.T) {
 	got := r.Read(context.Background())
 	if len(got.Problems) != 6 {
 		t.Fatalf("problems %v", got.Problems)
+	}
+}
+
+// A host with a byte >= 0x80 is dropped, never lowercased into an ASCII host's
+// key: Unicode lowercasing turns the Kelvin sign into an ASCII "k".
+func TestHostKeysASCIIOnly(t *testing.T) {
+	f := newFake()
+	f.ranges[routeRequests] = []prom.Series{rng(2, "host", "Kitchen.example.com"), rng(9, "host", "\u212Aitchen.example.com")}
+	f.vectors[routeProbes] = []prom.Sample{
+		smp(1, "instance", "https://kitchen.example.com/"),
+		smp(0, "instance", "https://\u212Aitchen.example.com/"),
+	}
+	got := newReader(t, f).Read(context.Background())
+	h, ok := got.Hosts["kitchen.example.com"]
+	if !ok || h.ProbeUp == nil || !*h.ProbeUp {
+		t.Errorf("kitchen probe = %+v (the Kelvin host's probe leaked in)", h)
+	}
+	if v, ok := h.Requests.Last(); !ok || v != 2 {
+		t.Errorf("kitchen req/s = %v %v, want 2 (the Kelvin host's series leaked in)", v, ok)
+	}
+	if len(got.Hosts) != 1 {
+		t.Errorf("hosts = %v, want only kitchen.example.com", got.Hosts)
+	}
+}
+
+func TestHostKey(t *testing.T) {
+	for _, tc := range []struct {
+		in, want string
+		ok       bool
+	}{
+		{"Shop.Example.COM", "shop.example.com", true},
+		{"\u212Aitchen.example.com", "", false},
+		{"caf\u00e9.example.com", "", false},
+		{"", "", true},
+	} {
+		if got, ok := HostKey(tc.in); got != tc.want || ok != tc.ok {
+			t.Errorf("HostKey(%q) = %q, %v; want %q, %v", tc.in, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
+// logRecords decodes a JSON log buffer into its records.
+func logRecords(t *testing.T, b *bytes.Buffer) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for _, line := range bytes.Split(bytes.TrimSpace(b.Bytes()), []byte("\n")) {
+		if len(line) == 0 {
+			continue
+		}
+		var rec map[string]any
+		if err := json.Unmarshal(line, &rec); err != nil {
+			t.Fatalf("log line %q: %v", line, err)
+		}
+		out = append(out, rec)
+	}
+	return out
+}
+
+// The per-fetch warning names each failed group with a fixed error kind, and
+// never the error's own text.
+func TestFetchLogsErrorKinds(t *testing.T) {
+	f := newFake()
+	q, _ := newQueries("")
+	f.errs = map[string]error{
+		hostCPU:         fmt.Errorf("prometheus: %w", httpx.ErrTimeout),
+		containerCPU:    context.DeadlineExceeded,
+		q.poolSize:      fmt.Errorf("prometheus: %w", httpx.ErrUnreachable),
+		q.datasetQuota:  fmt.Errorf("prometheus: %w", httpx.ErrRequest),
+		smartStatus:     errors.New("prometheus: query failed: secret_in_text"),
+		routeProbes:     fmt.Errorf("prometheus: %w: status_in_text", httpx.ErrStatus),
+		q.datasetUsed:   fmt.Errorf("prometheus: %w", httpx.ErrTimeout), // a second, different kind in one group
+		q.poolAllocated: fmt.Errorf("prometheus: %w", httpx.ErrUnreachable),
+	}
+	var buf bytes.Buffer
+	r, err := New(f, "", fixed, slog.New(slog.NewJSONHandler(&buf, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Read(context.Background())
+	if strings.Contains(buf.String(), "secret_in_text") || strings.Contains(buf.String(), "status_in_text") {
+		t.Errorf("raw error text logged: %s", buf.String())
+	}
+	var warn map[string]any
+	for _, rec := range logRecords(t, &buf) {
+		if rec["msg"] == "readings fetch had failed groups" {
+			warn = rec
+		}
+	}
+	if warn == nil {
+		t.Fatalf("no fetch warning: %s", buf.String())
+	}
+	kinds, _ := warn["errors"].(map[string]any)
+	want := map[string]string{
+		"host": "timeout", "containers": "timeout", "pools": "unreachable",
+		"smart": "bad response", "routes": "bad response",
+	}
+	for g, k := range want {
+		if kinds[g] != k {
+			t.Errorf("group %s kind = %v, want %q (all: %v)", g, kinds[g], k, kinds)
+		}
+	}
+	// Two kinds in one group: the group's first failed query by key ("quota"
+	// before "used") wins, the same on every fetch.
+	if kinds["datasets"] != "unreachable" {
+		t.Errorf("datasets kind = %v, want unreachable", kinds["datasets"])
+	}
+	if len(kinds) != 6 {
+		t.Errorf("kinds = %v, want six groups", kinds)
+	}
+}
+
+// A recovered query panic is logged with its group, never with its value.
+func TestRecoveredPanicLogsGroup(t *testing.T) {
+	var buf bytes.Buffer
+	r, err := New(panicProm{newFake()}, "", fixed, slog.New(slog.NewJSONHandler(&buf, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Read(context.Background())
+	if strings.Contains(buf.String(), "boom") {
+		t.Errorf("panic value logged: %s", buf.String())
+	}
+	groups := map[any]bool{}
+	for _, rec := range logRecords(t, &buf) {
+		if rec["msg"] == "readings query panicked" {
+			groups[rec["group"]] = true
+		}
+	}
+	for _, g := range []string{"host", "pools", "datasets", "smart", "containers", "routes"} {
+		if !groups[g] {
+			t.Errorf("no panic logged for group %s (logged: %v)", g, groups)
+		}
 	}
 }

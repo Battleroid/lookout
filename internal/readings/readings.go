@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Battleroid/lookout/internal/sources/httpx"
 	"github.com/Battleroid/lookout/internal/sources/prom"
 )
 
@@ -31,7 +32,7 @@ type Readings struct {
 	Problems   []string // fixed reasons, one per failed group
 	Host       Host
 	Containers map[string]ContainerReading // by container name
-	Hosts      map[string]HostReading      // by route FQDN, lowercased
+	Hosts      map[string]HostReading      // by HostKey of the route FQDN
 	Datasets   map[string]DatasetReading   // by dataset name
 }
 
@@ -181,73 +182,93 @@ const (
 
 var errPanic = errors.New("readings: query panicked")
 
-// recoverCall turns a panic in a query goroutine into a failed call.
-func recoverCall(c *call) {
+// recoverCall turns a panic in a query goroutine into a failed call. It logs
+// the call's group only: the panic value could quote the query or a response.
+func (r *Reader) recoverCall(c *call) {
 	if recover() != nil {
+		r.log.Error("readings query panicked", "group", c.group)
 		c.err = errPanic
 	}
 }
 
 type call struct {
-	vec prom.Vector
-	mat prom.Matrix
-	err error
+	group string
+	vec   prom.Vector
+	mat   prom.Matrix
+	err   error
+}
+
+// errKind reduces a query error to a fixed word for the log. Error text is
+// never logged: it can quote the query or bytes of a response.
+func errKind(err error) string {
+	switch {
+	case errors.Is(err, errPanic):
+		return "panic"
+	case errors.Is(err, httpx.ErrTimeout), errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, httpx.ErrUnreachable), errors.Is(err, httpx.ErrRequest):
+		return "unreachable"
+	}
+	return "bad response"
 }
 
 func (r *Reader) fetchAll(ctx context.Context, at time.Time) Readings {
 	end := at.Truncate(time.Minute)
 	start := end.Add(-(numPoints - 1) * step)
 	var wg sync.WaitGroup
-	instant := func(q string) *call {
-		c := &call{}
+	instant := func(group, q string) *call {
+		c := &call{group: group}
 		wg.Go(func() {
-			defer recoverCall(c)
+			defer r.recoverCall(c)
 			c.vec, c.err = r.p.Query(ctx, q, at)
 		})
 		return c
 	}
-	ranged := func(q string) *call {
-		c := &call{}
+	ranged := func(group, q string) *call {
+		c := &call{group: group}
 		wg.Go(func() {
-			defer recoverCall(c)
+			defer r.recoverCall(c)
 			c.mat, c.err = r.p.QueryRange(ctx, q, start, end, step)
 		})
 		return c
 	}
 	q := r.q
-	cpu, mem, load, memTotal := ranged(hostCPU), ranged(hostMem), ranged(hostLoad), instant(hostMemTotal)
+	cpu, mem, load, memTotal := ranged("host", hostCPU), ranged("host", hostMem), ranged("host", hostLoad), instant("host", hostMemTotal)
 	pools := map[string]*call{
-		"size": instant(q.poolSize), "alloc": instant(q.poolAllocated), "free": instant(q.poolFree),
-		"healthy": instant(q.poolHealthy), "frag": instant(q.poolFragmentation),
-		"scrubEnd": instant(q.poolScrubEnd), "scrubErr": instant(q.poolScrubErrors),
+		"size": instant("pools", q.poolSize), "alloc": instant("pools", q.poolAllocated), "free": instant("pools", q.poolFree),
+		"healthy": instant("pools", q.poolHealthy), "frag": instant("pools", q.poolFragmentation),
+		"scrubEnd": instant("pools", q.poolScrubEnd), "scrubErr": instant("pools", q.poolScrubErrors),
 	}
 	sets := map[string]*call{
-		"used": instant(q.datasetUsed), "avail": instant(q.datasetAvailable),
-		"quota": instant(q.datasetQuota), "snap": instant(q.datasetSnaps),
+		"used": instant("datasets", q.datasetUsed), "avail": instant("datasets", q.datasetAvailable),
+		"quota": instant("datasets", q.datasetQuota), "snap": instant("datasets", q.datasetSnaps),
 	}
-	smart := instant(smartStatus)
-	cCPU, cMem, cRestarts := ranged(containerCPU), ranged(containerMem), instant(containerRestarts)
-	rReq, rProbe := ranged(routeRequests), instant(routeProbes)
+	smart := instant("smart", smartStatus)
+	cCPU, cMem, cRestarts := ranged("containers", containerCPU), ranged("containers", containerMem), instant("containers", containerRestarts)
+	rReq, rProbe := ranged("routes", routeRequests), instant("routes", routeProbes)
 	wg.Wait()
 
 	res := Readings{At: at, Containers: map[string]ContainerReading{}, Hosts: map[string]HostReading{}, Datasets: map[string]DatasetReading{}}
-	var failed []string
-	// group records a failure and reports whether every call succeeded.
+	var kinds []any // slog attrs: one group name and error kind per failed group
+	// group records a failure, with the kind of its first failed call, and
+	// reports whether every call succeeded.
 	group := func(name, problem string, calls ...*call) bool {
 		for _, c := range calls {
 			if c.err != nil {
-				failed = append(failed, name)
+				kinds = append(kinds, slog.String(name, errKind(c.err)))
 				res.Problems = append(res.Problems, problem)
 				return false
 			}
 		}
 		return true
 	}
+	// vecs splits a group's calls into their vectors and the calls, in key
+	// order, so the kind a group logs is the same on every fetch.
 	vecs := func(m map[string]*call) (map[string]prom.Vector, []*call) {
 		out, all := map[string]prom.Vector{}, make([]*call, 0, len(m))
-		for k, c := range m {
-			out[k] = c.vec
-			all = append(all, c)
+		for _, k := range sortedKeys(m) {
+			out[k] = m[k].vec
+			all = append(all, m[k])
 		}
 		return out, all
 	}
@@ -301,8 +322,8 @@ func (r *Reader) fetchAll(ctx context.Context, at time.Time) Readings {
 			res.Hosts[h] = hr
 		}
 	}
-	if len(failed) > 0 {
-		r.log.Warn("readings fetch had failed groups", "groups", failed)
+	if len(kinds) > 0 {
+		r.log.Warn("readings fetch had failed groups", slog.Group("errors", kinds...))
 	}
 	return res
 }

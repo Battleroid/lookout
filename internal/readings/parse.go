@@ -4,7 +4,6 @@ import (
 	"math"
 	"net/url"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/Battleroid/lookout/internal/sources/prom"
@@ -54,16 +53,36 @@ func firstSeries(m prom.Matrix, start time.Time) Series {
 	return align(m.Series[0], start)
 }
 
-// seriesByLabel maps a label value (lowercased if asked) to its aligned series.
-func seriesByLabel(m prom.Matrix, label string, start time.Time, lower bool) map[string]Series {
+// HostKey is the key Readings.Hosts uses for a host: the host with A-Z
+// lowercased. It reports false when host has a byte >= 0x80, and such a host
+// has no key: Unicode lowercasing would turn the Kelvin sign into the "k" of
+// an ASCII host and give it that host's readings.
+func HostKey(host string) (string, bool) {
+	b := []byte(host)
+	for i, c := range b {
+		switch {
+		case c >= 0x80:
+			return "", false
+		case c >= 'A' && c <= 'Z':
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b), true
+}
+
+// seriesByLabel maps a label value to its aligned series. With hostKeys, the
+// value is a host and is keyed by HostKey; a host without a key is dropped.
+func seriesByLabel(m prom.Matrix, label string, start time.Time, hostKeys bool) map[string]Series {
 	out := map[string]Series{}
 	for _, s := range m.Series {
 		k, ok := s.Metric[label]
 		if !ok || k == "" {
 			continue
 		}
-		if lower {
-			k = strings.ToLower(k)
+		if hostKeys {
+			if k, ok = HostKey(k); !ok {
+				continue
+			}
 		}
 		out[k] = align(s, start)
 	}
@@ -188,8 +207,9 @@ func buildDisks(v prom.Vector) []Disk {
 	return disks
 }
 
-// probeHosts maps each probed host to whether every one of its probes is up.
-// Only an instance that parses as an http or https URL counts.
+// probeHosts maps each probed host, by HostKey, to whether every one of its
+// probes is up. Only an instance that parses as an http or https URL, with a
+// host that has a key, counts.
 func probeHosts(v prom.Vector) map[string]bool {
 	up := map[string]bool{}
 	for _, s := range v.Samples {
@@ -197,7 +217,10 @@ func probeHosts(v prom.Vector) map[string]bool {
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || !finite(s.Value) {
 			continue
 		}
-		h := strings.ToLower(u.Hostname())
+		h, ok := HostKey(u.Hostname())
+		if !ok {
+			continue
+		}
 		cur, seen := up[h]
 		up[h] = (!seen || cur) && s.Value == 1
 	}

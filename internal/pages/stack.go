@@ -34,29 +34,15 @@ type RouteRow struct {
 
 var plainHostRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`)
 
-// asciiLower lowercases A-Z only. It reports false when s has a byte >= 0x80:
-// Unicode-aware lowercasing would turn the Kelvin sign into an ASCII "k" that
-// the page text does not show.
-func asciiLower(s string) (string, bool) {
-	b := []byte(s)
-	for i, c := range b {
-		switch {
-		case c >= 0x80:
-			return "", false
-		case c >= 'A' && c <= 'Z':
-			b[i] = c + 'a' - 'A'
-		}
-	}
-	return string(b), true
-}
-
 // routeLink is the host and https URL for a route, or "" and "" unless the
 // host is a plain ASCII hostname and the path is empty or starts with "/" and
 // holds no "@". Anything else could make the URL point at another host
-// (https://shop.example.com@evil.example). The host is the lowercased fqdn,
-// which is what the page must show as the link text.
+// (https://shop.example.com@evil.example). The host is the fqdn's
+// readings.HostKey (ASCII-only lowercasing: Unicode lowercasing would turn the
+// Kelvin sign into an ASCII "k" that the page text does not show), which is
+// what the page must show as the link text.
 func routeLink(fqdn, path string) (host, link string) {
-	host, ok := asciiLower(fqdn)
+	host, ok := readings.HostKey(fqdn)
 	if !ok || !plainHostRE.MatchString(host) || strings.Contains(path, "@") || (path != "" && path[0] != '/') {
 		return "", ""
 	}
@@ -164,17 +150,18 @@ func StackView(s inventory.Snapshot, r readings.Readings, name string) (StackPag
 	for _, rt := range st.Routes {
 		row := RouteRow{Route: rt}
 		row.Host, row.Link = routeLink(rt.FQDN, rt.Path)
-		fqdn, _ := asciiLower(rt.FQDN)
-		if hr, ok := r.Hosts[fqdn]; ok {
-			row.ProbeUp = hr.ProbeUp
-			if v, ok := hr.Requests.Last(); ok {
-				row.ReqRate = &v
+		if key, ok := readings.HostKey(rt.FQDN); ok {
+			if hr, ok := r.Hosts[key]; ok {
+				row.ProbeUp = hr.ProbeUp
+				if v, ok := hr.Requests.Last(); ok {
+					row.ReqRate = &v
+				}
+				if !seen[key] {
+					reqs = append(reqs, hr.Requests)
+				}
 			}
-			if !seen[fqdn] {
-				reqs = append(reqs, hr.Requests)
-			}
+			seen[key] = true
 		}
-		seen[fqdn] = true
 		sp.Routes = append(sp.Routes, row)
 	}
 
