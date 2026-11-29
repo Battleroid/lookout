@@ -284,7 +284,7 @@ func (s *Service) testMail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	m.To = []string{u.Email}
-	if err := s.d.Mail.Send(r.Context(), m); err != nil {
+	if err := mail.SendNow(r.Context(), s.d.Mail, m); err != nil {
 		s.d.Log.WarnContext(r.Context(), "test mail not sent", "err", err)
 		s.d.Errors.Error(w, r, http.StatusBadGateway, "mail_failed", "The test mail could not be sent. Check the mail settings.")
 		return

@@ -291,6 +291,22 @@ func TestInviteMailRefused(t *testing.T) {
 	}
 }
 
+// With SMTP the Sender is a queue whose Send only enqueues, so the invite
+// must be sent with SendNow: a server that refuses it keeps no invite.
+func TestInviteMailRefusedByServer(t *testing.T) {
+	f := &mail.Fake{}
+	f.FailNowWith(mail.ErrQueueFull)
+	s := testutil.NewServer(t, testutil.WithMail(f))
+	c := admin(t, s)
+	status, _, raw := invite(t, s, c, "new@example.com", "")
+	if status != http.StatusBadGateway {
+		t.Fatalf("create: %d %s", status, raw)
+	}
+	if in, _ := list(t, s, c); len(in) != 0 {
+		t.Errorf("an unsent invite was kept: %+v", in)
+	}
+}
+
 func TestInviteRevoke(t *testing.T) {
 	f := &mail.Fake{}
 	s := testutil.NewServer(t, testutil.WithMail(f))

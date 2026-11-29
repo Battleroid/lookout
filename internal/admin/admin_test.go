@@ -373,3 +373,34 @@ func TestAdminResetMFANotifiesAndCovers(t *testing.T) {
 		t.Errorf("role of an unknown user: %d", res.StatusCode)
 	}
 }
+
+func TestPasswordChangeSendsNotice(t *testing.T) {
+	f := &mail.Fake{}
+	s := testutil.NewServer(t, testutil.WithMail(f))
+	ann := mkUser(t, s, "ann", "ann@example.com", auth.RoleReader)
+	c := s.SignIn(t, ann.ID)
+	if res, b := call(t, s, c, "POST", "/api/me/password", map[string]string{"current": pw, "new": "another long one"}); res.StatusCode != 204 {
+		t.Fatalf("change: %d %s", res.StatusCode, b)
+	}
+	sent := f.Sent()
+	if len(sent) != 1 || sent[0].To[0] != "ann@example.com" || !strings.Contains(strings.ToLower(sent[0].Subject), "password") {
+		t.Fatalf("mail after a password change: %+v", sent)
+	}
+}
+
+// With SMTP the Sender is a queue whose Send only enqueues: the test mail
+// must go through SendNow so a refusal is reported.
+func TestTestMailReportsRefusal(t *testing.T) {
+	f := &mail.Fake{}
+	s := testutil.NewServer(t, testutil.WithMail(f))
+	a := mkUser(t, s, "root", "root@example.com", auth.RoleAdmin)
+	c := s.SignIn(t, a.ID)
+	if res, b := call(t, s, c, "POST", "/api/admin/mail/test", nil); res.StatusCode != 200 {
+		t.Fatalf("test mail: %d %s", res.StatusCode, b)
+	}
+	f.FailNowWith(mail.ErrQueueFull)
+	res, b := call(t, s, c, "POST", "/api/admin/mail/test", nil)
+	if res.StatusCode != http.StatusBadGateway || errCode(t, b) != "mail_failed" {
+		t.Errorf("refused test mail: %d %s", res.StatusCode, b)
+	}
+}

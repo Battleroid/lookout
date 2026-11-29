@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/Battleroid/lookout/internal/auth"
+	"github.com/Battleroid/lookout/internal/clientip"
 	"github.com/Battleroid/lookout/internal/db"
+	"github.com/Battleroid/lookout/internal/mail"
 	"github.com/Battleroid/lookout/internal/web"
 )
 
@@ -86,6 +88,7 @@ func (s *Service) changePassword(r *http.Request, p *auth.Principal, current, fr
 		return "", nil, err
 	}
 	s.lim.password.Reset("pw:" + p.UserID)
+	s.notify(ctx, u, "password_changed", mail.Data{Link: mail.URL(s.d.Cfg.BaseURL, "/login"), IP: clientip.From(ctx).String()})
 	return raw, nil, nil
 }
 

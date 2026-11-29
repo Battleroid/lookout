@@ -141,7 +141,7 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) {
 		s.d.Errors.Error(w, r, http.StatusBadGateway, "mail_failed", "The invite email could not be sent. Check the mail settings.")
 		return
 	}
-	// The mail is out, so the invite is live whatever happens next: answer 201.
+	// The mail is out (the server accepted it), so the invite is live whatever happens next: answer 201.
 	if err := s.store.MarkSent(ctx, inv.ID, actor); err != nil {
 		s.d.Log.ErrorContext(ctx, "invite sent but not marked", "invite", inv.ID, "err", err)
 	} else if fresh, err := s.store.Get(ctx, inv.ID); err != nil {
@@ -165,7 +165,7 @@ func (s *Service) sendInvite(ctx context.Context, r *http.Request, inv *Invite, 
 		return err
 	}
 	m.To = []string{inv.Email}
-	return s.d.Mail.Send(ctx, m)
+	return mail.SendNow(ctx, s.d.Mail, m)
 }
 
 // revoke handles DELETE /api/admin/invites/{id}.
