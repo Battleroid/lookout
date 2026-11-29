@@ -12,8 +12,9 @@ import (
 type sparkRun struct{ xs, ys []float64 }
 
 // sparkRuns scales points into a w by h box, y inverted (larger is higher),
-// and splits them at non-finite points. It returns nil when fewer than two
-// points are finite. A flat series sits at mid-height.
+// and splits them at non-finite points. A run of one point cannot be drawn
+// and is dropped; it returns nil when no run has two points. A flat series
+// sits at mid-height.
 func sparkRuns(points []float64, w, h float64) []sparkRun {
 	lo, hi, n := math.Inf(1), math.Inf(-1), 0
 	for _, v := range points {
@@ -43,7 +44,16 @@ func sparkRuns(points []float64, w, h float64) []sparkRun {
 		cur.xs = append(cur.xs, float64(i)/float64(len(points)-1)*w)
 		cur.ys = append(cur.ys, y)
 	}
-	return runs
+	kept := runs[:0]
+	for _, r := range runs {
+		if len(r.xs) >= 2 {
+			kept = append(kept, r)
+		}
+	}
+	if len(kept) == 0 {
+		return nil
+	}
+	return kept
 }
 
 func coord(b *strings.Builder, op string, x, y float64) {
@@ -58,7 +68,8 @@ func coord(b *strings.Builder, op string, x, y float64) {
 
 // SparkPath returns an SVG path "M x y L x y …" for points in a w by h box.
 // Non-finite points are skipped and the line restarts with a new M after
-// each gap. It returns "" when fewer than two points are finite.
+// each gap. A run of one point is left out, and it returns "" when no run has
+// two or more points.
 func SparkPath(points []float64, w, h float64) string {
 	var b strings.Builder
 	for _, r := range sparkRuns(points, w, h) {
@@ -75,9 +86,6 @@ func SparkPath(points []float64, w, h float64) string {
 func SparkArea(points []float64, w, h float64) string {
 	var b strings.Builder
 	for _, r := range sparkRuns(points, w, h) {
-		if len(r.xs) < 2 {
-			continue
-		}
 		coord(&b, "M", r.xs[0], r.ys[0])
 		for i := 1; i < len(r.xs); i++ {
 			coord(&b, "L", r.xs[i], r.ys[i])

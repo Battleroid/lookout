@@ -5,10 +5,6 @@ import "github.com/Battleroid/lookout/internal/inventory"
 // Crumb is one step of a breadcrumb trail. The last has no Href.
 type Crumb struct{ Label, Href string }
 
-type hostView struct {
-	Down []inventory.SourceStatus
-}
-
 type stackView struct {
 	Name   string
 	Crumbs []Crumb

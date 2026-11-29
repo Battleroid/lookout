@@ -61,7 +61,7 @@ func (p *Pages) host(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	p.d.Render.Page(w, r, http.StatusOK, "pages/host", web.View{Path: r.URL.Path, Data: hostView{Down: downSources(snap)}})
+	p.d.Render.Page(w, r, http.StatusOK, "pages/host", web.View{Path: r.URL.Path, Data: HostView(snap, p.d.Readings.Read(r.Context()))})
 }
 
 func (p *Pages) stack(w http.ResponseWriter, r *http.Request) {

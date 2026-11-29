@@ -15,11 +15,13 @@ func TestSparkPath(t *testing.T) {
 	}{
 		{"rise", []float64{0, 1}, "M0.0 20.0 L64.0 0.0"},
 		{"flat", []float64{3, 3, 3}, "M0.0 10.0 L32.0 10.0 L64.0 10.0"},
-		{"gap", []float64{nan, 1, nan, 2, 3}, "M16.0 20.0 M48.0 10.0 L64.0 0.0"},
-		{"inf skipped", []float64{0, inf, 1}, "M0.0 20.0 M64.0 0.0"},
+		{"gap", []float64{nan, 1, nan, 2, 3}, "M48.0 10.0 L64.0 0.0"},
+		{"inf skipped", []float64{0, inf, 1}, ""},
 		{"one", []float64{1}, ""},
 		{"none", nil, ""},
 		{"all nan", []float64{nan, nan, nan}, ""},
+		{"lone point between gaps", []float64{1, nan, 2}, ""},
+		{"lone point dropped from longer path", []float64{1, nan, 2, 3}, "M42.7 10.0 L64.0 0.0"},
 		{"one finite", []float64{nan, 1, inf}, ""},
 	} {
 		got := SparkPath(tc.in, 64, 20)
