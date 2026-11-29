@@ -1,0 +1,7 @@
+Your {{.SiteName}} account was removed
+
+The account {{.Username}} on {{.SiteName}} was removed, and its sessions have ended.
+
+Time: {{.When}}
+
+An admin removed your account. If this looks wrong, ask them about it.

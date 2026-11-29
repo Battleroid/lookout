@@ -1,0 +1,47 @@
+{{define "layout"}}<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="supported-color-schemes" content="light dark">
+<title>{{.Subject}}</title>
+<style>
+  @media (prefers-color-scheme: dark) {
+    .pb-e-bg { background: #14120e !important; }
+    .pb-e-card { background: #1c1a15 !important; border-color: #36322a !important; }
+    .pb-e-ink { color: #f2ede3 !important; }
+    .pb-e-muted { color: #aaa396 !important; }
+    .pb-e-rule { border-color: #36322a !important; }
+  }
+  @media (max-width: 600px) { .pb-e-pad { padding: 20px !important; } }
+</style>
+</head>
+<body class="pb-e-bg" style="margin:0;padding:0;background:#faf8f3;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" class="pb-e-bg" style="background:#faf8f3;">
+  <tr><td align="center" style="padding:24px 12px;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:560px;">
+      <tr><td style="padding:0 4px 14px;font:600 17px/24px Georgia,'Source Serif 4',serif;">
+        <span style="display:inline-block;width:22px;height:22px;margin-right:8px;vertical-align:-5px;background:#1f3fd6;border-radius:6px;"></span><span class="pb-e-ink" style="color:#17150f;">{{.SiteName}}</span>
+      </td></tr>
+      <tr><td class="pb-e-card" style="background:#ffffff;border:1px solid #dcd6ca;border-radius:10px;overflow:hidden;">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+          <tr><td style="background:#1f3fd6;padding:10px 24px;font:600 13px/18px 'Courier New',monospace;color:#ffffff;letter-spacing:.04em;">{{template "band" .}}</td></tr>
+          <tr><td class="pb-e-pad" style="padding:24px 28px 8px;">
+{{template "body" .}}
+          </td></tr>
+{{if .Link}}          <tr><td class="pb-e-pad" style="padding:12px 28px 28px;">
+            <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
+              <td style="border-radius:6px;background:#1f3fd6;"><a href="{{.Link}}" style="display:inline-block;padding:11px 20px;font:600 14px/18px 'Courier New',monospace;color:#ffffff;text-decoration:none;border-radius:6px;">{{template "action" .}}</a></td>
+            </tr></table>
+            <p class="pb-e-muted" style="margin:14px 0 0;font:400 12px/18px 'Courier New',monospace;color:#5b564c;word-break:break-all;">If the button does not work, paste this into your browser:<br>{{.Link}}</p>
+          </td></tr>
+{{else}}          <tr><td style="padding:0 0 12px;"></td></tr>
+{{end}}        </table>
+      </td></tr>
+      <tr><td class="pb-e-muted" style="padding:16px 4px 0;font:400 12px/18px 'Courier New',monospace;color:#5b564c;">{{template "footer" .}}</td></tr>
+    </table>
+  </td></tr>
+</table>
+</body>
+</html>{{end}}

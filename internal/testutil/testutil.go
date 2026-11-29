@@ -24,6 +24,7 @@ import (
 	"github.com/Battleroid/lookout/internal/app"
 	"github.com/Battleroid/lookout/internal/auth"
 	"github.com/Battleroid/lookout/internal/config"
+	"github.com/Battleroid/lookout/internal/mail"
 	"github.com/Battleroid/lookout/internal/web"
 )
 
@@ -52,6 +53,7 @@ type setup struct {
 	env   map[string]string
 	logw  io.Writer
 	clock func() time.Time
+	mail  mail.Sender
 }
 
 // Env sets a LOOKOUT_* variable (without the prefix), e.g. Env("REQUIRE_MFA", "all").
@@ -62,6 +64,9 @@ func LogTo(w io.Writer) Option { return func(s *setup) { s.logw = w } }
 
 // WithClock replaces the clock sessions and the setup token use.
 func WithClock(now func() time.Time) Option { return func(s *setup) { s.clock = now } }
+
+// WithMail sends the app's mail to m (a *mail.Fake), with no queue.
+func WithMail(m mail.Sender) Option { return func(s *setup) { s.mail = m } }
 
 // LogBuffer is a concurrency-safe log sink.
 type LogBuffer struct {
@@ -141,6 +146,9 @@ func NewServer(t testing.TB, opts ...Option) *Server {
 	var appOpts []app.Option
 	if s.clock != nil {
 		appOpts = append(appOpts, app.WithClock(s.clock))
+	}
+	if s.mail != nil {
+		appOpts = append(appOpts, app.WithMail(s.mail))
 	}
 	a, err := app.New(cfg, log, appOpts...)
 	if err != nil {

@@ -1,0 +1,5 @@
+{{.SiteName}} test email
+
+Mail from {{.SiteName}} works.
+
+This is a test message. Invitations and security notices reach people the same way.

@@ -18,6 +18,7 @@ import (
 	"github.com/Battleroid/lookout/internal/clientip"
 	"github.com/Battleroid/lookout/internal/config"
 	"github.com/Battleroid/lookout/internal/db"
+	"github.com/Battleroid/lookout/internal/mail"
 	"github.com/Battleroid/lookout/internal/ratelimit"
 	"github.com/Battleroid/lookout/internal/web"
 )
@@ -33,6 +34,7 @@ type Deps struct {
 	DB     *db.DB
 	Render *web.Renderer
 	Errors *web.ErrorPages
+	Mail   mail.Sender      // nil: mail.Disabled{}
 	Clock  func() time.Time // nil: time.Now; tests move it
 }
 
@@ -57,6 +59,9 @@ type limits struct {
 func New(d Deps) (*Service, error) {
 	if d.Clock == nil {
 		d.Clock = time.Now
+	}
+	if d.Mail == nil {
+		d.Mail = mail.Disabled{}
 	}
 	if d.Log == nil || d.DB == nil || d.Render == nil || d.Errors == nil {
 		return nil, errors.New("accounts: Log, DB, Render and Errors are required")
@@ -183,12 +188,41 @@ func (s *Service) SignIn(w http.ResponseWriter, r *http.Request, userID, method 
 		return err
 	}
 	s.setSessionCookie(w, raw)
-	s.notifySignIn(ctx, u, actor.IP, r.UserAgent())
+	s.notifySignIn(ctx, u, clientip.From(ctx).String(), method)
 	return nil
 }
 
-// notifySignIn queues the new-sign-in notice. Mail lands in a later task.
-func (s *Service) notifySignIn(context.Context, User, string, string) {}
+// SiteName is the product name in mail.
+const SiteName = "Lookout"
+
+// notify renders template kind for u and hands it to the mail queue. It runs
+// after the change is committed and never holds a transaction; a user with no
+// email, or mail turned off, gets nothing, and a failure is only logged.
+func (s *Service) notify(ctx context.Context, u User, kind string, d mail.Data) {
+	if u.Email == "" || !s.d.Mail.Enabled() {
+		return
+	}
+	d.SiteName, d.BaseURL, d.Username = SiteName, s.d.Cfg.BaseURL, u.Username
+	if d.When == "" {
+		d.When = s.d.Clock().UTC().Format("2006-01-02 15:04 UTC")
+	}
+	m, err := mail.Render(kind, d)
+	if err != nil {
+		s.d.Log.ErrorContext(ctx, "accounts: render mail", "kind", kind, "err", err)
+		return
+	}
+	m.To = []string{u.Email}
+	if err := s.d.Mail.Send(ctx, m); err != nil {
+		s.d.Log.WarnContext(ctx, "accounts: mail not queued", "kind", kind, "err", err)
+	}
+}
+
+// notifySignIn tells the user about a new sign-in.
+func (s *Service) notifySignIn(ctx context.Context, u User, ip, method string) {
+	s.notify(ctx, u, "new_signin", mail.Data{
+		IP: ip, Method: method, Link: mail.URL(s.d.Cfg.BaseURL, "/password"),
+	})
+}
 
 func (s *Service) setSessionCookie(w http.ResponseWriter, raw string) {
 	http.SetCookie(w, &http.Cookie{

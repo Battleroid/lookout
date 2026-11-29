@@ -8,11 +8,13 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Battleroid/lookout/internal/accounts"
 	"github.com/Battleroid/lookout/internal/config"
 	"github.com/Battleroid/lookout/internal/db"
+	"github.com/Battleroid/lookout/internal/mail"
 	"github.com/Battleroid/lookout/internal/web"
 )
 
@@ -22,10 +24,12 @@ type App struct {
 	internal http.Handler
 	db       *db.DB
 	accounts *accounts.Service
+	queue    *mail.Queue // nil without SMTP
 }
 
 type options struct {
 	clock func() time.Time
+	mail  mail.Sender
 }
 
 // Option adjusts New.
@@ -33,6 +37,9 @@ type Option func(*options)
 
 // WithClock replaces the clock sessions and the setup token use (tests).
 func WithClock(now func() time.Time) Option { return func(o *options) { o.clock = now } }
+
+// WithMail replaces the mail sender, bypassing SMTP and the queue (tests).
+func WithMail(m mail.Sender) Option { return func(o *options) { o.mail = m } }
 
 // New opens the database, then builds the CSP from cfg's origin, the assets,
 // the renderer, the accounts service and the router. Close releases the
@@ -72,7 +79,17 @@ func New(cfg config.Config, log *slog.Logger, opts ...Option) (a *App, err error
 	rt := web.NewRouter(log, web.NewCSP(cfg.Origin()), strings.HasPrefix(cfg.Origin(), "https://"),
 		web.RouterOptions{Trusted: cfg.TrustedProxies, CSRF: web.NewCSRF(cfg.SecretKey)})
 	rt.SetErrorPages(errs)
-	acc, err := accounts.New(accounts.Deps{Cfg: cfg, Log: log, DB: d, Render: rd, Errors: errs, Clock: o.clock})
+	var q *mail.Queue
+	sender := o.mail
+	switch {
+	case sender != nil:
+	case cfg.MailEnabled():
+		q = mail.NewQueue(mail.NewSMTP(cfg.SMTP), log)
+		sender = q
+	default:
+		sender = mail.Disabled{}
+	}
+	acc, err := accounts.New(accounts.Deps{Cfg: cfg, Log: log, DB: d, Render: rd, Errors: errs, Mail: sender, Clock: o.clock})
 	if err != nil {
 		return nil, err
 	}
@@ -88,12 +105,21 @@ func New(cfg config.Config, log *slog.Logger, opts ...Option) (a *App, err error
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("ok\n"))
 	})
-	return &App{router: rt, internal: mux, db: d, accounts: acc}, nil
+	return &App{router: rt, internal: mux, db: d, accounts: acc, queue: q}, nil
 }
 
-// Run does the app's background work until ctx ends (the accounts service:
-// the setup token, session last-seen writes and the sweep).
-func (a *App) Run(ctx context.Context) { a.accounts.Run(ctx) }
+// Run does the app's background work until ctx ends: the accounts service
+// (the setup token, session last-seen writes and the sweep) and the mail
+// queue, which spends up to ten seconds delivering what is left.
+func (a *App) Run(ctx context.Context) {
+	var wg sync.WaitGroup
+	if a.queue != nil {
+		wg.Add(1)
+		go func() { defer wg.Done(); a.queue.Run(ctx) }()
+	}
+	a.accounts.Run(ctx)
+	wg.Wait()
+}
 
 // Close closes the database. Call it after Run has returned.
 func (a *App) Close() error { return a.db.Close() }

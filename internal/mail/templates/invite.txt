@@ -1,0 +1,9 @@
+You are invited to {{.SiteName}}
+
+{{.Username}} invited you to {{.SiteName}} as a {{.Role}}.
+
+Create your account: {{.Link}}
+
+This link works for {{.Expires}}.
+
+If you were not expecting this, ignore this message.
