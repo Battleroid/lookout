@@ -111,6 +111,10 @@ func TestFailedMigrationRollsBack(t *testing.T) {
 	if _, err := d.R.ExecContext(ctx, "SELECT * FROM a"); err == nil {
 		t.Fatal("table a should not exist after rollback")
 	}
+	var n int
+	if err := d.R.QueryRowContext(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("schema_migrations after failure: %d rows, %v", n, err)
+	}
 }
 
 func TestReadPoolIsReadOnly(t *testing.T) {

@@ -70,6 +70,42 @@ func TestSchema(t *testing.T) {
 	if _, err := d.W.ExecContext(ctx, `INSERT INTO invites (id, token_hash, email, role, created_at, expires_at) VALUES ('i2', x'02', 'a@example.com', 'user', 0, 1)`); err == nil {
 		t.Error("invite role 'user' should fail")
 	}
+	// Unique WebAuthn handles: NULLs may repeat, a set value may not.
+	handle := strings.Repeat("a", 32)
+	for _, id := range []string{"w1", "w2"} {
+		if _, err := d.W.ExecContext(ctx, `INSERT INTO users (id, username, created_at, updated_at) VALUES (?, ?, 0, 0)`, id, id); err != nil {
+			t.Fatalf("two users with a NULL webauthn_id: %v", err)
+		}
+	}
+	if _, err := d.W.ExecContext(ctx, `UPDATE users SET webauthn_id = ? WHERE id = 'w1'`, []byte(handle)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.W.ExecContext(ctx, `UPDATE users SET webauthn_id = ? WHERE id = 'w2'`, []byte(handle)); err == nil {
+		t.Error("duplicate webauthn_id should fail")
+	}
+	cred := strings.Repeat("c", 16)
+	insertCred := `INSERT INTO webauthn_credentials (user_id, credential_id, public_key, created_at) VALUES ('w1', ?, x'01', 0)`
+	if _, err := d.W.ExecContext(ctx, insertCred, []byte(cred)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.W.ExecContext(ctx, insertCred, []byte(cred)); err == nil {
+		t.Error("duplicate credential_id should fail")
+	}
+	insertChallenge := `INSERT INTO auth_challenges (hash, kind, created_at, expires_at) VALUES (?, ?, 0, 1)`
+	if _, err := d.W.ExecContext(ctx, insertChallenge, []byte(strings.Repeat("h", 32)), "bogus"); err == nil {
+		t.Error("challenge kind 'bogus' should fail")
+	}
+	if _, err := d.W.ExecContext(ctx, insertChallenge, []byte(strings.Repeat("i", 32)), "password_reset"); err != nil {
+		t.Errorf("challenge kind password_reset: %v", err)
+	}
+	insertCode := `INSERT INTO recovery_codes (user_id, code_hash, created_at) VALUES ('w1', ?, 0)`
+	code := []byte(strings.Repeat("r", 32))
+	if _, err := d.W.ExecContext(ctx, insertCode, code); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.W.ExecContext(ctx, insertCode, code); err == nil {
+		t.Error("duplicate recovery code should fail")
+	}
 	// Deleting a user removes their sessions (foreign keys are enforced).
 	if _, err := d.W.ExecContext(ctx, `INSERT INTO sessions (id, user_id, created_at, last_seen_at, expires_at) VALUES (x'03', 'u1', 0, 0, 1)`); err != nil {
 		t.Fatal(err)
