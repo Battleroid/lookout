@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.com/lookout/manifest-v1.schema.json",
+  "title": "Lookout stack manifest, contract v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "stack"],
+  "propertyNames": {
+    "not": { "pattern": "([Pp][Aa][Ss][Ss][Ww]([Oo][Rr])?[Dd]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Tt][Oo][Kk][Ee][Nn]|[Aa][Pp][Ii]_?[Kk][Ee][Yy]|[Pp][Rr][Ii][Vv][Aa][Tt][Ee]_?[Kk][Ee][Yy]|[Cc][Rr][Ee][Dd][Ee][Nn][Tt][Ii][Aa][Ll])" }
+  },
+  "properties": {
+    "version": { "const": 1 },
+    "stack": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_.-]{0,62}$",
+      "description": "Must equal the file name without .json."
+    },
+    "description": { "type": "string" },
+    "readme_url": { "type": "string", "pattern": "^https://" },
+    "routes": { "type": "array", "items": { "$ref": "#/$defs/route" } },
+    "volumes": { "type": "array", "items": { "$ref": "#/$defs/volume" } },
+    "data_mounts": { "type": "array", "items": { "$ref": "#/$defs/data_mount" } },
+    "metrics": { "type": "array", "items": { "$ref": "#/$defs/metric" } },
+    "pools": {
+      "type": "object",
+      "additionalProperties": { "type": "string" },
+      "propertyNames": {
+        "not": { "pattern": "([Pp][Aa][Ss][Ss][Ww]([Oo][Rr])?[Dd]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Tt][Oo][Kk][Ee][Nn]|[Aa][Pp][Ii]_?[Kk][Ee][Yy]|[Pp][Rr][Ii][Vv][Aa][Tt][Ee]_?[Kk][Ee][Yy]|[Cc][Rr][Ee][Dd][Ee][Nn][Tt][Ii][Aa][Ll])" }
+      }
+    }
+  },
+  "$defs": {
+    "hostport": {
+      "type": "string",
+      "pattern": "^(\\[[0-9A-Fa-f:.]+\\]|[^\\s:/\\[\\]]+):[0-9]{1,5}$",
+      "description": "host:port, port 1-65535."
+    },
+    "route": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fqdn", "exposure"],
+      "properties": {
+        "fqdn": { "type": "string", "maxLength": 253, "pattern": "^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(\\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$" },
+        "path": { "type": "string", "pattern": "^/" },
+        "upstream": { "$ref": "#/$defs/hostport" },
+        "exposure": { "enum": ["public", "lan_only", "basic_auth", "basic_auth_external"] },
+        "static": { "type": "boolean" }
+      },
+      "if": { "not": { "properties": { "static": { "const": true } }, "required": ["static"] } },
+      "then": { "required": ["upstream"] }
+    },
+    "volume": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "class": { "type": "string" },
+        "dataset": { "type": "string", "not": { "pattern": "\\.\\." } },
+        "path": { "type": "string", "not": { "pattern": "\\.\\." } },
+        "quota_bytes": { "type": "integer", "minimum": 0 },
+        "snapshot": { "type": "boolean" }
+      }
+    },
+    "data_mount": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1, "not": { "pattern": "\\.\\." } },
+        "read_only": { "type": "boolean" },
+        "note": { "type": "string" }
+      }
+    },
+    "metric": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["job"],
+      "properties": {
+        "job": { "type": "string", "minLength": 1 },
+        "target": { "$ref": "#/$defs/hostport" }
+      }
+    }
+  }
+}

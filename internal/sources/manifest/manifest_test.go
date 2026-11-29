@@ -1,0 +1,284 @@
+package manifest
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+const validShop = `{
+  "version": 1,
+  "stack": "shop",
+  "description": "storefront",
+  "readme_url": "https://example.com/shop/README.md",
+  "routes": [{"fqdn": "shop.example.com", "path": "/", "upstream": "shop:8080", "exposure": "public", "static": false}],
+  "volumes": [{"name": "data", "class": "fast", "dataset": "pool/appdata/shop/data", "path": "/pool/appdata/shop/data", "quota_bytes": 0, "snapshot": true}],
+  "data_mounts": [{"path": "/srv/media", "read_only": true, "note": "media"}],
+  "metrics": [{"job": "shop", "target": "shop:9090"}],
+  "pools": {"fast": "pool"}
+}`
+
+func write(t *testing.T, dir, name, body string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLoadValid(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "shop.json", validShop)
+	write(t, dir, "wiki.json", `{"version":1,"stack":"wiki"}`)
+	write(t, dir, "notes.txt", "ignored")
+	ms, probs, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(probs) != 0 {
+		t.Fatalf("problems: %+v", probs)
+	}
+	if len(ms) != 2 {
+		t.Fatalf("got %d manifests", len(ms))
+	}
+	s := ms["shop"]
+	if s.Routes[0].FQDN != "shop.example.com" || s.Routes[0].Exposure != "public" ||
+		s.Volumes[0].Dataset != "pool/appdata/shop/data" || !s.Volumes[0].Snapshot ||
+		!s.DataMounts[0].ReadOnly || s.Metrics[0].Target != "shop:9090" || s.Pools["fast"] != "pool" {
+		t.Fatalf("bad decode: %+v", s)
+	}
+}
+
+func TestLoadSkipsInvalidKeepsRest(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "good.json", `{"version":1,"stack":"good"}`)
+	write(t, dir, "badver.json", `{"version":2,"stack":"badver"}`)
+	write(t, dir, "badexp.json", `{"version":1,"stack":"badexp","routes":[{"fqdn":"a.example.com","upstream":"a:80","exposure":"open"}]}`)
+	write(t, dir, "mismatch.json", `{"version":1,"stack":"other"}`)
+	write(t, dir, "unk.json", `{"version":1,"stack":"unk","extra":1}`)
+	write(t, dir, "big.json", `{"version":1,"stack":"big","description":"`+strings.Repeat("a", maxFileBytes)+`"}`)
+	write(t, dir, "trail.json", `{"version":1,"stack":"trail"} {}`)
+	write(t, dir, "broken.json", `{"version":`)
+	if err := os.Symlink("/etc/passwd", filepath.Join(dir, "link.json")); err != nil {
+		t.Fatal(err)
+	}
+	ms, probs, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ms) != 1 || ms["good"].Stack != "good" {
+		t.Fatalf("manifests: %v", ms)
+	}
+	got := map[string]string{}
+	for _, p := range probs {
+		got[p.File] = p.Reason
+	}
+	for _, f := range []string{"badver.json", "badexp.json", "mismatch.json", "unk.json", "big.json", "trail.json", "broken.json", "link.json"} {
+		if got[f] == "" {
+			t.Errorf("no problem for %s (got %v)", f, got)
+		}
+	}
+	if len(probs) != 8 {
+		t.Errorf("want 8 problems, got %d: %v", len(probs), got)
+	}
+}
+
+func TestLoadMissingDir(t *testing.T) {
+	if _, _, err := Load(filepath.Join(t.TempDir(), "nope")); err == nil {
+		t.Fatal("want error")
+	}
+}
+
+func TestSecretKeysRejectedWithoutEcho(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "a.json", `{"version":1,"stack":"a","pools":{"fast":"p","Api_Key":"hunter2"}}`)
+	write(t, dir, "b.json", `{"version":1,"stack":"b","routes":[{"fqdn":"b.example.com","upstream":"b:1","exposure":"public","password":"hunter2"}]}`)
+	ms, probs, _ := Load(dir)
+	if len(ms) != 0 || len(probs) != 2 {
+		t.Fatalf("ms=%v probs=%v", ms, probs)
+	}
+	for _, p := range probs {
+		if strings.Contains(p.Reason, "hunter2") {
+			t.Errorf("reason echoes value: %q", p.Reason)
+		}
+		if !strings.Contains(p.Reason, "secret") {
+			t.Errorf("reason should say secret: %q", p.Reason)
+		}
+	}
+	if !strings.Contains(probs[0].Reason, "pools.Api_Key") || !strings.Contains(probs[1].Reason, "routes[0].password") {
+		t.Errorf("reasons should name field paths: %v", probs)
+	}
+}
+
+func TestReasonsNeverEchoContent(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "x.json", `{"version":1,"stack":"x","zzUniqueField":"zzUniqueValue"}`)
+	write(t, dir, "y.json", `{"version":1,"stack":"y","description":5}`)
+	write(t, dir, "z.json", `{"version":1,"stack":"z","readme_url":"http://zzUniqueHost.example.com/"}`)
+	_, probs, _ := Load(dir)
+	if len(probs) != 3 {
+		t.Fatalf("probs=%v", probs)
+	}
+	for _, p := range probs {
+		if strings.Contains(p.Reason, "zzUnique") {
+			t.Errorf("echo: %q", p.Reason)
+		}
+	}
+}
+
+// cases is the shared sample set: each mutation of a valid stack is either
+// accepted or refused by validation, matching what schema.json documents.
+var cases = []struct {
+	name  string
+	json  string
+	valid bool
+}{
+	{"minimal", `{"version":1,"stack":"a"}`, true},
+	{"full", validShop, true},
+	{"version 0", `{"version":0,"stack":"a"}`, false},
+	{"version missing", `{"stack":"a"}`, false},
+	{"stack uppercase", `{"version":1,"stack":"A"}`, false},
+	{"stack leading dash", `{"version":1,"stack":"-a"}`, false},
+	{"stack dotted", `{"version":1,"stack":"a.b_c-d"}`, true},
+	{"stack too long", `{"version":1,"stack":"` + strings.Repeat("a", 64) + `"}`, false},
+	{"readme http", `{"version":1,"stack":"a","readme_url":"http://example.com/r"}`, false},
+	{"readme https", `{"version":1,"stack":"a","readme_url":"https://example.com/r"}`, true},
+	{"exposure lan_only", `{"version":1,"stack":"a","routes":[{"fqdn":"a.example.com","upstream":"a:1","exposure":"lan_only"}]}`, true},
+	{"exposure basic_auth", `{"version":1,"stack":"a","routes":[{"fqdn":"a.example.com","upstream":"a:1","exposure":"basic_auth"}]}`, true},
+	{"exposure basic_auth_external", `{"version":1,"stack":"a","routes":[{"fqdn":"a.example.com","upstream":"a:1","exposure":"basic_auth_external"}]}`, true},
+	{"exposure bad", `{"version":1,"stack":"a","routes":[{"fqdn":"a.example.com","upstream":"a:1","exposure":"world"}]}`, false},
+	{"exposure missing", `{"version":1,"stack":"a","routes":[{"fqdn":"a.example.com","upstream":"a:1"}]}`, false},
+	{"fqdn bad", `{"version":1,"stack":"a","routes":[{"fqdn":"not a host","upstream":"a:1","exposure":"public"}]}`, false},
+	{"fqdn underscore", `{"version":1,"stack":"a","routes":[{"fqdn":"a_b.example.com","upstream":"a:1","exposure":"public"}]}`, false},
+	{"path no slash", `{"version":1,"stack":"a","routes":[{"fqdn":"a.example.com","path":"x","upstream":"a:1","exposure":"public"}]}`, false},
+	{"path slash", `{"version":1,"stack":"a","routes":[{"fqdn":"a.example.com","path":"/x","upstream":"a:1","exposure":"public"}]}`, true},
+	{"upstream no port", `{"version":1,"stack":"a","routes":[{"fqdn":"a.example.com","upstream":"a","exposure":"public"}]}`, false},
+	{"upstream bad port", `{"version":1,"stack":"a","routes":[{"fqdn":"a.example.com","upstream":"a:99999","exposure":"public"}]}`, false},
+	{"upstream ipv6", `{"version":1,"stack":"a","routes":[{"fqdn":"a.example.com","upstream":"[2001:db8::1]:80","exposure":"public"}]}`, true},
+	{"upstream missing", `{"version":1,"stack":"a","routes":[{"fqdn":"a.example.com","exposure":"public"}]}`, false},
+	{"static no upstream", `{"version":1,"stack":"a","routes":[{"fqdn":"a.example.com","exposure":"public","static":true}]}`, true},
+	{"static not bool", `{"version":1,"stack":"a","routes":[{"fqdn":"a.example.com","exposure":"public","static":"yes"}]}`, false},
+	{"volume dotdot path", `{"version":1,"stack":"a","volumes":[{"name":"d","path":"/x/../etc"}]}`, false},
+	{"volume dotdot dataset", `{"version":1,"stack":"a","volumes":[{"name":"d","dataset":"p/../q"}]}`, false},
+	{"volume negative quota", `{"version":1,"stack":"a","volumes":[{"name":"d","quota_bytes":-1}]}`, false},
+	{"volume quota", `{"version":1,"stack":"a","volumes":[{"name":"d","quota_bytes":1048576}]}`, true},
+	{"volume no name", `{"version":1,"stack":"a","volumes":[{"path":"/x"}]}`, false},
+	{"mount dotdot", `{"version":1,"stack":"a","data_mounts":[{"path":"/x/.."}]}`, false},
+	{"metrics bad target", `{"version":1,"stack":"a","metrics":[{"job":"a","target":"nope"}]}`, false},
+	{"pools non-string", `{"version":1,"stack":"a","pools":{"fast":1}}`, false},
+	{"secret key", `{"version":1,"stack":"a","pools":{"api_key":"x"}}`, false},
+	{"secret key camel", `{"version":1,"stack":"a","pools":{"privateKey":"x"}}`, false},
+	{"unknown field", `{"version":1,"stack":"a","nope":1}`, false},
+}
+
+func TestValidationTable(t *testing.T) {
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			var head struct{ Stack string }
+			_ = json.Unmarshal([]byte(c.json), &head)
+			write(t, dir, head.Stack+".json", c.json)
+			ms, probs, err := Load(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ok := len(ms) == 1 && len(probs) == 0
+			if ok != c.valid {
+				t.Fatalf("valid=%v want %v; probs=%v", ok, c.valid, probs)
+			}
+		})
+	}
+}
+
+// TestSchemaAgreesWithValidation asserts that schema.json documents the rules
+// Go enforces: same fields, enums, patterns and strictness.
+func TestSchemaAgreesWithValidation(t *testing.T) {
+	raw, err := os.ReadFile("schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s map[string]any
+	if err := json.Unmarshal(raw, &s); err != nil {
+		t.Fatal(err)
+	}
+	if s["$schema"] != "https://json-schema.org/draft/2020-12/schema" {
+		t.Errorf("$schema = %v", s["$schema"])
+	}
+	defs, _ := s["$defs"].(map[string]any)
+
+	checkObj := func(label string, obj map[string]any, typ reflect.Type) map[string]any {
+		t.Helper()
+		if obj["additionalProperties"] != false {
+			t.Errorf("%s: additionalProperties must be false", label)
+		}
+		props, _ := obj["properties"].(map[string]any)
+		want := map[string]bool{}
+		for i := 0; i < typ.NumField(); i++ {
+			want[strings.Split(typ.Field(i).Tag.Get("json"), ",")[0]] = true
+		}
+		for k := range want {
+			if props[k] == nil {
+				t.Errorf("%s: schema lacks property %q", label, k)
+			}
+		}
+		for k := range props {
+			if !want[k] {
+				t.Errorf("%s: schema has extra property %q", label, k)
+			}
+		}
+		return props
+	}
+	top := checkObj("manifest", s, reflect.TypeOf(Manifest{}))
+	checkObj("route", defs["route"].(map[string]any), reflect.TypeOf(Route{}))
+	checkObj("volume", defs["volume"].(map[string]any), reflect.TypeOf(Volume{}))
+	checkObj("data_mount", defs["data_mount"].(map[string]any), reflect.TypeOf(DataMount{}))
+	checkObj("metric", defs["metric"].(map[string]any), reflect.TypeOf(Metric{}))
+
+	if top["version"].(map[string]any)["const"] != float64(1) {
+		t.Error("version const must be 1")
+	}
+	if got := top["stack"].(map[string]any)["pattern"]; got != stackRe.String() {
+		t.Errorf("stack pattern %v != %v", got, stackRe.String())
+	}
+	if got := top["readme_url"].(map[string]any)["pattern"]; got != "^https://" {
+		t.Errorf("readme_url pattern %v", got)
+	}
+	route := defs["route"].(map[string]any)["properties"].(map[string]any)
+	var enum []string
+	for _, e := range route["exposure"].(map[string]any)["enum"].([]any) {
+		enum = append(enum, e.(string))
+	}
+	if !reflect.DeepEqual(enum, exposures) {
+		t.Errorf("exposure enum %v != %v", enum, exposures)
+	}
+	if got := route["path"].(map[string]any)["pattern"]; got != "^/" {
+		t.Errorf("route path pattern %v", got)
+	}
+	vol := defs["volume"].(map[string]any)["properties"].(map[string]any)
+	if vol["quota_bytes"].(map[string]any)["minimum"] != float64(0) {
+		t.Error("quota_bytes minimum must be 0")
+	}
+	for _, f := range []string{"dataset", "path"} {
+		if vol[f].(map[string]any)["not"].(map[string]any)["pattern"] != `\.\.` {
+			t.Errorf("volume %s must forbid ..", f)
+		}
+	}
+
+	// The schema's case-expanded secret pattern must match exactly what the
+	// Go (?i) regexp matches.
+	pn := s["propertyNames"].(map[string]any)["not"].(map[string]any)["pattern"].(string)
+	schemaRe := regexp.MustCompile(pn)
+	for _, k := range []string{"password", "PassWd", "passwd", "secret", "Token", "api_key", "apikey", "API_KEY",
+		"private_key", "privateKey", "credentials", "version", "stack", "pass", "pools", "keyring", "tok"} {
+		if schemaRe.MatchString(k) != secretKeyRe.MatchString(k) {
+			t.Errorf("secret pattern disagrees on %q", k)
+		}
+	}
+	pools := top["pools"].(map[string]any)
+	if pools["propertyNames"].(map[string]any)["not"].(map[string]any)["pattern"] != pn {
+		t.Error("pools propertyNames must use the secret pattern")
+	}
+}
