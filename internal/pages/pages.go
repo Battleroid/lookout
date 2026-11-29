@@ -4,8 +4,11 @@ package pages
 
 import (
 	"net/http"
+	"net/url"
 	"regexp"
+	"time"
 
+	"github.com/Battleroid/lookout/internal/grafana"
 	"github.com/Battleroid/lookout/internal/inventory"
 	"github.com/Battleroid/lookout/internal/readings"
 	"github.com/Battleroid/lookout/internal/web"
@@ -22,6 +25,7 @@ type Deps struct {
 	Errors   *web.ErrorPages
 	Inv      InventoryReader
 	Readings *readings.Reader // nil when Prometheus is not configured
+	Grafana  *grafana.Links   // nil when Grafana is not configured; links are then ""
 }
 
 // Pages serves the pages.
@@ -59,7 +63,9 @@ func (p *Pages) host(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	p.d.Render.Page(w, r, http.StatusOK, "pages/host", web.View{Path: r.URL.Path, Data: HostView(snap, p.d.Readings.Read(r.Context()))})
+	hp := HostView(snap, p.d.Readings.Read(r.Context()))
+	hp.NodeURL, hp.SmartURL = p.dash(grafana.DashNode, nil), p.dash(grafana.DashSmart, nil)
+	p.d.Render.Page(w, r, http.StatusOK, "pages/host", web.View{Path: r.URL.Path, Data: hp})
 }
 
 func (p *Pages) stack(w http.ResponseWriter, r *http.Request) {
@@ -79,7 +85,7 @@ func (p *Pages) stack(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.d.Render.Page(w, r, http.StatusOK, "pages/stack", web.View{Title: name, Path: r.URL.Path, Data: stackView{
-		StackPage: sp, Crumbs: stackCrumbs(name, ""), Down: downSources(snap, rd),
+		StackPage: sp, ProbeURL: p.dash(grafana.DashBlackbox, nil), Crumbs: stackCrumbs(name, ""), Down: downSources(snap, rd),
 	}})
 }
 
@@ -100,11 +106,17 @@ func (p *Pages) container(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.d.Render.Page(w, r, http.StatusOK, "pages/container", web.View{Title: cname, Path: r.URL.Path, Data: containerView{
-		ContainerPage: cp, Crumbs: stackCrumbs(name, cname), Down: downSources(snap, rd),
+		ContainerPage: cp, GrafanaURL: p.dash(grafana.DashCadvisor, url.Values{"var-container": {cname}}), Crumbs: stackCrumbs(name, cname), Down: downSources(snap, rd),
 	}})
 }
 
 // validStack accepts a compose stack name or the _unmanaged pseudo-stack.
 func validStack(name string) bool {
 	return name == inventory.UnmanagedStack || inventory.ValidStackName(name)
+}
+
+// dash is the Grafana dashboard link for the last hour, or "" without Grafana.
+func (p *Pages) dash(uid string, vars url.Values) string {
+	now := time.Now()
+	return p.d.Grafana.Dashboard(uid, vars, now.Add(-time.Hour), now)
 }

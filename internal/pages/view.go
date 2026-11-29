@@ -11,15 +11,17 @@ type Crumb struct{ Label, Href string }
 // stackView is the stack template's data: the page and its frame.
 type stackView struct {
 	StackPage
-	Crumbs []Crumb
-	Down   []DownSource
+	ProbeURL string // Grafana blackbox dashboard, "" without Grafana
+	Crumbs   []Crumb
+	Down     []DownSource
 }
 
 // containerView is the container template's data: the page and its frame.
 type containerView struct {
 	ContainerPage
-	Crumbs []Crumb
-	Down   []DownSource
+	GrafanaURL string // Grafana cadvisor dashboard for the container, "" without Grafana
+	Crumbs     []Crumb
+	Down       []DownSource
 }
 
 // stackCrumbs is the trail to a stack, or to one of its containers.

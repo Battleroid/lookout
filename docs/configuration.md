@@ -42,7 +42,7 @@ Every source is optional. An unset source is disabled, not an error, except Dock
 | `LOOKOUT_PROMETHEUS_URL` | none | Prometheus base URL, `http` or `https`, no credentials, e.g. `http://prometheus.example.com:9090`. A trailing slash is stripped. |
 | `LOOKOUT_LOKI_URL` | none | Loki base URL, same rules. |
 | `LOOKOUT_ALERTMANAGER_URL` | none | Alertmanager base URL, same rules. |
-| `LOOKOUT_GRAFANA_URL` | none | Grafana base URL, same rules. Used for links out only. |
+| `LOOKOUT_GRAFANA_URL` | none | Grafana base URL, same rules, plus no query or fragment; a path such as `/grafana` is kept. Used for links out only: when set, the host, stack and container pages link to the Grafana dashboards (node-exporter-full, smartctl, blackbox, cadvisor) for the last hour. Unset, no Grafana links appear. |
 | `LOOKOUT_MANIFEST_DIR` | none | Directory of stack manifests, one `<stack>.json` each; see [manifest.md](manifest.md). Mount it read-only. |
 | `LOOKOUT_CADDYFILE` | none | Path of the Caddyfile to read routes from. It must be generated in the comment format described in [deploy.md](deploy.md#caddyfile-comment-format). Mount its directory read-only, not the single file. |
 | `LOOKOUT_LAN_ONLY_SUFFIXES` | none | Comma-separated host suffixes that are reachable only on the LAN, e.g. `lan.example.com`. Lowercased; a leading dot is ignored. |

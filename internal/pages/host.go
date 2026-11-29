@@ -76,6 +76,9 @@ type HostPage struct {
 	// page says so instead of "no stacks yet".
 	DockerDown bool
 	BuiltAt    time.Time
+	// NodeURL and SmartURL are Grafana dashboard links, "" without Grafana.
+	// The handler sets them; HostView does not.
+	NodeURL, SmartURL string
 }
 
 // HostView builds the host overview from a snapshot and the readings. Missing
