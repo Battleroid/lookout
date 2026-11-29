@@ -33,3 +33,20 @@ func TestLimiter(t *testing.T) {
 		t.Fatal("reset lost")
 	}
 }
+
+func TestNewRejectsBadConfig(t *testing.T) {
+	for _, c := range []struct {
+		n     int
+		per   time.Duration
+		burst int
+	}{{0, time.Minute, 1}, {1, 0, 1}, {1, time.Minute, 0}, {-1, time.Minute, 1}} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("New(%d, %v, %d) did not panic", c.n, c.per, c.burst)
+				}
+			}()
+			New(c.n, c.per, c.burst)
+		}()
+	}
+}

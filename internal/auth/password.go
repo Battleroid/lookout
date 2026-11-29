@@ -40,7 +40,7 @@ const (
 var hashSlots = make(chan struct{}, 4)
 
 // dummySalt is used for the hash that runs when a login matches no account.
-var dummySalt = []byte("lookout-dummy-slt")
+var dummySalt = []byte("lookout-dummysal")
 
 // CheckPassword reports whether pw satisfies the password policy.
 func CheckPassword(pw string) error {
@@ -144,7 +144,7 @@ func parseHash(encoded string) (argonParams, []byte, []byte, error) {
 		return p, nil, nil, ErrMalformedHash
 	}
 	// Bound the work a stored hash can demand.
-	if m < 8 || m > 1<<20 || t < 1 || t > 16 || threads < 1 || threads > 16 {
+	if m < 8 || m > 65536 || t < 1 || t > 16 || threads < 1 || threads > 4 {
 		return p, nil, nil, ErrMalformedHash
 	}
 	b64 := base64.RawStdEncoding

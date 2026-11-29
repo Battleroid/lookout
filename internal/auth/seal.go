@@ -24,11 +24,11 @@ type Sealer struct {
 }
 
 // NewSealer derives the key for label from secret. The config layer
-// guarantees a secret of at least 32 bytes, so an empty one is a programming
+// guarantees a secret of at least 32 bytes, so a shorter one is a programming
 // error and panics.
 func NewSealer(label string, secret []byte) *Sealer {
-	if len(secret) == 0 {
-		panic("auth: NewSealer: empty secret")
+	if len(secret) < 32 {
+		panic("auth: NewSealer: secret shorter than 32 bytes")
 	}
 	dk, err := hkdf.Key(sha256.New, secret, nil, label, 32)
 	if err != nil {

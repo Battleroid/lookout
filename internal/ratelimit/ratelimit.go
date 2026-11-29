@@ -26,6 +26,9 @@ type bucket struct {
 
 // New allows burst requests at once and refills n per interval.
 func New(n int, per time.Duration, burst int) *Limiter {
+	if n <= 0 || per <= 0 || burst <= 0 {
+		panic("ratelimit: n, per and burst must be positive")
+	}
 	return &Limiter{rate: float64(n) / per.Seconds(), burst: float64(burst), now: time.Now, buckets: map[string]*bucket{}}
 }
 
