@@ -1,0 +1,850 @@
+package pages_test
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"github.com/Battleroid/lookout/internal/auth"
+	"github.com/Battleroid/lookout/internal/grafana"
+	"github.com/Battleroid/lookout/internal/inventory"
+	"github.com/Battleroid/lookout/internal/logs"
+	"github.com/Battleroid/lookout/internal/pages"
+	"github.com/Battleroid/lookout/internal/sources/loki"
+	"github.com/Battleroid/lookout/internal/web"
+)
+
+var logsT0 = time.Date(2026, 11, 29, 8, 0, 0, 0, time.UTC)
+
+// fakeLoki serves fixed streams. It ignores the time range: logs.Service
+// drops lines at or before the tail cursor itself.
+type fakeLoki struct {
+	mu       sync.Mutex
+	streams  []loki.Stream
+	err      error
+	lastQ    string
+	lastLim  int
+	polls    atomic.Int32 // QueryRangeForward calls: tail polls
+	fetches  atomic.Int32 // QueryRange calls
+	matrixes atomic.Int32
+}
+
+func (f *fakeLoki) add(container string, at time.Time, line string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.streams = append(f.streams, loki.Stream{
+		Labels:  map[string]string{"compose_project": "shop", "container": container},
+		Entries: []loki.Entry{{Time: at, Line: line}},
+	})
+}
+
+func (f *fakeLoki) setErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.err = err
+}
+
+func (f *fakeLoki) result(q string, limit int) (loki.QueryRangeResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lastQ, f.lastLim = q, limit
+	if f.err != nil {
+		return loki.QueryRangeResult{}, f.err
+	}
+	out := make([]loki.Stream, len(f.streams))
+	for i, s := range f.streams {
+		out[i] = loki.Stream{Labels: s.Labels, Entries: append([]loki.Entry(nil), s.Entries...)}
+	}
+	return loki.QueryRangeResult{Streams: out}, nil
+}
+
+// last is the most recent query and its limit.
+func (f *fakeLoki) last() (string, int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.lastQ, f.lastLim
+}
+
+func (f *fakeLoki) QueryRange(_ context.Context, q string, _, _ time.Time, limit int) (loki.QueryRangeResult, error) {
+	f.fetches.Add(1)
+	return f.result(q, limit)
+}
+
+func (f *fakeLoki) QueryRangeForward(_ context.Context, q string, _, _ time.Time, limit int) (loki.QueryRangeResult, error) {
+	f.polls.Add(1)
+	return f.result(q, limit)
+}
+
+func (f *fakeLoki) QueryMatrix(context.Context, string, time.Time, time.Time, time.Duration) (loki.Matrix, error) {
+	f.matrixes.Add(1)
+	return loki.Matrix{}, nil
+}
+
+// fakeClock fires After channels only when the test advances it. Every After
+// call reports its duration on armed, so a test knows the handler is parked.
+type fakeClock struct {
+	mu      sync.Mutex
+	now     time.Time
+	waiters []fakeWaiter
+	armed   chan time.Duration
+}
+
+type fakeWaiter struct {
+	at time.Time
+	ch chan time.Time
+}
+
+func newFakeClock() *fakeClock { return &fakeClock{now: logsT0, armed: make(chan time.Duration, 4096)} }
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *fakeClock) After(d time.Duration) <-chan time.Time {
+	c.mu.Lock()
+	ch := make(chan time.Time, 1)
+	c.waiters = append(c.waiters, fakeWaiter{at: c.now.Add(d), ch: ch})
+	c.mu.Unlock()
+	c.armed <- d
+	return ch
+}
+
+func (c *fakeClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+	kept := c.waiters[:0]
+	for _, w := range c.waiters {
+		if w.at.After(c.now) {
+			kept = append(kept, w)
+			continue
+		}
+		w.ch <- c.now
+	}
+	c.waiters = kept
+}
+
+// waitArmed waits for the handler to park on the clock and returns how long
+// it asked to wait.
+func (c *fakeClock) waitArmed(t *testing.T) time.Duration {
+	t.Helper()
+	select {
+	case d := <-c.armed:
+		return d
+	case <-time.After(5 * time.Second):
+		t.Fatal("handler never parked on the clock")
+		return 0
+	}
+}
+
+// sessionAuthn signs every request in as a reader whose session is the
+// X-Test-Session header ("s1" when absent). "none" is signed out and "mfa"
+// still has to set up two-factor sign-in.
+type sessionAuthn struct{}
+
+func (sessionAuthn) Authenticate(r *http.Request) (*auth.Principal, error) {
+	sid := r.Header.Get("X-Test-Session")
+	switch sid {
+	case "":
+		sid = "s1"
+	case "none":
+		return nil, nil
+	}
+	return &auth.Principal{UserID: "u-" + sid, Username: "ann", Role: auth.RoleReader, SessionID: sid, MustEnrollMFA: sid == "mfa"}, nil
+}
+
+func logsSnap() inventory.Snapshot {
+	c := func(name string) inventory.Container { return inventory.Container{Name: name, State: "running"} }
+	return inventory.Snapshot{
+		BuiltAt: logsT0,
+		Stacks: []inventory.Stack{
+			{Name: "shop", Containers: []inventory.Container{c("shop-api"), c("shop-web")}},
+			{Name: "wiki", Containers: []inventory.Container{c("wiki-web")}},
+		},
+		Unmanaged: []inventory.Container{c("loose-one")},
+	}
+}
+
+type logsEnv struct {
+	h    http.Handler
+	p    *pages.Pages
+	loki *fakeLoki
+	clk  *fakeClock
+}
+
+// newLogsEnv builds the pages over a fake Loki and clock, with test timing:
+// poll 2s, ping 1h and life 1h unless the test sets its own.
+func newLogsEnv(t *testing.T, enabled bool, links *grafana.Links) *logsEnv {
+	t.Helper()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	assets, err := web.NewAssets()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rd, err := web.NewRenderer(assets, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	errs := &web.ErrorPages{R: rd}
+	rt := web.NewRouter(log, "", false, web.RouterOptions{CSRF: web.NewCSRF([]byte(strings.Repeat("k", 32)))})
+	rt.SetErrorPages(errs)
+	rt.SetAuthenticator(sessionAuthn{})
+	e := &logsEnv{loki: &fakeLoki{}, clk: newFakeClock()}
+	var svc *logs.Service
+	if enabled {
+		svc = logs.New(e.loki, e.clk.Now)
+	}
+	e.p = pages.New(pages.Deps{Render: rd, Errors: errs, Inv: snapInv{logsSnap()}, Grafana: links, Logs: svc})
+	e.p.SetTailTiming(2*time.Second, time.Hour, time.Hour, e.clk.Now, e.clk.After)
+	e.p.Register(rt)
+	e.h = rt
+	return e
+}
+
+// serve runs the env on a real server, so flushing, deadlines and
+// disconnects go through net/http and the router's response wrappers.
+func (e *logsEnv) serve(t *testing.T, cfg func(*http.Server)) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewUnstartedServer(e.h)
+	if cfg != nil {
+		cfg(srv.Config)
+	}
+	srv.Start()
+	t.Cleanup(func() {
+		srv.CloseClientConnections()
+		srv.Close()
+	})
+	return srv
+}
+
+func first(q string, _ int) string { return q }
+
+func apiGet(h http.Handler, path, session string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	if session != "" {
+		req.Header.Set("X-Test-Session", session)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+type apiErr struct {
+	Error struct{ Code, Message string } `json:"error"`
+}
+
+// wantAPIError checks a JSON error response's status and code.
+func wantAPIError(t *testing.T, what string, rec *httptest.ResponseRecorder, status int, code string) {
+	t.Helper()
+	var e apiErr
+	if err := json.Unmarshal(rec.Body.Bytes(), &e); err != nil || rec.Code != status || e.Error.Code != code || e.Error.Message == "" {
+		t.Errorf("%s: %d %s, want %d %s", what, rec.Code, rec.Body.String(), status, code)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		t.Errorf("%s: content type %q", what, ct)
+	}
+}
+
+type logsBody struct {
+	Lines     []logs.Line `json:"lines"`
+	LogQL     string      `json:"logql"`
+	Grafana   string      `json:"grafana"`
+	Truncated bool        `json:"truncated"`
+}
+
+func TestLogsAPI(t *testing.T) {
+	links, err := grafana.New("https://grafana.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := newLogsEnv(t, true, links)
+	e.loki.add("shop-api", logsT0.Add(-2*time.Minute), "first")
+	e.loki.add("shop-web", logsT0.Add(-time.Minute), "second")
+
+	rec := apiGet(e.h, "/api/stacks/shop/logs", "")
+	var b logsBody
+	if err := json.Unmarshal(rec.Body.Bytes(), &b); err != nil || rec.Code != 200 {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+	if len(b.Lines) != 2 || b.Lines[0].Line != "first" || b.Lines[1].Line != "second" || b.Lines[1].Labels["container"] != "shop-web" {
+		t.Errorf("lines %+v", b.Lines)
+	}
+	if b.LogQL != `{compose_project="shop"}` || b.Truncated || !strings.HasPrefix(b.Grafana, "https://grafana.example.com/explore?") {
+		t.Errorf("body %+v", b)
+	}
+	if _, lim := e.loki.last(); lim != 1000 {
+		t.Errorf("limit %d", lim)
+	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Errorf("cache-control %q", cc)
+	}
+
+	// Containers and the line filter are typed values quoted into LogQL.
+	from, to := logsT0.Add(-2*time.Hour).UnixMilli(), logsT0.Add(-time.Hour).UnixMilli()
+	rec = apiGet(e.h, "/api/stacks/shop/logs?container=shop-api&container=shop-api&q=err%22or&from="+strconv.FormatInt(from, 10)+"&to="+strconv.FormatInt(to, 10), "")
+	b = logsBody{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &b); err != nil || rec.Code != 200 {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+	if want, sent := `{compose_project="shop",container=~"shop-api"} |= "err\"or"`, first(e.loki.last()); b.LogQL != want || sent != want {
+		t.Errorf("logql %q, sent %q", b.LogQL, sent)
+	}
+	if !strings.Contains(b.Grafana, strconv.FormatInt(from, 10)) || !strings.Contains(b.Grafana, strconv.FormatInt(to, 10)) {
+		t.Errorf("grafana range: %s", b.Grafana)
+	}
+
+	fetches := e.loki.fetches.Load()
+	for _, tc := range []struct {
+		path, session string
+		status        int
+		code          string
+	}{
+		{"/api/stacks/shop/logs?container=wiki-web", "", 400, "bad_container"},
+		{"/api/stacks/shop/logs?container=nope", "", 400, "bad_container"},
+		{"/api/stacks/shop/logs?container=shop-api&container=", "", 400, "bad_container"},
+		{"/api/stacks/shop/logs?q=" + strings.Repeat("x", 201), "", 400, "bad_line"},
+		{"/api/stacks/shop/logs?q=a%07b", "", 400, "bad_line"},
+		{"/api/stacks/shop/logs?q=a%0Ab", "", 400, "bad_line"},
+		{"/api/stacks/shop/logs?from=abc", "", 400, "bad_window"},
+		{"/api/stacks/shop/logs?from=" + strconv.FormatInt(to, 10) + "&to=" + strconv.FormatInt(from, 10), "", 400, "bad_window"},
+		{"/api/stacks/shop/logs?to=" + strconv.FormatInt(logsT0.Add(time.Hour).UnixMilli(), 10), "", 400, "bad_window"},
+		{"/api/stacks/nope/logs", "", 404, "not_found"},
+		{"/api/stacks/UPPER/logs", "", 404, "not_found"},
+		{"/api/stacks/_unmanaged/logs", "", 404, "not_found"},
+		{"/api/stacks/shop/logs", "mfa", 403, "mfa_required"},
+		{"/api/stacks/shop/logs", "none", 401, "unauthenticated"},
+	} {
+		wantAPIError(t, tc.path+" "+tc.session, apiGet(e.h, tc.path, tc.session), tc.status, tc.code)
+	}
+	if got := e.loki.fetches.Load(); got != fetches {
+		t.Errorf("rejected requests reached Loki: %d queries", got-fetches)
+	}
+	// A 200-rune filter is fine.
+	if rec := apiGet(e.h, "/api/stacks/shop/logs?q="+strings.Repeat("é", 200), ""); rec.Code != 200 {
+		t.Errorf("200 runes: %d", rec.Code)
+	}
+
+	// Loki down: a fixed message, never the error text.
+	e.loki.setErr(errors.New("loki: dial tcp 10.0.0.9:3100: refused"))
+	rec = apiGet(e.h, "/api/stacks/shop/logs", "")
+	wantAPIError(t, "loki down", rec, 503, "logs_unavailable")
+	if strings.Contains(rec.Body.String(), "10.0.0.9") {
+		t.Errorf("error text leaked: %s", rec.Body.String())
+	}
+	// Loki not configured.
+	wantAPIError(t, "disabled", apiGet(newLogsEnv(t, false, nil).h, "/api/stacks/shop/logs", ""), 503, "logs_unavailable")
+}
+
+func TestLogsTruncated(t *testing.T) {
+	e := newLogsEnv(t, true, nil)
+	for i := range 1001 {
+		e.loki.add("shop-api", logsT0.Add(-time.Duration(1001-i)*time.Second), "l"+strconv.Itoa(i))
+	}
+	var b logsBody
+	rec := apiGet(e.h, "/api/stacks/shop/logs", "")
+	if err := json.Unmarshal(rec.Body.Bytes(), &b); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.Lines) != 1000 || !b.Truncated || b.Lines[999].Line != "l1000" || b.Grafana != "" {
+		t.Errorf("%d lines truncated=%v last=%q grafana=%q", len(b.Lines), b.Truncated, b.Lines[len(b.Lines)-1].Line, b.Grafana)
+	}
+	// An empty result is an empty list, not null.
+	e = newLogsEnv(t, true, nil)
+	if body := apiGet(e.h, "/api/stacks/wiki/logs", "").Body.String(); !strings.Contains(body, `"lines":[]`) {
+		t.Errorf("empty: %s", body)
+	}
+}
+
+func TestLogsHostileJSON(t *testing.T) {
+	e := newLogsEnv(t, true, nil)
+	planted := []string{
+		`<img src=x onerror=alert(1)>`,
+		"\x1b[31mred\x1b[0m \x1b]0;title\x07",
+		strings.Repeat("A", 1<<20),
+		"bad \xff\xfe utf8",
+		"nul\x00byte",
+		"line sep\r\nsplit",
+	}
+	for i, l := range planted {
+		e.loki.add("shop-api", logsT0.Add(-time.Duration(len(planted)-i)*time.Second), l)
+	}
+	e.loki.mu.Lock()
+	e.loki.streams = append(e.loki.streams, loki.Stream{
+		Labels:  map[string]string{"compose_project": "shop", "container": "shop-web", "host": `"><script>alert(1)</script>`, "secret_label": "x"},
+		Entries: []loki.Entry{{Time: logsT0, Line: "labelled"}},
+	})
+	e.loki.mu.Unlock()
+
+	rec := apiGet(e.h, "/api/stacks/shop/logs", "")
+	raw := rec.Body.Bytes()
+	if rec.Code != 200 || !json.Valid(raw) {
+		t.Fatalf("%d, valid JSON %v", rec.Code, json.Valid(raw))
+	}
+	for _, bad := range []string{"<img", "<script", "\x1b", "\x00", " "} {
+		if strings.Contains(string(raw), bad) {
+			t.Errorf("raw body carries %q", bad)
+		}
+	}
+	var b logsBody
+	if err := json.Unmarshal(raw, &b); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.Lines) != len(planted)+1 {
+		t.Fatalf("%d lines", len(b.Lines))
+	}
+	for _, l := range b.Lines {
+		if !utf8.ValidString(l.Line) || len(l.Line) > logs.MaxLineBytes+len("…") {
+			t.Errorf("line of %d bytes, valid %v", len(l.Line), utf8.ValidString(l.Line))
+		}
+	}
+	if b.Lines[0].Line != planted[0] || b.Lines[4].Line != planted[4] {
+		t.Errorf("text changed: %q %q", b.Lines[0].Line, b.Lines[4].Line)
+	}
+	if got := b.Lines[2].Line; len(got) != logs.MaxLineBytes+len("…") || !strings.HasSuffix(got, "…") {
+		t.Errorf("1 MiB line is %d bytes", len(got))
+	}
+	last := b.Lines[len(b.Lines)-1]
+	if last.Labels["host"] != `"><script>alert(1)</script>` || last.Labels["secret_label"] != "" {
+		t.Errorf("labels %v", last.Labels)
+	}
+}
+
+// sseEvent is one parsed SSE event, or one comment line.
+type sseEvent struct {
+	ID, Event, Data, Retry, Comment string
+}
+
+// readEvents parses an SSE body into events until it ends.
+func readEvents(body io.Reader) <-chan sseEvent {
+	ch := make(chan sseEvent, 64)
+	go func() {
+		defer close(ch)
+		sc := bufio.NewScanner(body)
+		sc.Buffer(make([]byte, 64<<10), 16<<20)
+		var ev sseEvent
+		have := false
+		for sc.Scan() {
+			line := sc.Text()
+			switch {
+			case line == "":
+				if have {
+					ch <- ev
+				}
+				ev, have = sseEvent{}, false
+			case strings.HasPrefix(line, ":"):
+				ch <- sseEvent{Comment: strings.TrimSpace(line[1:])}
+			default:
+				k, v, _ := strings.Cut(line, ":")
+				v = strings.TrimPrefix(v, " ")
+				switch k {
+				case "id":
+					ev.ID = v
+				case "event":
+					ev.Event = v
+				case "data":
+					ev.Data += v
+				case "retry":
+					ev.Retry = v
+				}
+				have = true
+			}
+		}
+	}()
+	return ch
+}
+
+func nextEvent(t *testing.T, ch <-chan sseEvent) sseEvent {
+	t.Helper()
+	select {
+	case ev, ok := <-ch:
+		if !ok {
+			t.Fatal("stream ended")
+		}
+		return ev
+	case <-time.After(5 * time.Second):
+		t.Fatal("no event")
+	}
+	return sseEvent{}
+}
+
+type tail struct {
+	resp   *http.Response
+	events <-chan sseEvent
+	cancel context.CancelFunc
+}
+
+// openTail starts a tail request. The caller checks the status.
+func openTail(t *testing.T, srv *httptest.Server, path, session, lastID string) *tail {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if session != "" {
+		req.Header.Set("X-Test-Session", session)
+	}
+	if lastID != "" {
+		req.Header.Set("Last-Event-ID", lastID)
+	}
+	resp, err := srv.Client().Do(req) //nolint:bodyclose // closed by tl.close, registered with t.Cleanup below
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	tl := &tail{resp: resp, cancel: cancel}
+	t.Cleanup(tl.close)
+	if resp.StatusCode == http.StatusOK {
+		tl.events = readEvents(resp.Body)
+	}
+	return tl
+}
+
+func (tl *tail) close() {
+	tl.cancel()
+	_ = tl.resp.Body.Close()
+}
+
+// start checks the stream opened and skips its retry field.
+func (tl *tail) start(t *testing.T) {
+	t.Helper()
+	if tl.resp.StatusCode != 200 {
+		b, _ := io.ReadAll(tl.resp.Body)
+		t.Fatalf("status %d: %s", tl.resp.StatusCode, b)
+	}
+	if ev := nextEvent(t, tl.events); ev.Retry != "3000" || ev.Event != "" {
+		t.Fatalf("first field %+v, want retry: 3000", ev)
+	}
+}
+
+func decodeLines(t *testing.T, ev sseEvent) []logs.Line {
+	t.Helper()
+	if ev.Event != "lines" {
+		t.Fatalf("event %+v, want lines", ev)
+	}
+	var ls []logs.Line
+	if err := json.Unmarshal([]byte(ev.Data), &ls); err != nil || len(ls) == 0 {
+		t.Fatalf("lines data %q: %v", ev.Data, err)
+	}
+	if ev.ID != ls[len(ls)-1].NS {
+		t.Fatalf("id %q, last line %q", ev.ID, ls[len(ls)-1].NS)
+	}
+	return ls
+}
+
+func lineTexts(ls []logs.Line) string {
+	var out []string
+	for _, l := range ls {
+		out = append(out, l.Line)
+	}
+	return strings.Join(out, ",")
+}
+
+// waitActive waits for the number of open tails to reach n.
+func waitActive(t *testing.T, p *pages.Pages, n int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for p.ActiveTails() != n {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d tails active, want %d", p.ActiveTails(), n)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestTailStreams(t *testing.T) {
+	e := newLogsEnv(t, true, nil)
+	srv := e.serve(t, nil)
+	e.loki.add("shop-api", logsT0.Add(-20*time.Second), "old") // before now-10s
+	e.loki.add("shop-api", logsT0.Add(-5*time.Second), "a")
+	e.loki.add("shop-web", logsT0.Add(-3*time.Second), "b")
+
+	tl := openTail(t, srv, "/api/stacks/shop/logs/tail?container=shop-api&container=shop-web", "", "")
+	for k, want := range map[string]string{"Content-Type": "text/event-stream", "Cache-Control": "no-store", "X-Accel-Buffering": "no"} {
+		if got := tl.resp.Header.Get(k); got != want {
+			t.Errorf("%s: %q, want %q", k, got, want)
+		}
+	}
+	tl.start(t)
+	first := decodeLines(t, nextEvent(t, tl.events))
+	if lineTexts(first) != "a,b" {
+		t.Fatalf("first lines %q", lineTexts(first))
+	}
+	if q, lim := e.loki.last(); q != `{compose_project="shop",container=~"shop-api|shop-web"}` || lim != 500 {
+		t.Errorf("query %q limit %d", q, lim)
+	}
+	if d := e.clk.waitArmed(t); d != 2*time.Second {
+		t.Fatalf("waits %v, want the 2s poll", d)
+	}
+
+	prev, _ := strconv.ParseInt(first[len(first)-1].NS, 10, 64)
+	e.loki.add("shop-api", logsT0.Add(time.Second), "c")
+	e.clk.Advance(2 * time.Second)
+	ls := decodeLines(t, nextEvent(t, tl.events))
+	if lineTexts(ls) != "c" {
+		t.Fatalf("second lines %q", lineTexts(ls))
+	}
+	id, _ := strconv.ParseInt(ls[0].NS, 10, 64)
+	if id <= prev {
+		t.Fatalf("id %d not after %d", id, prev)
+	}
+	prev = id
+
+	// An empty poll sends nothing; the next new line comes alone.
+	e.clk.waitArmed(t)
+	polls := e.loki.polls.Load()
+	e.clk.Advance(2 * time.Second)
+	e.clk.waitArmed(t)
+	if e.loki.polls.Load() != polls+1 {
+		t.Fatalf("polls %d -> %d", polls, e.loki.polls.Load())
+	}
+	e.loki.add("shop-web", logsT0.Add(4*time.Second), "d")
+	e.loki.add("shop-api", logsT0.Add(4500*time.Millisecond), "e")
+	e.clk.Advance(2 * time.Second)
+	ls = decodeLines(t, nextEvent(t, tl.events))
+	if lineTexts(ls) != "d,e" {
+		t.Fatalf("third lines %q", lineTexts(ls))
+	}
+	if id, _ := strconv.ParseInt(ls[0].NS, 10, 64); id <= prev {
+		t.Fatalf("id %d not after %d", id, prev)
+	}
+}
+
+func TestTailLastEventID(t *testing.T) {
+	e := newLogsEnv(t, true, nil)
+	srv := e.serve(t, nil)
+	e.loki.add("shop-api", logsT0.Add(-30*time.Second), "old")
+	e.loki.add("shop-api", logsT0.Add(-5*time.Second), "a")
+	e.loki.add("shop-api", logsT0.Add(-4*time.Second), "b")
+
+	tl := openTail(t, srv, "/api/stacks/shop/logs/tail", "", "")
+	tl.start(t)
+	ev := nextEvent(t, tl.events)
+	if ls := decodeLines(t, ev); lineTexts(ls) != "a,b" {
+		t.Fatalf("lines %q", lineTexts(ls))
+	}
+	tl.close()
+	waitActive(t, e.p, 0)
+
+	// The reconnect resumes after the last id: no duplicates.
+	e.loki.add("shop-api", logsT0.Add(-3*time.Second), "c")
+	e.loki.add("shop-web", logsT0.Add(-2*time.Second), "d")
+	tl = openTail(t, srv, "/api/stacks/shop/logs/tail", "", ev.ID)
+	tl.start(t)
+	if ls := decodeLines(t, nextEvent(t, tl.events)); lineTexts(ls) != "c,d" {
+		t.Fatalf("resumed lines %q", lineTexts(ls))
+	}
+	tl.close()
+
+	// A valid older id reaches back past the default 10s.
+	older := strconv.FormatInt(logsT0.Add(-time.Minute).UnixNano(), 10)
+	tl = openTail(t, srv, "/api/stacks/shop/logs/tail", "", older)
+	tl.start(t)
+	if ls := decodeLines(t, nextEvent(t, tl.events)); lineTexts(ls) != "old,a,b,c,d" {
+		t.Fatalf("older id lines %q", lineTexts(ls))
+	}
+	tl.close()
+
+	// Anything but 1 to 19 decimal digits is absent: the tail starts 10s ago.
+	for _, bad := range []string{"+" + older, "-" + older, older + "x", older[:5] + "_" + older[5:], "0x10", "1e9", "99999999999999999999", "1" + older} {
+		waitActive(t, e.p, 0)
+		tl = openTail(t, srv, "/api/stacks/shop/logs/tail", "", bad)
+		tl.start(t)
+		if ls := decodeLines(t, nextEvent(t, tl.events)); lineTexts(ls) != "a,b,c,d" {
+			t.Errorf("Last-Event-ID %q: lines %q", bad, lineTexts(ls))
+		}
+		tl.close()
+	}
+}
+
+func TestTailLimits(t *testing.T) {
+	e := newLogsEnv(t, true, nil)
+	srv := e.serve(t, nil)
+	const path = "/api/stacks/shop/logs/tail"
+	wantTooMany := func(what string, tl *tail) {
+		t.Helper()
+		var b apiErr
+		err := json.NewDecoder(tl.resp.Body).Decode(&b)
+		if tl.resp.StatusCode != http.StatusTooManyRequests || err != nil || b.Error.Code != "too_many_tails" ||
+			!strings.HasPrefix(tl.resp.Header.Get("Content-Type"), "application/json") {
+			t.Fatalf("%s: %d %+v %v", what, tl.resp.StatusCode, b, err)
+		}
+	}
+	var a []*tail
+	for range 3 {
+		tl := openTail(t, srv, path, "A", "")
+		tl.start(t)
+		a = append(a, tl)
+	}
+	wantTooMany("4th from one session", openTail(t, srv, path, "A", ""))
+	// Another session still gets its own three.
+	for i := range 29 {
+		openTail(t, srv, path, "S"+strconv.Itoa(i/3), "").start(t)
+	}
+	waitActive(t, e.p, 32)
+	// S9 holds two, so only the global cap refuses its third.
+	wantTooMany("33rd overall", openTail(t, srv, path, "S9", ""))
+	waitActive(t, e.p, 32)
+
+	// Closing one frees a slot.
+	a[0].close()
+	waitActive(t, e.p, 31)
+	openTail(t, srv, path, "S9", "").start(t)
+	waitActive(t, e.p, 32)
+	wantTooMany("full again", openTail(t, srv, path, "A", ""))
+}
+
+func TestTailLifetime(t *testing.T) {
+	e := newLogsEnv(t, true, nil)
+	e.p.SetTailTiming(time.Hour, 15*time.Second, 5*time.Minute, e.clk.Now, e.clk.After)
+	srv := e.serve(t, nil)
+	tl := openTail(t, srv, "/api/stacks/shop/logs/tail", "", "")
+	tl.start(t)
+	pings := 0
+	for done := false; !done; {
+		select {
+		case d := <-e.clk.armed:
+			e.clk.Advance(d)
+		case ev, ok := <-tl.events:
+			switch {
+			case !ok:
+				done = true
+			case ev.Comment == "ping":
+				pings++
+			default:
+				t.Fatalf("unexpected %+v", ev)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("stream still open at %v", e.clk.Now().Sub(logsT0))
+		}
+	}
+	if got := e.clk.Now().Sub(logsT0); got != 5*time.Minute {
+		t.Errorf("closed at %v, want 5m", got)
+	}
+	if pings != 19 { // 15s .. 4m45s
+		t.Errorf("%d pings, want 19", pings)
+	}
+	waitActive(t, e.p, 0)
+}
+
+func TestTailDisconnect(t *testing.T) {
+	e := newLogsEnv(t, true, nil)
+	srv := e.serve(t, nil)
+	tl := openTail(t, srv, "/api/stacks/shop/logs/tail", "", "")
+	tl.start(t)
+	e.clk.waitArmed(t)
+	polls := e.loki.polls.Load()
+	tl.close()
+	// The handler returns (releasing its slot) without the clock moving.
+	waitActive(t, e.p, 0)
+	for range 3 {
+		e.clk.Advance(2 * time.Second)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if got := e.loki.polls.Load(); got != polls {
+		t.Errorf("polled %d more times after the client left", got-polls)
+	}
+	select {
+	case d := <-e.clk.armed:
+		t.Errorf("handler parked again for %v after the client left", d)
+	default:
+	}
+}
+
+func TestTailLokiDown(t *testing.T) {
+	e := newLogsEnv(t, true, nil)
+	srv := e.serve(t, nil)
+	e.loki.setErr(errors.New("loki: dial tcp 10.0.0.9:3100: refused"))
+	tl := openTail(t, srv, "/api/stacks/shop/logs/tail", "", "")
+	tl.start(t)
+	ev := nextEvent(t, tl.events)
+	if ev.Event != "status" || ev.Data != `{"state":"down","reason":"logs unavailable"}` || ev.ID != "" {
+		t.Fatalf("event %+v", ev)
+	}
+	// Polling continues, backing off 2s, 4s, 8s, then 10s at most, with no
+	// repeated status events.
+	if d := e.clk.waitArmed(t); d != 2*time.Second {
+		t.Fatalf("first wait %v, want 2s", d)
+	}
+	prev := 2 * time.Second
+	for _, want := range []time.Duration{4, 8, 10, 10} {
+		polls := e.loki.polls.Load()
+		e.clk.Advance(prev)
+		if d := e.clk.waitArmed(t); d != want*time.Second {
+			t.Fatalf("after %v: wait %v, want %v", prev, d, want*time.Second)
+		}
+		if got := e.loki.polls.Load(); got != polls+1 {
+			t.Fatalf("after %v: polls %d -> %d", prev, polls, got)
+		}
+		prev = want * time.Second
+	}
+	// Recovery: ok, then the lines, then the normal 2s poll.
+	e.loki.setErr(nil)
+	e.loki.add("shop-api", e.clk.Now().Add(-time.Second), "back")
+	e.clk.Advance(10 * time.Second)
+	if ev := nextEvent(t, tl.events); ev.Event != "status" || ev.Data != `{"state":"ok","reason":""}` {
+		t.Fatalf("event %+v, want status ok", ev)
+	}
+	if ls := decodeLines(t, nextEvent(t, tl.events)); lineTexts(ls) != "back" {
+		t.Fatalf("lines %q", lineTexts(ls))
+	}
+	if d := e.clk.waitArmed(t); d != 2*time.Second {
+		t.Fatalf("wait %v after recovery, want 2s", d)
+	}
+}
+
+// The tail outlives the server's read and write timeouts, which would
+// otherwise cancel the request or fail its writes.
+func TestTailOutlivesServerTimeouts(t *testing.T) {
+	e := newLogsEnv(t, true, nil)
+	srv := e.serve(t, func(s *http.Server) {
+		s.ReadTimeout = 200 * time.Millisecond
+		s.WriteTimeout = 200 * time.Millisecond
+	})
+	tl := openTail(t, srv, "/api/stacks/shop/logs/tail", "", "")
+	tl.start(t)
+	e.clk.waitArmed(t)
+	time.Sleep(600 * time.Millisecond)
+	e.loki.add("shop-api", logsT0.Add(time.Second), "late")
+	e.clk.Advance(2 * time.Second)
+	if ls := decodeLines(t, nextEvent(t, tl.events)); lineTexts(ls) != "late" {
+		t.Fatalf("lines %q", lineTexts(ls))
+	}
+}
+
+func TestTailRejects(t *testing.T) {
+	e := newLogsEnv(t, true, nil)
+	for _, tc := range []struct {
+		path, session string
+		status        int
+		code          string
+	}{
+		{"/api/stacks/shop/logs/tail?container=wiki-web", "", 400, "bad_container"},
+		{"/api/stacks/shop/logs/tail?q=a%07b", "", 400, "bad_line"},
+		{"/api/stacks/shop/logs/tail?q=" + strings.Repeat("x", 201), "", 400, "bad_line"},
+		{"/api/stacks/nope/logs/tail", "", 404, "not_found"},
+		{"/api/stacks/_unmanaged/logs/tail", "", 404, "not_found"},
+		{"/api/stacks/shop/logs/tail", "mfa", 403, "mfa_required"},
+		{"/api/stacks/shop/logs/tail", "none", 401, "unauthenticated"},
+	} {
+		wantAPIError(t, tc.path+" "+tc.session, apiGet(e.h, tc.path, tc.session), tc.status, tc.code)
+	}
+	wantAPIError(t, "disabled", apiGet(newLogsEnv(t, false, nil).h, "/api/stacks/shop/logs/tail", ""), 503, "logs_unavailable")
+	if n := e.p.ActiveTails(); n != 0 || e.loki.polls.Load() != 0 {
+		t.Errorf("rejected tails hold %d slots, polled %d", n, e.loki.polls.Load())
+	}
+}

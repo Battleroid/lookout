@@ -121,7 +121,7 @@ func New(cfg config.Config, log *slog.Logger, opts ...Option) (a *App, err error
 	if err != nil {
 		return nil, fmt.Errorf("LOOKOUT_GRAFANA_URL: %w", err)
 	}
-	pages.New(pages.Deps{Render: rd, Errors: errs, Inv: src.Inv, Readings: src.Readings, Grafana: links}).Register(rt)
+	pages.New(pages.Deps{Render: rd, Errors: errs, Inv: src.Inv, Readings: src.Readings, Grafana: links, Logs: src.Logs}).Register(rt)
 	registerInventoryAPI(rt, src.Inv)
 	rt.Handle(web.Route{Pattern: "GET /static/", Access: web.AccessPublic, Handler: assets.Handler()})
 	rt.Handle(web.Route{Pattern: "/", Access: web.AccessPublic, Handler: http.HandlerFunc(errs.NotFound)})

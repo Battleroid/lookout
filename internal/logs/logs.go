@@ -89,15 +89,24 @@ func New(c LokiAPI, now func() time.Time) *Service {
 	return &Service{c: c, now: now, rates: map[string]*rateEntry{}}
 }
 
+// FetchResult is one page of lines.
+type FetchResult struct {
+	Lines []Line
+	// Truncated means the page is full, so older lines in the range may be
+	// missing. It is judged against the limit actually queried, which is a
+	// quarter of the requested one after a too-large retry.
+	Truncated bool
+}
+
 // Fetch returns the newest q.Limit lines (at most 1000) in [From, To],
 // oldest first.
-func (s *Service) Fetch(ctx context.Context, q Query) ([]Line, error) {
+func (s *Service) Fetch(ctx context.Context, q Query) (FetchResult, error) {
 	if s == nil {
-		return nil, ErrDisabled
+		return FetchResult{}, ErrDisabled
 	}
 	logql, err := buildLogQL(q)
 	if err != nil {
-		return nil, err
+		return FetchResult{}, err
 	}
 	limit := min(max(q.Limit, 1), MaxFetch)
 	res, err := s.c.QueryRange(ctx, logql, q.From, q.To, limit)
@@ -107,13 +116,13 @@ func (s *Service) Fetch(ctx context.Context, q Query) ([]Line, error) {
 		res, err = s.c.QueryRange(ctx, logql, q.From, q.To, limit)
 	}
 	if err != nil {
-		return nil, err
+		return FetchResult{}, err
 	}
 	lines := shape(res.Streams, 0)
 	if len(lines) > limit {
 		lines = lines[len(lines)-limit:] // keep the newest
 	}
-	return lines, nil
+	return FetchResult{Lines: lines, Truncated: len(lines) >= limit}, nil
 }
 
 // Since returns the oldest lines (at most 500) strictly after the cursor

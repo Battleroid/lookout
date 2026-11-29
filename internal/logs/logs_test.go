@@ -110,9 +110,13 @@ func TestFetchShapes(t *testing.T) {
 			Entries: []loki.Entry{entry(4e9, "fourth\xff\xfeend"), entry(2e9, "second"), entry(6e9, multi), entry(7e9, tri), entry(8e9, "nul\x00ansi\x1b[31m")}},
 	}}
 	s := newSvc(l)
-	lines, err := s.Fetch(context.Background(), Query{Stack: "shop", From: t0.Add(-time.Hour), To: t0, Limit: 5000})
+	res, err := s.Fetch(context.Background(), Query{Stack: "shop", From: t0.Add(-time.Hour), To: t0, Limit: 5000})
 	if err != nil {
 		t.Fatal(err)
+	}
+	lines := res.Lines
+	if res.Truncated {
+		t.Fatal("8 of 1000 lines is not truncated")
 	}
 	if l.lastLim != 1000 || l.fwd {
 		t.Fatalf("limit %d fwd %v", l.lastLim, l.fwd)
@@ -166,9 +170,10 @@ func TestFetchLimitClamp(t *testing.T) {
 	}
 	l := &stubLoki{streams: []loki.Stream{{Labels: map[string]string{}, Entries: es}}}
 	s := newSvc(l)
-	lines, err := s.Fetch(context.Background(), Query{Stack: "shop", Limit: 3})
-	if err != nil || len(lines) != 3 || lines[2].Line != "l30" || lines[0].Line != "l28" || l.lastLim != 3 {
-		t.Fatalf("%+v %v lim=%d", lines, err, l.lastLim)
+	res, err := s.Fetch(context.Background(), Query{Stack: "shop", Limit: 3})
+	lines := res.Lines
+	if err != nil || len(lines) != 3 || lines[2].Line != "l30" || lines[0].Line != "l28" || l.lastLim != 3 || !res.Truncated {
+		t.Fatalf("%+v %v lim=%d truncated=%v", lines, err, l.lastLim, res.Truncated)
 	}
 	if _, err := s.Fetch(context.Background(), Query{Stack: "shop", Limit: -4}); err != nil || l.lastLim != 1 {
 		t.Fatalf("%v lim=%d", err, l.lastLim)
@@ -380,6 +385,7 @@ func TestSinceClampsCursor(t *testing.T) {
 type tooLargeLoki struct {
 	stubLoki
 	limits []int
+	n      int // lines returned once the limit fits (default 1)
 }
 
 func (s *tooLargeLoki) QueryRange(ctx context.Context, q string, a, b time.Time, limit int) (loki.QueryRangeResult, error) {
@@ -387,14 +393,26 @@ func (s *tooLargeLoki) QueryRange(ctx context.Context, q string, a, b time.Time,
 	if limit > 250 {
 		return loki.QueryRangeResult{}, fmt.Errorf("loki: %w", httpx.ErrTooLarge)
 	}
-	return loki.QueryRangeResult{Streams: []loki.Stream{{Entries: []loki.Entry{entry(1, "ok")}}}}, nil
+	es := []loki.Entry{}
+	for i := range max(s.n, 1) {
+		es = append(es, entry(int64(i+1), "ok"))
+	}
+	return loki.QueryRangeResult{Streams: []loki.Stream{{Entries: es}}}, nil
 }
 
 func TestFetchRetriesTooLarge(t *testing.T) {
 	l := &tooLargeLoki{}
-	lines, err := New(l, nil).Fetch(context.Background(), Query{Stack: "shop", Limit: 1000})
-	if err != nil || len(lines) != 1 || len(l.limits) != 2 || l.limits[1] != 250 {
-		t.Fatalf("%v %v %v", lines, err, l.limits)
+	res, err := New(l, nil).Fetch(context.Background(), Query{Stack: "shop", Limit: 1000})
+	if err != nil || len(res.Lines) != 1 || len(l.limits) != 2 || l.limits[1] != 250 {
+		t.Fatalf("%v %v %v", res.Lines, err, l.limits)
+	}
+	if res.Truncated { // 1 line under the reduced limit of 250: nothing is missing
+		t.Fatal("truncated")
+	}
+	// A full page at the reduced limit is truncated, though it is far below 1000.
+	full := &tooLargeLoki{n: 250}
+	if res, err := New(full, nil).Fetch(context.Background(), Query{Stack: "shop", Limit: 1000}); err != nil || len(res.Lines) != 250 || !res.Truncated {
+		t.Fatalf("%d lines %v truncated=%v", len(res.Lines), err, res.Truncated)
 	}
 	l = &tooLargeLoki{}
 	if _, err := New(l, nil).Fetch(context.Background(), Query{Stack: "shop", Limit: 2000 * 4}); err != nil {

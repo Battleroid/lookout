@@ -10,6 +10,7 @@ import (
 
 	"github.com/Battleroid/lookout/internal/grafana"
 	"github.com/Battleroid/lookout/internal/inventory"
+	"github.com/Battleroid/lookout/internal/logs"
 	"github.com/Battleroid/lookout/internal/readings"
 	"github.com/Battleroid/lookout/internal/web"
 )
@@ -26,13 +27,18 @@ type Deps struct {
 	Inv      InventoryReader
 	Readings *readings.Reader // nil when Prometheus is not configured
 	Grafana  *grafana.Links   // nil when Grafana is not configured; links are then ""
+	Logs     *logs.Service    // nil when Loki is not configured
 }
 
 // Pages serves the pages.
-type Pages struct{ d Deps }
+type Pages struct {
+	d     Deps
+	tail  tailOptions
+	tails *tailLimiter // per Pages, so each App counts its own tails
+}
 
 // New builds the pages.
-func New(d Deps) *Pages { return &Pages{d: d} }
+func New(d Deps) *Pages { return &Pages{d: d, tail: defaultTailOptions(), tails: newTailLimiter()} }
 
 // loadingRefresh is how often the loading page reloads itself, in seconds.
 const loadingRefresh = 5
@@ -40,8 +46,10 @@ const loadingRefresh = 5
 // containerNameRE bounds a requested container name.
 var containerNameRE = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,254}$`)
 
-// Register adds the pages' routes, all for signed-in readers.
+// Register adds the pages' routes and the logs API, all for signed-in readers.
 func (p *Pages) Register(r *web.Router) {
+	r.Handle(web.Route{Pattern: "GET /api/stacks/{name}/logs", Access: web.AccessReader, Handler: http.HandlerFunc(p.logsFetch)})
+	r.Handle(web.Route{Pattern: "GET /api/stacks/{name}/logs/tail", Access: web.AccessReader, Handler: http.HandlerFunc(p.logsTail)})
 	r.Handle(web.Route{Pattern: "GET /{$}", Access: web.AccessReader, Handler: http.HandlerFunc(p.host)})
 	r.Handle(web.Route{Pattern: "GET /stacks/{name}", Access: web.AccessReader, Handler: http.HandlerFunc(p.stack)})
 	r.Handle(web.Route{Pattern: "GET /stacks/{name}/c/{container}", Access: web.AccessReader, Handler: http.HandlerFunc(p.container)})
