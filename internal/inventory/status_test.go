@@ -153,6 +153,8 @@ func TestScrubInstanceNoPassword(t *testing.T) {
 		"mailto:pass@h":            "h",
 		"HTTPS://u:pass@h/":        "https://h/",
 		"x:opaque://u:pass@h":      "[url]",
+		"https:///u:pass@h":        "[url]",
+		"https://u:123/pass@h":     "[url]",
 	} {
 		got := scrubInstance(in)
 		if got != want || strings.Contains(got, "pass") {

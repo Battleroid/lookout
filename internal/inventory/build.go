@@ -517,18 +517,22 @@ func maskLabels(in map[string]string) map[string]string {
 
 // scrubInstance removes userinfo, query and fragment from an instance label,
 // which can be a probed URL (blackbox). Only a value that starts with a
-// scheme and "://" is parsed as a URL; one that does not parse, or parses as
-// opaque, becomes "[url]". Anything else is cut at "?" or "#" and loses what
+// scheme and "://" is parsed as a URL; one that does not parse, parses as
+// opaque or without a host, or still holds an "@" once cleaned, becomes
+// "[url]". Anything else is cut at "?" or "#" and loses what
 // precedes the last "@" before the first "/"; if an "@" still remains, it
 // becomes "[url]" too.
 func scrubInstance(v string) string {
 	if schemeRE.MatchString(v) {
 		u, err := url.Parse(v)
-		if err != nil || u.Opaque != "" {
+		if err != nil || u.Opaque != "" || u.Host == "" {
 			return "[url]"
 		}
 		u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, "", false, "", ""
-		return u.String()
+		if out := u.String(); !strings.Contains(out, "@") {
+			return out
+		}
+		return "[url]"
 	}
 	if j := strings.IndexAny(v, "?#"); j >= 0 {
 		v = v[:j]
