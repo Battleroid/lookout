@@ -23,6 +23,11 @@ type Route struct {
 	Pattern string
 	Access  Access
 	Handler http.Handler
+
+	Redact         bool // the URL carries a secret; declared for the request log (which never logs paths today)
+	PasswordChange bool // reachable while the password must be changed
+	MFASetup       bool // reachable while two-factor must be set up
+	LargeBody      bool // exempt from the default body limits
 }
 
 // Router wraps http.ServeMux. Every route must declare its access. Requests
@@ -37,6 +42,10 @@ type Router struct {
 	// access. It defaults to allowing only AccessPublic, so AccessReader and
 	// AccessAdmin routes answer 403 until milestone 2 installs real sign-in.
 	authorize func(*http.Request, Access) bool
+	// authn, when set, replaces authorize with the principal-aware decision.
+	authn  Authenticator
+	errors *ErrorPages
+	log    *slog.Logger
 }
 
 // NewRouter creates a router that sends csp on every response, and
@@ -44,7 +53,7 @@ type Router struct {
 // outermost first: security headers, request log, recover, static guard, mux. The request
 // log wraps recover so a panic is logged with its 500 status.
 func NewRouter(log *slog.Logger, csp string, hsts bool) *Router {
-	rt := &Router{mux: http.NewServeMux(), seen: map[string]bool{}, authorize: publicOnly}
+	rt := &Router{mux: http.NewServeMux(), seen: map[string]bool{}, authorize: publicOnly, errors: &ErrorPages{}, log: log}
 	rt.handler = securityHeaders(csp, hsts, requestLog(log, recoverPanic(log, staticGuard(rt.mux))))
 	return rt
 }
@@ -60,14 +69,7 @@ func (r *Router) Handle(rt Route) {
 	}
 	r.seen[rt.Pattern] = true
 	r.routes = append(r.routes, rt)
-	access, h := rt.Access, rt.Handler
-	r.mux.Handle(rt.Pattern, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if !r.authorize(req, access) {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
-		h.ServeHTTP(w, req)
-	}))
+	r.mux.HandleFunc(rt.Pattern, func(w http.ResponseWriter, req *http.Request) { r.serve(rt, w, req) })
 }
 
 // publicOnly is the default authorizer: deny everything but public routes.

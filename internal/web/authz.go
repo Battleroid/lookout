@@ -1,0 +1,79 @@
+package web
+
+import (
+	"net/http"
+
+	"github.com/Battleroid/lookout/internal/auth"
+)
+
+// Authenticator resolves the request's session to a principal. A nil
+// principal with a nil error is an anonymous request.
+type Authenticator interface {
+	Authenticate(r *http.Request) (*auth.Principal, error)
+}
+
+// SetAuthenticator replaces the deny-by-default access decision with the
+// principal-aware one.
+func (r *Router) SetAuthenticator(a Authenticator) { r.authn = a }
+
+// SetErrorPages sets how the router renders its own errors.
+func (r *Router) SetErrorPages(e *ErrorPages) { r.errors = e }
+
+// fail answers an error as the error pages do.
+func (r *Router) fail(w http.ResponseWriter, req *http.Request, status int, code, msg string) {
+	r.errors.Error(w, req, status, code, msg)
+}
+
+// gate redirects pages to path, or answers APIs a 403 with code.
+func (r *Router) gate(w http.ResponseWriter, req *http.Request, path, code, msg string) {
+	if IsAPI(req) {
+		r.fail(w, req, http.StatusForbidden, code, msg)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	http.Redirect(w, req, path, http.StatusSeeOther)
+}
+
+// serve runs the access decision for one route, then its handler.
+func (r *Router) serve(route Route, w http.ResponseWriter, req *http.Request) {
+	if r.authn == nil {
+		if !r.authorize(req, route.Access) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		route.Handler.ServeHTTP(w, req)
+		return
+	}
+	p, err := r.authn.Authenticate(req)
+	if err != nil {
+		r.log.ErrorContext(req.Context(), "authenticate", "err", err)
+		if route.Access != AccessPublic {
+			r.fail(w, req, http.StatusInternalServerError, "internal", "Something went wrong.")
+			return
+		}
+		p = nil
+	}
+	if p != nil {
+		req = req.WithContext(auth.WithPrincipal(req.Context(), p))
+	}
+	if route.Access != AccessPublic {
+		switch {
+		case p == nil:
+			r.errors.Unauthenticated(w, req)
+			return
+		case p.MustChangePassword && !route.PasswordChange:
+			r.gate(w, req, "/password", "password_change_required", "Change your password first.")
+			return
+		case p.MustEnrollMFA && !route.MFASetup && !route.PasswordChange:
+			r.gate(w, req, "/settings#2fa", "mfa_required", "Set up two-factor sign-in first.")
+			return
+		case route.Access == AccessAdmin && !p.IsAdmin():
+			r.errors.Forbidden(w, req)
+			return
+		}
+	}
+	if !r.limitBody(route, w, req) {
+		return
+	}
+	route.Handler.ServeHTTP(w, req)
+}
