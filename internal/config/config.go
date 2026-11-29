@@ -26,6 +26,7 @@ type Config struct {
 	RequireMFA     string         // LOOKOUT_REQUIRE_MFA: off, admins or all (default all)
 	OIDC           OIDC           // LOOKOUT_OIDC_*
 	SMTP           SMTP           // LOOKOUT_SMTP_*
+	Sources        Sources        // LOOKOUT_DOCKER_HOST, LOOKOUT_*_URL and friends
 }
 
 // OIDC configures single sign-on; it is enabled iff Issuer is set.
@@ -101,6 +102,7 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	c.OIDC = l.oidc()
 	c.SMTP = l.smtp()
+	c.Sources = l.sources()
 	errs = append(errs, l.errs...)
 
 	if err := errors.Join(errs...); err != nil {

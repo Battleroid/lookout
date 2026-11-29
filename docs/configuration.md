@@ -32,6 +32,24 @@ Every secret accepts `X` or `X_FILE` (the file's contents, trimmed). Setting bot
 | `LOOKOUT_SMTP_PASSWORD` / `_FILE` | none | SMTP password. Needs a username. |
 | `LOOKOUT_SMTP_FROM` | none | Sender address, e.g. `Lookout <lookout@example.com>`. Required when `LOOKOUT_SMTP_HOST` is set. |
 
+## Data sources
+
+Every source is optional. An unset source is disabled, not an error. Lookout only ever reads from them.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `LOOKOUT_DOCKER_HOST` | `unix:///var/run/docker.sock` | Docker Engine endpoint: `unix:///path` or `tcp://host:port`. Point it at a read-only socket proxy where you can. |
+| `LOOKOUT_PROMETHEUS_URL` | none | Prometheus base URL, `http` or `https`, no credentials, e.g. `http://prometheus.example.com:9090`. A trailing slash is stripped. |
+| `LOOKOUT_LOKI_URL` | none | Loki base URL, same rules. |
+| `LOOKOUT_ALERTMANAGER_URL` | none | Alertmanager base URL, same rules. |
+| `LOOKOUT_GRAFANA_URL` | none | Grafana base URL, same rules. Used for links out only. |
+| `LOOKOUT_MANIFEST_DIR` | none | Directory of stack manifests. |
+| `LOOKOUT_CADDYFILE` | none | Path of the Caddyfile to read routes from. |
+| `LOOKOUT_LAN_ONLY_SUFFIXES` | none | Comma-separated host suffixes that are reachable only on the LAN, e.g. `lan.example.com`. Lowercased; a leading dot is ignored. |
+| `LOOKOUT_ZFS_METRICS_PREFIX` | none | Prefix of the ZFS textfile series, such as `<prefix>zfs_dataset_used_bytes`. Only `a-z`, `_` and `:`. |
+
+Requests to sources time out after 5 seconds, never follow redirects, and cap the response size. Errors name the source and never include response bodies.
+
 Invalid configuration is reported all at once, each problem prefixed with its variable name.
 
 ## Mail and SSO notes
@@ -39,5 +57,3 @@ Invalid configuration is reported all at once, each problem prefixed with its va
 - With no `LOOKOUT_SMTP_HOST`, nothing is sent. Invite links are shown to the admin once, and the forgot-password page says that reset is unavailable. Recovery then goes through `lookout admin reset-password`.
 - Mail is queued in memory and retried on temporary errors (3 attempts); a message still queued at shutdown gets 10 seconds to drain, so a hard kill can lose it.
 - Never commit `lookout.env`.
-
-Later milestones add data sources.
