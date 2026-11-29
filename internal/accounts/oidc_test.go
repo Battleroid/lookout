@@ -587,15 +587,19 @@ func TestOIDCInvite(t *testing.T) {
 		t.Error("an account came from a spent invite")
 	}
 
-	// Dana is not allowlisted, so once the invite is used she can't sign in
-	// again, and her sessions end: invited people must be allowlisted too.
+	// Dana came by invite and is not allowlisted: she still signs in later.
 	p.SetUser(oidctest.User{Subject: "20", PreferredUsername: "dana"})
 	c3 := s.Client()
-	if res, _ := ssoFlow(t, s, c3, "/login/sso"); res.StatusCode != http.StatusForbidden {
-		t.Fatalf("invited, not allowlisted, signing in again: %d", res.StatusCode)
+	if res, _ := ssoFlow(t, s, c3, "/login/sso"); res.StatusCode != http.StatusSeeOther || !signedIn(t, s, c3) {
+		t.Fatalf("invited user signing in again: %d", res.StatusCode)
 	}
-	if signedIn(t, s, c) {
-		t.Error("dana's session survived the refusal")
+	// Disabling the account is how access ends.
+	if err := s.App.Accounts().Store().Disable(context.Background(), dana.ID, accounts.Actor{}); err != nil {
+		t.Fatal(err)
+	}
+	c4 := s.Client()
+	if res, _ := ssoFlow(t, s, c4, "/login/sso"); res.StatusCode != http.StatusForbidden || signedIn(t, s, c4) {
+		t.Fatalf("disabled invited user signing in: %d", res.StatusCode)
 	}
 }
 

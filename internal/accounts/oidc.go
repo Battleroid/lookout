@@ -4,7 +4,7 @@ package accounts
 // state and nonce). Who may sign in:
 //
 //   - an identity that is already linked, while it is still allowed by
-//     LOOKOUT_OIDC_ALLOWED_USERS;
+//     LOOKOUT_OIDC_ALLOWED_USERS, or for good if it came from an invite;
 //   - one the list allows: an entry "sub:<subject>" matches the provider's
 //     immutable subject, a plain entry matches preferred_username as sent
 //     (case-sensitive; nickname is never used). That provisions a reader;
@@ -15,10 +15,10 @@ package accounts
 // name, another subject presenting it is refused.
 //
 // A linked identity that the list no longer allows is refused and its
-// user's sessions are revoked. An account made through an invite is linked
-// like any other, so once the invite is used it stays able to sign in only
-// while it is allowed by the list: invited users must also be allowlisted
-// to sign in again later.
+// user's sessions are revoked. Invited users keep SSO access until an admin
+// disables or removes them; listed users keep it while listed. An identity
+// made by redeeming an invite is marked (via_invite), and delisting does not
+// apply to it.
 //
 // SSO never creates the first account: setup does. A sub in
 // LOOKOUT_OIDC_ADMIN_SUBS is made an admin at each sign-in; SSO never
@@ -395,7 +395,9 @@ func (s *Service) completeSSO(w http.ResponseWriter, r *http.Request, st *oidcSt
 func (s *Service) signInLinked(w http.ResponseWriter, r *http.Request, st *oidcState, prof ssoProfile, ident *Identity, allowed, byName bool) error {
 	ctx := r.Context()
 	name := s.d.Cfg.OIDC.Name
-	if !allowed {
+	// An identity an invite provisioned stays allowed until its account is
+	// disabled or removed; any other needs the allowlist.
+	if !allowed && !ident.ViaInvite {
 		err := s.d.DB.Tx(ctx, func(tx *sql.Tx) error {
 			if err := revokeAllTx(ctx, tx, ident.UserID); err != nil {
 				return err
@@ -517,7 +519,7 @@ func (s *Service) provisionTx(ctx context.Context, tx *sql.Tx, r *http.Request, 
 	if err != nil {
 		return "", err
 	}
-	if err := linkIdentityTx(ctx, tx, uid, prof, now); err != nil {
+	if err := linkIdentityTx(ctx, tx, uid, prof, via == "invite", now); err != nil {
 		return "", err
 	}
 	details := map[string]any{"role": role, "provider": prof.Provider, "subject": prof.Subject, "by": via}

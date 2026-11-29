@@ -19,6 +19,7 @@ type Identity struct {
 	Username      string
 	Email         string
 	EmailVerified bool
+	ViaInvite     bool // provisioned by an invite: allowed without the allowlist
 	CreatedAt     time.Time
 	LastLoginAt   *time.Time
 }
@@ -29,22 +30,23 @@ var ErrIdentityTaken = errors.New("identity is already linked")
 // ErrUserLinked means the user already has an identity from that provider.
 var ErrUserLinked = errors.New("user already has an identity from that provider")
 
-const identityCols = `id, user_id, provider, subject, coalesce(username, ''), coalesce(email, ''), email_verified, created_at, last_login_at`
+const identityCols = `id, user_id, provider, subject, coalesce(username, ''), coalesce(email, ''), email_verified, via_invite, created_at, last_login_at`
 
 func scanIdentity(row scanner) (*Identity, error) {
 	var (
 		id       Identity
 		verified int
+		invited  int
 		created  int64
 		last     sql.NullInt64
 	)
-	if err := row.Scan(&id.ID, &id.UserID, &id.Provider, &id.Subject, &id.Username, &id.Email, &verified, &created, &last); err != nil {
+	if err := row.Scan(&id.ID, &id.UserID, &id.Provider, &id.Subject, &id.Username, &id.Email, &verified, &invited, &created, &last); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
 		return nil, err
 	}
-	id.EmailVerified = verified == 1
+	id.EmailVerified, id.ViaInvite = verified == 1, invited == 1
 	id.CreatedAt, id.LastLoginAt = db.Time(created), nullTime(last)
 	return &id, nil
 }
@@ -81,9 +83,9 @@ type ssoProfile struct {
 	EmailVerified bool
 }
 
-func linkIdentityTx(ctx context.Context, tx *sql.Tx, uid string, p ssoProfile, now time.Time) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO user_identities (user_id, provider, subject, username, email, email_verified, created_at, last_login_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, uid, p.Provider, p.Subject, nullStr(p.Username), nullStr(p.Email), boolInt(p.EmailVerified),
+func linkIdentityTx(ctx context.Context, tx *sql.Tx, uid string, p ssoProfile, viaInvite bool, now time.Time) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO user_identities (user_id, provider, subject, username, email, email_verified, via_invite, created_at, last_login_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, uid, p.Provider, p.Subject, nullStr(p.Username), nullStr(p.Email), boolInt(p.EmailVerified), boolInt(viaInvite),
 		db.Millis(now), db.Millis(now))
 	if err != nil {
 		msg := err.Error()

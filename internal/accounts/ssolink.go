@@ -122,7 +122,7 @@ func (s *Service) completeLink(w http.ResponseWriter, r *http.Request, st *oidcS
 		if ident != nil {
 			return updateIdentityTx(ctx, tx, ident.ID, prof, now)
 		}
-		if err := linkIdentityTx(ctx, tx, p.UserID, prof, now); err != nil {
+		if err := linkIdentityTx(ctx, tx, p.UserID, prof, false, now); err != nil {
 			return err
 		}
 		return auditTx(ctx, tx, RequestActor(r), "sso.link", userTarget(p.UserID),
@@ -151,7 +151,7 @@ var ErrLastSignIn = errors.New("accounts: the only way to sign in")
 
 // ssoUnlink handles POST /api/me/sso/unlink {"provider"?, Proof}: the
 // identity from that provider (the configured one when empty) is removed, if
-// the account still signs in another way (a password, a passkey, or another identity).
+// the account still signs in another way (a password or another identity).
 // 204; 404 when nothing is linked; 409 for the last way in.
 func (s *Service) ssoUnlink(w http.ResponseWriter, r *http.Request) {
 	u, _, provider, ok := s.ssoUserProof(w, r)
@@ -192,14 +192,9 @@ func (s *Service) unlinkIdentity(ctx context.Context, u User, provider string, a
 			return err
 		}
 		if others == 0 && !u.HasPassword() {
-			// A passkey signs in without a password, so it is a way in too.
-			f, err := factorsQ(ctx, tx, u.ID)
-			if err != nil {
-				return err
-			}
-			if f.Passkeys == 0 {
-				return ErrLastSignIn
-			}
+			// Passkeys and authenticator apps are second factors for a
+			// password sign-in (they need a password), so they are no way in.
+			return ErrLastSignIn
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM user_identities WHERE id = ?`, id); err != nil {
 			return err

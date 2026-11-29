@@ -189,9 +189,9 @@ func TestSSOLinkRefusesBoundName(t *testing.T) {
 	}
 }
 
-// A passkey is a way to sign in: an account with only an identity and a
-// passkey may drop the identity; with neither it may not.
-func TestSSOUnlinkCountsPasskeys(t *testing.T) {
+// A passkey is only a second factor for a password sign-in, so it is no way
+// in: an account with only an identity may not drop it, passkey or not.
+func TestSSOUnlinkIgnoresPasskeys(t *testing.T) {
 	e, p := linkEnv(t, "solo")
 	createUser(t, e.s, "first", "", auth.RoleAdmin)
 	signInAs(t, e.s, p, "60", "solo")
@@ -203,7 +203,7 @@ func TestSSOUnlinkCountsPasskeys(t *testing.T) {
 	if _, err := e.s.App.DB().W.Exec(`INSERT INTO webauthn_credentials (user_id, credential_id, public_key, created_at) VALUES (?, randomblob(32), x'00', 1)`, u.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := acc.UnlinkForTest(context.Background(), u.ID, p.URL); err != nil {
+	if err := acc.UnlinkForTest(context.Background(), u.ID, p.URL); !errors.Is(err, accounts.ErrLastSignIn) {
 		t.Fatalf("with a passkey: %v", err)
 	}
 }
