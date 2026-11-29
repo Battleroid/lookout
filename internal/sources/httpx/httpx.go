@@ -7,8 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
-	"net/url"
 	"time"
 )
 
@@ -17,6 +17,14 @@ var (
 	ErrTooLarge = errors.New("httpx: response body too large")
 	// ErrStatus means the response was not a 200 (redirects included).
 	ErrStatus = errors.New("httpx: unexpected response status")
+	// ErrTimeout means the request timed out.
+	ErrTimeout = errors.New("httpx: request timed out")
+	// ErrUnreachable means the connection could not be made (refused,
+	// unresolvable, no route).
+	ErrUnreachable = errors.New("httpx: source unreachable")
+	// ErrRequest is any other transport failure. Its text is fixed: transport
+	// errors can quote addresses and response bytes.
+	ErrRequest = errors.New("httpx: request failed")
 
 	errDecode = errors.New("httpx: response is not valid JSON")
 )
@@ -77,14 +85,19 @@ func (c *Client) GetJSON(ctx context.Context, url string, v any) error {
 	return nil
 }
 
-// transportErr drops the *url.Error wrapper, whose text includes the URL.
+// transportErr reduces a transport error to a fixed sentinel, keeping
+// context errors as they are.
 func transportErr(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	var ue *url.Error
-	if errors.As(err, &ue) {
-		err = ue.Err
+	var ne net.Error
+	var oe *net.OpError
+	switch {
+	case errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout()):
+		return ErrTimeout
+	case errors.As(err, &oe) && oe.Op == "dial":
+		return ErrUnreachable
 	}
-	return errors.New("httpx: request failed: " + err.Error())
+	return ErrRequest
 }

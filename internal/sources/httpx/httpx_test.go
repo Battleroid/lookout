@@ -149,3 +149,36 @@ func TestIgnoresProxyEnv(t *testing.T) {
 		t.Fatalf("err=%v proxyHit=%v", err, hit)
 	}
 }
+
+func TestTransportErrorsAreFixedSentinels(t *testing.T) {
+	var v any
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(2 * time.Second):
+		}
+	}))
+	defer slow.Close()
+	err := New(50*time.Millisecond, 1024).GetJSON(context.Background(), slow.URL, &v)
+	if !errors.Is(err, ErrTimeout) || err.Error() != ErrTimeout.Error() {
+		t.Fatalf("timeout: %v", err)
+	}
+
+	closed := httptest.NewServer(http.NotFoundHandler())
+	addr := closed.Listener.Addr().String()
+	closed.Close()
+	err = New(time.Second, 1024).GetJSON(context.Background(), "http://"+addr+"/x", &v)
+	if !errors.Is(err, ErrUnreachable) || strings.Contains(err.Error(), addr) {
+		t.Fatalf("refused: %v", err)
+	}
+
+	hangup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, _, _ := w.(http.Hijacker).Hijack()
+		_ = conn.Close()
+	}))
+	defer hangup.Close()
+	err = New(time.Second, 1024).GetJSON(context.Background(), hangup.URL, &v)
+	if !errors.Is(err, ErrRequest) || strings.Contains(err.Error(), "127.0.0.1") {
+		t.Fatalf("hangup: %v", err)
+	}
+}
