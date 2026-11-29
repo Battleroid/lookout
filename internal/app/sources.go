@@ -8,6 +8,7 @@ import (
 
 	"github.com/Battleroid/lookout/internal/config"
 	"github.com/Battleroid/lookout/internal/inventory"
+	"github.com/Battleroid/lookout/internal/readings"
 	"github.com/Battleroid/lookout/internal/sources/alertmanager"
 	"github.com/Battleroid/lookout/internal/sources/caddyfile"
 	"github.com/Battleroid/lookout/internal/sources/docker"
@@ -23,6 +24,7 @@ const sourceTimeout = 5 * time.Second
 // Run.
 type Sources struct {
 	Inv       *inventory.Inventory
+	Readings  *readings.Reader // nil unless Prometheus is configured
 	manifests *manifest.Poller
 	caddy     *caddyfile.Poller
 }
@@ -41,7 +43,13 @@ func NewSources(cfg config.Config, log *slog.Logger) (*Sources, error) {
 		d.Docker = c
 	}
 	if sc.Prometheus != "" {
-		d.Prom = prom.New(sc.Prometheus, httpx.New(sourceTimeout, 16<<20))
+		pc := prom.New(sc.Prometheus, httpx.New(sourceTimeout, 16<<20))
+		d.Prom = pc
+		r, err := readings.New(pc, sc.ZFSMetricsPrefix, time.Now, log)
+		if err != nil {
+			return nil, err
+		}
+		s.Readings = r
 	}
 	if sc.Alertmanager != "" {
 		d.AM = alertmanager.New(sc.Alertmanager, httpx.New(sourceTimeout, 2<<20))

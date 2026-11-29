@@ -27,6 +27,10 @@ var knownMetrics = map[string]bool{
 	"container_memory_working_set_bytes": true, "container_cpu_usage_seconds_total": true, "container_network_receive_bytes_total": true,
 	"caddy_http_requests_total": true, "caddy_http_request_duration_seconds_count": true,
 	"probe_success": true, "probe_duration_seconds": true, "up": true,
+	"node_cpu_seconds_total": true, "node_memory_MemAvailable_bytes": true, "node_memory_MemTotal_bytes": true, "node_load1": true,
+	"smartctl_device_smart_status": true, "zpool_fragmentation_ratio": true,
+	"zpool_last_scrub_end_timestamp_seconds": true, "zpool_last_scrub_errors": true,
+	"container_start_time_seconds": true,
 }
 
 var (
@@ -103,10 +107,36 @@ func (w *World) series(metric string) []sample {
 				add(now-3600, stale, "dataset", ds)
 			}
 		}
-	case "zpool_size_bytes", "zpool_allocated_bytes", "zpool_free_bytes", "zpool_healthy":
+	case "node_cpu_seconds_total", "node_memory_MemAvailable_bytes", "node_memory_MemTotal_bytes", "node_load1":
+		v := map[string]float64{
+			"node_cpu_seconds_total": 9000, "node_memory_MemAvailable_bytes": 9.6 * gib,
+			"node_memory_MemTotal_bytes": 16 * gib, "node_load1": 0.8,
+		}[metric]
+		kv := []string{"instance", "host.docker.internal:9100", "job", "node"}
+		if metric == "node_cpu_seconds_total" {
+			kv = append(kv, "cpu", "0", "mode", "idle")
+		}
+		add(v, false, kv...)
+	case "smartctl_device_smart_status":
+		add(1, false, "device", "sda")
+		add(0, false, "device", "sdb") // the failing disk
+	case "container_start_time_seconds":
+		for _, c := range w.containers {
+			if c.running() {
+				add(now-86400, false, "name", c.name, "id", "/docker/"+c.id())
+			}
+		}
+	case "zpool_size_bytes", "zpool_allocated_bytes", "zpool_free_bytes", "zpool_healthy",
+		"zpool_fragmentation_ratio", "zpool_last_scrub_end_timestamp_seconds", "zpool_last_scrub_errors":
 		for _, p := range []string{"fast", "bulk", "oldpool"} {
 			stale := p == "oldpool"
 			switch metric {
+			case "zpool_fragmentation_ratio":
+				add(0.12, stale, "pool", p)
+			case "zpool_last_scrub_end_timestamp_seconds":
+				add(now-7*86400, stale, "pool", p)
+			case "zpool_last_scrub_errors":
+				add(0, stale, "pool", p)
 			case "zpool_size_bytes":
 				add(float64(1024*gib), stale, "pool", p)
 			case "zpool_allocated_bytes":
@@ -114,7 +144,7 @@ func (w *World) series(metric string) []sample {
 			case "zpool_free_bytes":
 				add(float64(624*gib), stale, "pool", p)
 			default:
-				add(1, stale, "pool", p)
+				add(1, stale, "pool", p, "health", "ONLINE")
 			}
 		}
 	case "container_memory_working_set_bytes", "container_cpu_usage_seconds_total", "container_network_receive_bytes_total":
@@ -150,6 +180,9 @@ func (w *World) series(metric string) []sample {
 			}
 			add(v, false, "instance", "https://"+p.host+"/", "job", "blackbox")
 		}
+		if metric == "probe_success" {
+			add(0, false, "instance", "https://admin.example.com/", "job", "blackbox") // a routed host whose probe is down
+		}
 	case "up":
 		for _, t := range w.targets() {
 			v := 0.0
@@ -157,6 +190,43 @@ func (w *World) series(metric string) []sample {
 				v = 1
 			}
 			add(v, false, "job", t.job, "instance", t.instanceLabel())
+		}
+	}
+	return out
+}
+
+// hostAggregate answers the host queries the readings layer sends, which are
+// aggregations over the node_* series, with one plausible unlabelled value.
+// Matching is by query text; anything else falls through to the raw series.
+func hostAggregate(q string) (float64, bool) {
+	switch {
+	case strings.HasPrefix(q, "1 - avg(rate(node_cpu_seconds_total"):
+		return 0.23, true
+	case strings.HasPrefix(q, "1 - sum(node_memory_MemAvailable_bytes)"):
+		return 0.4, true
+	case strings.HasPrefix(q, "sum(node_memory_MemTotal_bytes)"):
+		return 16 * gib, true
+	case strings.HasPrefix(q, "avg(node_load1)"):
+		return 0.8, true
+	}
+	return 0, false
+}
+
+// answer returns the series a query selects: an aggregate for the host
+// queries, else the raw series of its metric. A changes() over the container
+// start time counts restarts, not timestamps. w.mu must be held.
+func (w *World) answer(q string) []sample {
+	if v, ok := hostAggregate(q); ok {
+		return []sample{{labels: map[string]string{}, value: v}}
+	}
+	metric := metricOf(q)
+	out := w.series(metric)
+	if metric == "container_start_time_seconds" && strings.Contains(q, "changes(") {
+		for i := range out {
+			out[i].value = 0
+			if out[i].labels["name"] == "shop-api" {
+				out[i].value = 2
+			}
 		}
 	}
 	return out
@@ -220,7 +290,7 @@ func (w *World) promHandler() http.Handler {
 		}
 		result := []map[string]any{}
 		w.mu.Lock()
-		for _, s := range w.series(metricOf(q)) {
+		for _, s := range w.answer(q) {
 			if !s.stale {
 				result = append(result, map[string]any{"metric": s.labels, "value": []any{at, fnum(s.value)}})
 			}
@@ -242,7 +312,7 @@ func (w *World) promHandler() http.Handler {
 		}
 		result := []map[string]any{}
 		w.mu.Lock()
-		for _, s := range w.series(metricOf(qv.Get("query"))) {
+		for _, s := range w.answer(qv.Get("query")) {
 			last := end
 			if s.stale {
 				last = start + (end-start)/2 // gone since the middle of the window
