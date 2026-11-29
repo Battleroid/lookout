@@ -313,7 +313,7 @@ func (i *Inventory) fetchDocker(ctx context.Context) ([]docker.Container, []dock
 	for _, s := range list {
 		c, err := i.d.Docker.Inspect(ctx, s.ID)
 		switch {
-		case errors.Is(err, docker.ErrStatus):
+		case errors.Is(err, docker.ErrNotFound):
 			continue // removed between list and inspect
 		case err != nil:
 			return nil, nil, err

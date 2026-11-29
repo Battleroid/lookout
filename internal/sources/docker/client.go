@@ -33,6 +33,9 @@ var (
 	ErrTooLarge = errors.New("docker: response body too large")
 	// ErrStatus means the daemon answered with something other than 200.
 	ErrStatus = errors.New("docker: unexpected response status")
+	// ErrNotFound is the 404 case of ErrStatus: the object is gone, as when
+	// a container is removed between list and inspect.
+	ErrNotFound = fmt.Errorf("%w: %d", ErrStatus, http.StatusNotFound)
 
 	// ErrTimeout, ErrConnect and ErrBadResponse are fixed reasons: transport
 	// errors can quote response bytes, socket paths and addresses, so their
@@ -231,6 +234,9 @@ func (c *Client) do(ctx context.Context, method, path string, q url.Values) ([]b
 		return nil, mapErr(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, ErrNotFound
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("%w: %d", ErrStatus, resp.StatusCode)
 	}

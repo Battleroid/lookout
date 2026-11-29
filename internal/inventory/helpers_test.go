@@ -24,16 +24,29 @@ import (
 	"github.com/Battleroid/lookout/internal/sources/prom"
 )
 
-// switchable serves h, or 503 while down is set.
+// switchable serves h, or 503 while down is set. While inspectCode is set,
+// container inspects answer with it instead: every inspect, or only the one
+// for inspectID when that is set.
 type switchable struct {
-	h    http.Handler
-	down atomic.Bool
+	h           http.Handler
+	down        atomic.Bool
+	inspectCode atomic.Int32
+	inspectID   atomic.Value // string
 }
 
 func (s *switchable) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	if s.down.Load() {
 		http.Error(rw, "unavailable", http.StatusServiceUnavailable)
 		return
+	}
+	if code := int(s.inspectCode.Load()); code != 0 {
+		rest, underContainers := strings.CutPrefix(r.URL.Path, "/v1.47/containers/")
+		id, isJSON := strings.CutSuffix(rest, "/json")
+		isInspect := underContainers && isJSON && id != "" && !strings.Contains(id, "/")
+		if want, _ := s.inspectID.Load().(string); isInspect && (want == "" || want == id) {
+			http.Error(rw, "inspect failed", code)
+			return
+		}
 	}
 	s.h.ServeHTTP(rw, r)
 }

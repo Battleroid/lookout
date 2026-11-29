@@ -3,6 +3,7 @@ package inventory
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"reflect"
 	"strings"
 	"testing"
@@ -102,6 +103,46 @@ func TestRecovers(t *testing.T) {
 	})
 	if !strings.Contains(r.logs.String(), "inventory source recovered") {
 		t.Fatalf("no recovery log:\n%s", r.logs.String())
+	}
+}
+
+// Only a 404 on inspect means the container is gone; any other inspect
+// failure fails the Docker fetch and keeps the last good containers.
+func TestInspectErrors(t *testing.T) {
+	r := newRig(t)
+	i := New(r.deps())
+	ctx := context.Background()
+	i.refresh(ctx)
+	if n := len(stackOf(t, i.Snapshot(), "shop").Containers); n != 3 {
+		t.Fatalf("shop has %d containers", n)
+	}
+
+	r.docker.inspectCode.Store(http.StatusInternalServerError)
+	i.refresh(ctx)
+	s := i.Snapshot()
+	if st := sourceOf(s, NameDocker); st.State != StateDown || st.Error != reasonStatus {
+		t.Fatalf("docker after inspect 500: %+v", st)
+	}
+	if n := len(stackOf(t, s, "shop").Containers); n != 3 {
+		t.Fatalf("last good containers dropped on inspect 500: %d", n)
+	}
+
+	var dbID string
+	for _, c := range stackOf(t, s, "shop").Containers {
+		if c.Name == "shop-db" {
+			dbID = c.ID
+		}
+	}
+	r.docker.inspectID.Store(dbID)
+	r.docker.inspectCode.Store(http.StatusNotFound)
+	i.refresh(ctx)
+	s = i.Snapshot()
+	if st := sourceOf(s, NameDocker); st.State != StateOK {
+		t.Fatalf("docker after one inspect 404: %+v", st)
+	}
+	shop := stackOf(t, s, "shop")
+	if _, ok := containerOf(shop, "shop-db"); ok || len(shop.Containers) != 2 {
+		t.Fatalf("removed container kept: %+v", shop.Containers)
 	}
 }
 

@@ -371,6 +371,8 @@ func TestBodyCapStatusRedirectAndErrors(t *testing.T) {
 			http.Redirect(w, r, "/v1.47/version", http.StatusFound)
 		case "/v1.47/networks":
 			_, _ = w.Write([]byte(`{"secret":"hunter2" nope`))
+		case "/v1.47/containers/" + strings.Repeat("a", 64) + "/json":
+			http.Error(w, "hunter2", http.StatusNotFound)
 		default:
 			http.Error(w, "hunter2", 500)
 		}
@@ -388,8 +390,11 @@ func TestBodyCapStatusRedirectAndErrors(t *testing.T) {
 	if err == nil || strings.Contains(err.Error(), "hunter2") {
 		t.Errorf("decode error: %v", err)
 	}
-	if _, err := c.Images(ctx); !errors.Is(err, ErrStatus) || strings.Contains(err.Error(), "hunter2") {
+	if _, err := c.Images(ctx); !errors.Is(err, ErrStatus) || errors.Is(err, ErrNotFound) || strings.Contains(err.Error(), "hunter2") {
 		t.Errorf("status error: %v", err)
+	}
+	if _, err := c.Inspect(ctx, strings.Repeat("a", 64)); !errors.Is(err, ErrNotFound) || !errors.Is(err, ErrStatus) || strings.Contains(err.Error(), "hunter2") {
+		t.Errorf("not found: %v", err)
 	}
 }
 
