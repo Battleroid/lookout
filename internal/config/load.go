@@ -30,7 +30,7 @@ func (l *loader) str(name, def string) string {
 // LOOKOUT_<name>_FILE. Setting both is an error. ok is false when the
 // variables were unusable, in which case the failure is already recorded.
 func (l *loader) secret(name string) (v string, ok bool) {
-	v = l.getenv("LOOKOUT_" + name)
+	v = strings.TrimSpace(l.getenv("LOOKOUT_" + name))
 	f := l.raw(name + "_FILE")
 	switch {
 	case v != "" && f != "":
@@ -42,7 +42,12 @@ func (l *loader) secret(name string) (v string, ok bool) {
 			l.fail("LOOKOUT_%s_FILE could not be read", name) // the OS error would echo the path
 			return "", false
 		}
-		return strings.TrimSpace(string(b)), true
+		v = strings.TrimSpace(string(b))
+		if v == "" {
+			l.fail("LOOKOUT_%s_FILE is empty", name)
+			return "", false
+		}
+		return v, true
 	default:
 		return v, true
 	}

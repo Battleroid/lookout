@@ -12,7 +12,7 @@ Lookout is configured entirely through environment variables.
 
 ## Auth, SSO, mail and MFA
 
-Every secret accepts `X` or `X_FILE` (the file's contents, trimmed). Setting both is an error. Error messages name the variable and never echo a value.
+Every secret accepts `X` or `X_FILE` (the file's contents, trimmed). Setting both is an error, and an empty file is an error. Error messages name the variable and never echo a value.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -26,7 +26,7 @@ Every secret accepts `X` or `X_FILE` (the file's contents, trimmed). Setting bot
 | `LOOKOUT_OIDC_ALLOWED_USERS` | none | Comma-separated `preferred_username` values allowed to sign in without an invite. Case is kept. |
 | `LOOKOUT_OIDC_ADMIN_SUBS` | none | Comma-separated OIDC `sub` values that are made `admin` on each sign-in. |
 | `LOOKOUT_SMTP_HOST` | none | SMTP server. Setting it enables mail (invites, password reset, notices); `LOOKOUT_SMTP_FROM` is then required. |
-| `LOOKOUT_SMTP_TLS` | `tls` | `tls` (implicit TLS), `starttls` or `none`. |
+| `LOOKOUT_SMTP_TLS` | `tls` | `tls` (implicit TLS), `starttls` or `none`. `none` is for a loopback host or a trusted relay only, and is rejected when a username or password is set on a non-loopback host. |
 | `LOOKOUT_SMTP_PORT` | `465` for `tls`, `587` for `starttls`, `25` for `none` | SMTP port. |
 | `LOOKOUT_SMTP_USERNAME` | none | SMTP login. |
 | `LOOKOUT_SMTP_PASSWORD` / `_FILE` | none | SMTP password. Needs a username. |

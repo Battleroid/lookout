@@ -175,6 +175,9 @@ func (l *loader) smtp() SMTP {
 	if s.Username == "" && s.Password != "" {
 		l.fail("LOOKOUT_SMTP_PASSWORD needs LOOKOUT_SMTP_USERNAME")
 	}
+	if s.TLS == "none" && (s.Username != "" || s.Password != "") && !isLoopback(s.Host) {
+		l.fail("LOOKOUT_SMTP_TLS=none would send credentials in cleartext")
+	}
 	s.From = l.str("SMTP_FROM", "")
 	if s.From == "" {
 		l.fail("LOOKOUT_SMTP_FROM is required with LOOKOUT_SMTP_HOST, e.g. Lookout <lookout@example.com>")

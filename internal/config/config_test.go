@@ -191,7 +191,50 @@ func TestSecretKey(t *testing.T) {
 	}
 
 	m["LOOKOUT_SECRET_KEY_FILE"] = filepath.Join(t.TempDir(), "missing")
-	loadErr(t, m, "LOOKOUT_SECRET_KEY_FILE")
+	err = loadErr(t, m, "LOOKOUT_SECRET_KEY_FILE")
+	if strings.Contains(err.Error(), "missing") || strings.Contains(err.Error(), filepath.Dir(m["LOOKOUT_SECRET_KEY_FILE"])) {
+		t.Fatalf("error echoes the path: %v", err)
+	}
+}
+
+func TestSecretFileEdgeCases(t *testing.T) {
+	empty := filepath.Join(t.TempDir(), "empty")
+	if err := os.WriteFile(empty, []byte(" \n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	smtp := []string{"LOOKOUT_SMTP_HOST", "smtp.example.com", "LOOKOUT_SMTP_FROM", "a@example.com", "LOOKOUT_SMTP_USERNAME", "u"}
+	loadErr(t, validEnv(append(smtp, "LOOKOUT_SMTP_PASSWORD_FILE", empty)...), "LOOKOUT_SMTP_PASSWORD_FILE is empty")
+	oidc := []string{"LOOKOUT_OIDC_ISSUER", "https://git.example.com", "LOOKOUT_OIDC_CLIENT_ID", "id"}
+	loadErr(t, validEnv(append(oidc, "LOOKOUT_OIDC_CLIENT_SECRET_FILE", empty)...), "LOOKOUT_OIDC_CLIENT_SECRET_FILE is empty")
+	m := validEnv("LOOKOUT_SECRET_KEY_FILE", empty)
+	delete(m, "LOOKOUT_SECRET_KEY")
+	loadErr(t, m, "LOOKOUT_SECRET_KEY_FILE is empty")
+
+	full := filepath.Join(t.TempDir(), "full")
+	if err := os.WriteFile(full, []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loadErr(t, validEnv(append(smtp, "LOOKOUT_SMTP_PASSWORD", "p", "LOOKOUT_SMTP_PASSWORD_FILE", full)...), "set LOOKOUT_SMTP_PASSWORD or LOOKOUT_SMTP_PASSWORD_FILE, not both")
+	loadErr(t, validEnv(append(oidc, "LOOKOUT_OIDC_CLIENT_SECRET", "s", "LOOKOUT_OIDC_CLIENT_SECRET_FILE", full)...), "set LOOKOUT_OIDC_CLIENT_SECRET or LOOKOUT_OIDC_CLIENT_SECRET_FILE, not both")
+
+	c, err := Load(env(validEnv("LOOKOUT_SECRET_KEY", "  "+goodKey+"\n")))
+	if err != nil || string(c.SecretKey) != goodKey {
+		t.Fatalf("inline secret not trimmed: %q %v", c.SecretKey, err)
+	}
+}
+
+func TestSMTPCleartextCredentials(t *testing.T) {
+	base := []string{"LOOKOUT_SMTP_FROM", "a@example.com", "LOOKOUT_SMTP_TLS", "none"}
+	loadErr(t, validEnv(append(base, "LOOKOUT_SMTP_HOST", "smtp.example.com", "LOOKOUT_SMTP_USERNAME", "u")...), "LOOKOUT_SMTP_TLS=none would send credentials in cleartext")
+	loadErr(t, validEnv(append(base, "LOOKOUT_SMTP_HOST", "smtp.example.com", "LOOKOUT_SMTP_USERNAME", "u", "LOOKOUT_SMTP_PASSWORD", "p")...), "cleartext")
+	for _, h := range []string{"localhost", "127.0.0.1"} {
+		if _, err := Load(env(validEnv(append(base, "LOOKOUT_SMTP_HOST", h, "LOOKOUT_SMTP_USERNAME", "u", "LOOKOUT_SMTP_PASSWORD", "p")...))); err != nil {
+			t.Fatalf("%s: %v", h, err)
+		}
+	}
+	if _, err := Load(env(validEnv(append(base, "LOOKOUT_SMTP_HOST", "relay.example.com")...))); err != nil {
+		t.Fatalf("no credentials: %v", err)
+	}
 }
 
 func TestTrustedProxies(t *testing.T) {
