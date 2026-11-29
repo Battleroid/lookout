@@ -2,6 +2,7 @@ package web
 
 import (
 	"net/http"
+	"reflect"
 
 	"github.com/Battleroid/lookout/internal/auth"
 )
@@ -14,7 +15,15 @@ type Authenticator interface {
 
 // SetAuthenticator replaces the deny-by-default access decision with the
 // principal-aware one.
-func (r *Router) SetAuthenticator(a Authenticator) { r.authn = a }
+// A typed nil pointer counts as no authenticator.
+func (r *Router) SetAuthenticator(a Authenticator) {
+	if a != nil {
+		if v := reflect.ValueOf(a); v.Kind() == reflect.Pointer && v.IsNil() {
+			a = nil
+		}
+	}
+	r.authn = a
+}
 
 // SetErrorPages sets how the router renders its own errors.
 func (r *Router) SetErrorPages(e *ErrorPages) { r.errors = e }
@@ -36,9 +45,15 @@ func (r *Router) gate(w http.ResponseWriter, req *http.Request, path, code, msg 
 
 // serve runs the access decision for one route, then its handler.
 func (r *Router) serve(route Route, w http.ResponseWriter, req *http.Request) {
+	// Body limits come first, on every route: anything that reads the body
+	// (a CSRF check reading the csrf form field, say) must come after this,
+	// or it would parse an anonymous, unbounded multipart upload.
+	if !r.limitBody(route, w, req) {
+		return
+	}
 	if r.authn == nil {
 		if !r.authorize(req, route.Access) {
-			http.Error(w, "forbidden", http.StatusForbidden)
+			r.errors.Forbidden(w, req)
 			return
 		}
 		route.Handler.ServeHTTP(w, req)
@@ -71,9 +86,6 @@ func (r *Router) serve(route Route, w http.ResponseWriter, req *http.Request) {
 			r.errors.Forbidden(w, req)
 			return
 		}
-	}
-	if !r.limitBody(route, w, req) {
-		return
 	}
 	route.Handler.ServeHTTP(w, req)
 }

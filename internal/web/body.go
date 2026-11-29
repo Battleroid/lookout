@@ -3,6 +3,7 @@ package web
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"mime"
 	"net/http"
 	"time"
@@ -31,11 +32,31 @@ func (r *Router) limitBody(route Route, w http.ResponseWriter, req *http.Request
 		r.fail(w, req, http.StatusRequestEntityTooLarge, "too_large", "Request body is too large.")
 		return false
 	}
-	req.Body = http.MaxBytesReader(w, req.Body, MaxFormBody)
+	rc := http.NewResponseController(w)
 	// Errors mean the connection can't take deadlines (tests); the size limit
 	// still applies.
-	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(BodyReadTimeout))
+	if rc.SetReadDeadline(time.Now().Add(BodyReadTimeout)) == nil {
+		req.Body = &deadlineBody{ReadCloser: http.MaxBytesReader(w, req.Body, MaxFormBody), rc: rc}
+	} else {
+		req.Body = http.MaxBytesReader(w, req.Body, MaxFormBody)
+	}
 	return true
+}
+
+// deadlineBody clears the read deadline once the body is fully read (or has
+// failed), so the deadline can't cancel the request context of a handler that
+// runs long afterwards.
+type deadlineBody struct {
+	io.ReadCloser
+	rc *http.ResponseController
+}
+
+func (d *deadlineBody) Read(p []byte) (int, error) {
+	n, err := d.ReadCloser.Read(p)
+	if err != nil {
+		_ = d.rc.SetReadDeadline(time.Time{})
+	}
+	return n, err
 }
 
 // DecodeJSON reads one JSON value of at most 64 KiB into v, rejecting unknown
