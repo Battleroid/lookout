@@ -18,9 +18,10 @@ func loginFrom(t *testing.T, s *testutil.Server, c *http.Client, addr, who, pass
 }
 
 // Failures from one address can't lock the account out for another. The budget
-// is per (account, address): username and email share it, a correct password
-// from the locked address is still refused, and a name no account has runs out
-// on exactly the same schedule (no enumeration).
+// is per (login string, address), the same for a name an account has and one
+// it doesn't: a correct password from the locked address is still refused, a
+// name no account has runs out on exactly the same schedule, and the lockout
+// never shows that a username and an email belong to one account.
 func TestLoginLockoutPerAddress(t *testing.T) {
 	s := testutil.NewServer(t, testutil.Env("TRUSTED_PROXIES", "127.0.0.1/32,::1/128"))
 	createUser(t, s, "ann", "ann@example.com", auth.RoleReader)
@@ -37,8 +38,8 @@ func TestLoginLockoutPerAddress(t *testing.T) {
 	if st := loginFrom(t, s, a, attacker, "ann", pw); st != http.StatusTooManyRequests {
 		t.Errorf("correct password from the locked address: %d", st)
 	}
-	if st := loginFrom(t, s, a, attacker, "ANN@example.com", pw); st != http.StatusTooManyRequests {
-		t.Errorf("email shares the budget: %d", st)
+	if st := loginFrom(t, s, a, attacker, "ANN@example.com", pw); st != http.StatusSeeOther {
+		t.Errorf("the email is a different login string with its own budget: %d", st)
 	}
 	if st := loginFrom(t, s, s.Client(), victim, "ann", pw); st != http.StatusSeeOther {
 		t.Fatalf("owner from another address: %d (locked out by a stranger)", st)

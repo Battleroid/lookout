@@ -319,10 +319,11 @@ func (s *Store) CreateFirstAdmin(ctx context.Context, nu NewUser) (User, error) 
 	return s.UserByID(ctx, id)
 }
 
-// Rehash replaces a password hash made with old parameters.
-func (s *Store) Rehash(ctx context.Context, uid, hash string) error {
+// Rehash replaces the password hash old, made with old parameters, by hash.
+// It does nothing when the password changed in the meantime.
+func (s *Store) Rehash(ctx context.Context, uid, old, hash string) error {
 	return s.db.Tx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE users SET password_hash = ? WHERE id = ? AND password_hash IS NOT NULL`, hash, uid)
+		_, err := tx.ExecContext(ctx, `UPDATE users SET password_hash = ? WHERE id = ? AND password_hash = ?`, hash, uid, old)
 		return err
 	})
 }

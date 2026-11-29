@@ -98,8 +98,10 @@ func (m *Sessions) Principal(ctx context.Context, raw string) (*auth.Principal, 
 // Flush writes batched last_seen updates.
 func (m *Sessions) Flush(ctx context.Context) error {
 	m.mu.Lock()
-	batch := m.pending
-	m.pending = map[string]int64{}
+	batch := make(map[string]int64, len(m.pending))
+	for k, v := range m.pending {
+		batch[k] = v
+	}
 	m.mu.Unlock()
 	if len(batch) == 0 {
 		return nil
@@ -118,16 +120,17 @@ func (m *Sessions) Flush(ctx context.Context) error {
 		return nil
 	})
 	if err != nil {
-		// Put the batch back so a transient failure loses nothing.
-		m.mu.Lock()
-		for k, v := range batch {
-			if v > m.pending[k] {
-				m.pending[k] = v
-			}
-		}
-		m.mu.Unlock()
+		return err // pending is untouched, so a transient failure loses nothing
 	}
-	return err
+	// Forget only what was written; a session seen again meanwhile stays.
+	m.mu.Lock()
+	for k, v := range batch {
+		if m.pending[k] == v {
+			delete(m.pending, k)
+		}
+	}
+	m.mu.Unlock()
+	return nil
 }
 
 // Delete ends one session by cookie value.

@@ -40,6 +40,11 @@ func TestLastAdminGuard(t *testing.T) {
 	if err := st.Remove(ctx, a.ID, accountsActor()); err != nil {
 		t.Fatalf("remove a reader: %v", err)
 	}
+	// Removing an admin succeeds while another active admin exists.
+	d := s.CreateUser(t, "fourth", auth.RoleAdmin)
+	if err := st.Remove(ctx, d.ID, accountsActor()); err != nil {
+		t.Fatalf("remove an admin with another active admin: %v", err)
+	}
 	if err := st.Disable(ctx, c.ID, accountsActor()); !errors.Is(err, accounts.ErrLastAdmin) {
 		t.Errorf("disable the remaining admin: %v", err)
 	}
@@ -74,6 +79,10 @@ func TestRemovedUserSessionDies(t *testing.T) {
 		}
 		if authenticate(t, s, raw) != nil {
 			t.Errorf("%s: Authenticate still returns a principal", name)
+		}
+		var n int
+		if err := s.App.DB().R.QueryRow(`SELECT count(*) FROM sessions WHERE user_id = ?`, u.ID).Scan(&n); err != nil || n != 0 {
+			t.Errorf("%s: %d session rows left (%v)", name, n, err)
 		}
 		if signedIn(t, s, c) {
 			t.Errorf("%s: the next request is still signed in", name)

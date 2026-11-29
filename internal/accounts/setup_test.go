@@ -160,15 +160,32 @@ func TestSetupConcurrent(t *testing.T) {
 	tok := readToken(t, filepath.Join(s.DataDir, "setup-token"))
 	var wg sync.WaitGroup
 	codes := make([]int, 2)
+	reqs := make([]*http.Request, 2)
 	for i, name := range []string{"root", "rival"} {
+		form := url.Values{"token": {tok}, "username": {name}, "password": {"a long enough password"}}
+		reqs[i] = s.Request(t, "POST", "/setup", strings.NewReader(form.Encode()))
+		reqs[i].Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	errs := make([]error, 2)
+	for i := range reqs {
 		wg.Add(1)
-		go func() {
+		go func() { // no t.Fatal off the test goroutine: collect and assert below
 			defer wg.Done()
-			res, _ := s.Post(t, s.Client(), "/setup", url.Values{"token": {tok}, "username": {name}, "password": {"a long enough password"}})
+			res, err := s.Client().Do(reqs[i])
+			if err != nil {
+				errs[i] = err
+				return
+			}
+			_ = res.Body.Close()
 			codes[i] = res.StatusCode
 		}()
 	}
 	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	if codes[0]+codes[1] != http.StatusSeeOther+http.StatusNotFound || codes[0] == codes[1] {
 		t.Fatalf("concurrent setup codes %v", codes)
 	}

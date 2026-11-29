@@ -27,6 +27,8 @@ const (
 // with users it removes the file; without, it keeps a fresh file and writes a
 // new one when the file is missing, malformed or older than 30 minutes.
 func (s *Service) EnsureSetupToken(ctx context.Context) error {
+	s.setupMu.Lock()
+	defer s.setupMu.Unlock()
 	n, err := s.store.CountUsers(ctx)
 	if err != nil {
 		return err
@@ -70,12 +72,11 @@ func (s *Service) readSetupToken() (token string, fresh bool) {
 func (s *Service) writeSetupToken() error {
 	raw, _ := newSecret()
 	path := s.setupTokenPath()
-	tmp := path + ".tmp"
-	_ = os.Remove(tmp)
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // #nosec G304 -- a fixed name under the data dir
+	f, err := os.CreateTemp(s.d.Cfg.DataDir, "setup-token-*") // mode 0600
 	if err != nil {
 		return err
 	}
+	tmp := f.Name()
 	_, werr := f.WriteString(raw + "\n")
 	if cerr := f.Close(); werr == nil {
 		werr = cerr
@@ -97,6 +98,8 @@ func (s *Service) writeSetupToken() error {
 }
 
 func (s *Service) removeSetupToken() {
+	s.setupMu.Lock()
+	defer s.setupMu.Unlock()
 	if err := os.Remove(s.setupTokenPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
 		s.d.Log.Warn("remove setup token", "err", err)
 	}
@@ -144,8 +147,9 @@ func (s *Service) setupSubmit(w http.ResponseWriter, r *http.Request) {
 	token := strings.TrimSpace(r.PostFormValue("token"))
 	want, fresh := s.readSetupToken()
 	if !fresh {
-		// Missing, malformed or expired: replace it, and refuse this one.
-		if err := s.writeSetupToken(); err != nil {
+		// Missing, malformed or expired: replace it (this re-counts users, so a
+		// token is never made once setup has closed), and refuse this one.
+		if err := s.EnsureSetupToken(ctx); err != nil {
 			s.serverError(w, r, err)
 			return
 		}

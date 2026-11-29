@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/Battleroid/lookout/internal/auth"
@@ -41,6 +42,8 @@ type Service struct {
 	store    *Store
 	sessions *Sessions
 	lim      limits
+
+	setupMu sync.Mutex // serializes writes and removal of the setup token file
 }
 
 type limits struct {

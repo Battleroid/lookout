@@ -1,6 +1,7 @@
 package accounts_test
 
 import (
+	"crypto/sha256"
 	"net/http"
 	"net/url"
 	"strings"
@@ -86,6 +87,10 @@ func TestSessionCookieAttributes(t *testing.T) {
 	_ = s.App.DB().R.QueryRow(`SELECT count(*) FROM sessions WHERE id = ?`, []byte(got.Value)).Scan(&n)
 	if n != 0 {
 		t.Error("raw token stored")
+	}
+	sum := sha256.Sum256([]byte(got.Value))
+	if err := s.App.DB().R.QueryRow(`SELECT count(*) FROM sessions WHERE id = ?`, sum[:]).Scan(&n); err != nil || n != 1 {
+		t.Errorf("sha256(token) rows: %d (%v)", n, err)
 	}
 }
 

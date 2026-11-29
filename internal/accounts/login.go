@@ -12,21 +12,22 @@ import (
 
 const msgWrongLogin = "Wrong username or password."
 
-// loginKey is the failure budget's key: one account from one client address,
-// so failures from one place never lock the account out for its owner
-// somewhere else. A username and an email resolve to the same user, so they
-// share the budget. A name no account has is keyed by the name itself
-// (trimmed, lowercased) on the same limiter, so it runs out on exactly the
-// same schedule and the lockout can't tell the two apart.
-func loginKey(u *User, login, addr string) string {
-	if u != nil {
-		return "login:u:" + u.ID + "|" + addr
-	}
-	return "login:n:" + strings.ToLower(strings.TrimSpace(login)) + "|" + addr
+// loginKey is the failure budget's key: the login string as typed (trimmed,
+// lowercased) from one client address, the same way whether or not an account
+// has that name. Failures from one place never lock the account out for its
+// owner somewhere else, and the lockout can't tell a real name from an
+// unknown one, nor show that a username and an email belong to one account.
+func loginKey(login, addr string) string {
+	return "login:" + strings.ToLower(strings.TrimSpace(login)) + "|" + addr
 }
 
 func (s *Service) loginForm(w http.ResponseWriter, r *http.Request, status int, login, next, msg string) {
-	n, _ := s.store.CountUsers(r.Context())
+	n, err := s.store.CountUsers(r.Context())
+	if err != nil {
+		// Only the "No accounts yet" hint depends on it; the form still renders.
+		s.d.Log.WarnContext(r.Context(), "login page: count users", "err", err)
+		n = 1
+	}
 	s.d.Render.Page(w, r, status, "auth/login", web.View{Title: "Sign in", Path: r.URL.Path, Data: map[string]any{
 		"Next": next, "Username": login, "Error": msg,
 		// Wrong marks both fields invalid, never just one: the page
@@ -75,7 +76,7 @@ func (s *Service) login(w http.ResponseWriter, r *http.Request) {
 	// Failed attempts per (account, client address). Each attempt takes a
 	// token before hashing, so a locked address can't keep guessing, even
 	// with the right password; a success gives the budget back.
-	acctKey := loginKey(u, login, clientip.LimitKey(clientip.From(ctx)))
+	acctKey := loginKey(login, clientip.LimitKey(clientip.From(ctx)))
 	if ok, wait := s.lim.loginAccount.Allow(acctKey); !ok {
 		s.loginForm(w, r, http.StatusTooManyRequests, login, next, "Too many attempts. Try again in "+humanWait(wait)+".")
 		return
@@ -87,8 +88,10 @@ func (s *Service) login(w http.ResponseWriter, r *http.Request) {
 		var rehash bool
 		ok, rehash, err = auth.VerifyPassword(ctx, u.PasswordHash, password)
 		if ok && rehash {
-			if h, herr := auth.HashPassword(ctx, password); herr == nil {
-				_ = s.store.Rehash(ctx, u.ID, h)
+			if h, herr := auth.HashPassword(ctx, password); herr != nil {
+				s.d.Log.WarnContext(ctx, "rehash password: hash", "err", herr)
+			} else if rerr := s.store.Rehash(ctx, u.ID, u.PasswordHash, h); rerr != nil {
+				s.d.Log.WarnContext(ctx, "rehash password: store", "err", rerr)
 			}
 		}
 	}
@@ -102,14 +105,13 @@ func (s *Service) login(w http.ResponseWriter, r *http.Request) {
 		if u != nil {
 			target = userTarget(u.ID)
 		}
-		_ = s.store.Audit(ctx, RequestActor(r), "auth.login_failed", target, nil)
+		if aerr := s.store.Audit(ctx, RequestActor(r), "auth.login_failed", target, nil); aerr != nil {
+			s.d.Log.WarnContext(ctx, "audit login failure", "err", aerr)
+		}
 		s.loginForm(w, r, http.StatusUnauthorized, login, next, msgWrongLogin)
 		return
 	}
 	s.lim.loginAccount.Reset(acctKey)
-	// A correct password gives the address its token back: the per-address
-	// limit only slows guessing, never a household of people signing in.
-	s.lim.loginIP.Refund(clientip.LimitKey(clientip.From(ctx)))
 	if !u.Active() {
 		s.loginForm(w, r, http.StatusForbidden, login, next, "This account is disabled.")
 		return
