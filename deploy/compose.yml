@@ -8,6 +8,7 @@ services:
     restart: unless-stopped
     environment:
       LOOKOUT_BASE_URL: https://lookout.internal.example.com
+      LOOKOUT_SECRET_KEY: change-me-to-at-least-32-random-bytes # or LOOKOUT_SECRET_KEY_FILE
     volumes:
       - ./data:/data
     healthcheck:

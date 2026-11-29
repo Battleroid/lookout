@@ -10,6 +10,28 @@ Lookout is configured entirely through environment variables.
 | `LOOKOUT_DATA_DIR` | `/data` | Directory for persistent state. |
 | `LOOKOUT_LOG_LEVEL` | `info` | One of `debug`, `info`, `warn`, `error`. |
 
+## Auth, SSO, mail and MFA
+
+Every secret accepts `X` or `X_FILE` (the file's contents, trimmed). Setting both is an error. Error messages name the variable and never echo a value.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `LOOKOUT_SECRET_KEY` / `_FILE` | none (required) | At least 32 bytes of random data. Signs cookies and derives the TOTP, OIDC state and CSRF keys. Changing it signs everyone out and invalidates stored TOTP secrets. Generate one with `head -c 32 /dev/urandom \| base64`. |
+| `LOOKOUT_TRUSTED_PROXIES` | none | Comma-separated CIDRs or IPs of reverse proxies whose forwarded client address is trusted, e.g. `10.0.0.0/8, 172.16.0.1`. |
+| `LOOKOUT_REQUIRE_MFA` | `all` | `off`, `admins` or `all`: who must have a second factor. It applies to password sign-ins only; passkey and SSO sign-ins count as strong. |
+| `LOOKOUT_OIDC_ISSUER` | none | Issuer URL (`https`). Setting it enables SSO; the three variables below are then required or optional as noted. |
+| `LOOKOUT_OIDC_CLIENT_ID` | none | OIDC client id. Required with the issuer. |
+| `LOOKOUT_OIDC_CLIENT_SECRET` / `_FILE` | none | OIDC client secret. Required with the issuer. |
+| `LOOKOUT_OIDC_NAME` | `Gitea` | Label of the SSO button. |
+| `LOOKOUT_OIDC_ALLOWED_USERS` | none | Comma-separated `preferred_username` values allowed to sign in without an invite. Case is kept. |
+| `LOOKOUT_OIDC_ADMIN_SUBS` | none | Comma-separated OIDC `sub` values that are made `admin` on each sign-in. |
+| `LOOKOUT_SMTP_HOST` | none | SMTP server. Setting it enables mail (invites, password reset, notices); `LOOKOUT_SMTP_FROM` is then required. |
+| `LOOKOUT_SMTP_TLS` | `tls` | `tls` (implicit TLS), `starttls` or `none`. |
+| `LOOKOUT_SMTP_PORT` | `465` for `tls`, `587` for `starttls`, `25` for `none` | SMTP port. |
+| `LOOKOUT_SMTP_USERNAME` | none | SMTP login. |
+| `LOOKOUT_SMTP_PASSWORD` / `_FILE` | none | SMTP password. Needs a username. |
+| `LOOKOUT_SMTP_FROM` | none | Sender address, e.g. `Lookout <lookout@example.com>`. Required with the host. |
+
 Invalid configuration is reported all at once, each problem prefixed with its variable name.
 
-Later milestones add sources, auth and mail settings.
+Later milestones add data sources.

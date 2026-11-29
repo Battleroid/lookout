@@ -47,6 +47,7 @@ func TestServeAndShutdown(t *testing.T) {
 	env := envMap(map[string]string{
 		"LOOKOUT_LISTEN": "127.0.0.1:0", "LOOKOUT_INTERNAL_LISTEN": "127.0.0.1:0",
 		"LOOKOUT_BASE_URL": "http://127.0.0.1:8080", "LOOKOUT_DATA_DIR": t.TempDir(),
+		"LOOKOUT_SECRET_KEY": "0123456789abcdef0123456789abcdef",
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -159,6 +160,7 @@ func TestServeShutdownDeadline(t *testing.T) {
 	env := envMap(map[string]string{
 		"LOOKOUT_LISTEN": "127.0.0.1:0", "LOOKOUT_INTERNAL_LISTEN": "127.0.0.1:0",
 		"LOOKOUT_BASE_URL": "http://127.0.0.1:8080", "LOOKOUT_DATA_DIR": t.TempDir(),
+		"LOOKOUT_SECRET_KEY": "0123456789abcdef0123456789abcdef",
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

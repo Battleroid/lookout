@@ -59,7 +59,7 @@ image: ## build the runtime image (IMAGE=lookout:dev)
 
 smoke: ## run the image, wait for its healthcheck, fetch the home page, always stop it
 	@set -e; \
-	docker run -d --rm --name lookout-smoke -e LOOKOUT_BASE_URL=http://127.0.0.1:8080 $(IMAGE) >/dev/null; \
+	docker run -d --rm --name lookout-smoke -e LOOKOUT_BASE_URL=http://127.0.0.1:8080 -e LOOKOUT_SECRET_KEY=$$(head -c 32 /dev/urandom | base64 | tr -d '\n') $(IMAGE) >/dev/null; \
 	trap 'docker stop lookout-smoke >/dev/null 2>&1 || true' EXIT; \
 	status=; \
 	for i in $$(seq 1 60); do \
