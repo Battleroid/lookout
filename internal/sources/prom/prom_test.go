@@ -143,19 +143,21 @@ func TestSanitizeError(t *testing.T) {
 		`scrape failed: http://u:pw@h:9/m?x=1: connection refused`:          `scrape failed: h:9: connection refused`,
 		`proxy auth bob:s3cret@gateway failed`:                              `proxy auth gateway failed`,
 		`see https://a.example.com/x?k=v and http://b.example.com:8/y?k=v.`: `see a.example.com and b.example.com:8.`,
-		`plain error`:                    `plain error`,
-		`host:9090/metrics?token=x`:      `host:9090/metrics`,
-		`u:pw@h:9/x?t=1`:                 `h:9/x`,
-		`?token=a"b rest`:                ` rest`,
-		`dial [::1]:9100/m?k=v: refused`: `dial [::1]:9100/m refused`,
+		`Get "http://h:9/m?token=a"b rest": EOF`:                            `Get "h:9 rest": EOF`,
+		`"https://u:pw@h:9/m?k=v"z"`:                                        `"h:9"`,
+		`plain error`:                                                       `plain error`,
+		`host:9090/metrics?token=x`:                                         `host:9090/metrics`,
+		`u:pw@h:9/x?t=1`:                                                    `h:9/x`,
+		`?token=a"b rest`:                                                   ` rest`,
+		`dial [::1]:9100/m?k=v: refused`:                                    `dial [::1]:9100/m refused`,
 	} {
 		if got := sanitizeError(in); got != want {
 			t.Errorf("sanitizeError(%q) = %q, want %q", in, got, want)
 		}
 	}
-	for _, in := range []string{`host:9090/metrics?token=x`, `u:pw@h:9/x?t=1`, `?token=a"b rest`, `[::1]:9100/m?k=v`, `http://u:pw@h:9/x?t=1&token="a"b c`} {
+	for _, in := range []string{`host:9090/metrics?token=x`, `u:pw@h:9/x?t=1`, `?token=a"b rest`, `[::1]:9100/m?k=v`, `http://u:pw@h:9/x?t=1&token="a"b c`, `Get "http://h:9/m?token=a"b rest": EOF`, `"https://u:pw@h:9/m?k=v"z"`} {
 		got := sanitizeError(in)
-		for _, leak := range []string{"token", "pw", "t=1", "k=v"} {
+		for _, leak := range []string{"token", "pw", "t=1", "k=v", "b rest", "z"} {
 			if strings.Contains(got, leak) {
 				t.Errorf("sanitizeError(%q) = %q leaks %q", in, got, leak)
 			}

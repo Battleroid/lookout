@@ -208,7 +208,8 @@ func hostPort(raw string) string {
 }
 
 var (
-	urlRE      = regexp.MustCompile(`https?://[^\s"'<>]+`)
+	urlRE      = regexp.MustCompile(`("?)https?://\S+`)
+	hostRE     = regexp.MustCompile(`^[A-Za-z0-9._~%:\[\]-]+$`)
 	queryRE    = regexp.MustCompile(`\?\S*`)
 	userinfoRE = regexp.MustCompile(`[^\s/@]+@`)
 )
@@ -219,12 +220,23 @@ const maxErrorRunes = 200
 // errors embed the full URL with its query and credentials), removes any
 // remaining ?query and userinfo@ and caps the result.
 func sanitizeError(s string) string {
+	// The match runs to the next whitespace, so quotes inside a query value
+	// cannot end it early; everything but host:port is dropped.
 	s = urlRE.ReplaceAllStringFunc(s, func(m string) string {
+		quoted := strings.HasPrefix(m, `"`)
+		m = strings.TrimPrefix(m, `"`)
 		trimmed := strings.TrimRight(m, ".,:;)]")
 		tail := m[len(trimmed):]
+		if quoted && strings.HasSuffix(trimmed, `"`) {
+			trimmed = strings.TrimSuffix(trimmed, `"`)
+			tail = `"` + tail
+		}
 		h := hostPort(trimmed)
-		if h == "" {
+		if !hostRE.MatchString(h) {
 			h = "[url]"
+		}
+		if quoted {
+			h = `"` + h
 		}
 		return h + tail
 	})
