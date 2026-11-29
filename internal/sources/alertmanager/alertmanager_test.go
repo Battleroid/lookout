@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -64,7 +65,25 @@ func TestErrorNamesSourceNoBody(t *testing.T) {
 	if err == nil || err.Error() == "" {
 		t.Fatal("want error")
 	}
-	if got := err.Error(); got[:12] != "alertmanager" {
+	if got := err.Error(); !strings.HasPrefix(got, "alertmanager:") {
 		t.Fatalf("%v", err)
+	}
+}
+
+func TestAlertStates(t *testing.T) {
+	c := serve(t, "/api/v2/alerts", `[
+	 {"fingerprint":"a1","startsAt":"2023-11-14T22:13:20.000Z","labels":{"alertname":"HighLoad"},"annotations":{},"status":{"state":"active","silencedBy":[],"inhibitedBy":[]}},
+	 {"fingerprint":"a2","startsAt":"2023-11-14T22:13:20.000Z","labels":{"alertname":"DiskFull","severity":"warning"},"annotations":{},"status":{"state":"suppressed","silencedBy":["s-1"],"inhibitedBy":[]}},
+	 {"fingerprint":"a3","startsAt":"2023-11-14T22:13:20.000Z","labels":{"alertname":"SlowQuery"},"annotations":{},"status":{"state":"suppressed","silencedBy":[],"inhibitedBy":["a1"]}},
+	 {"fingerprint":"a4","startsAt":"2023-11-14T22:13:20.000Z","labels":{"alertname":"New"},"annotations":{},"status":{"state":"unprocessed","silencedBy":[],"inhibitedBy":[]}}]`)
+	as, err := c.Alerts(context.Background())
+	if err != nil || len(as) != 4 {
+		t.Fatalf("%v %v", as, err)
+	}
+	if as[0].State != "active" || as[0].Severity != "" || len(as[0].SilencedBy) != 0 ||
+		as[1].State != "suppressed" || len(as[1].SilencedBy) != 1 || len(as[1].InhibitedBy) != 0 ||
+		as[2].State != "suppressed" || len(as[2].SilencedBy) != 0 || len(as[2].InhibitedBy) != 1 || as[2].InhibitedBy[0] != "a1" ||
+		as[3].State != "unprocessed" {
+		t.Fatalf("%+v", as)
 	}
 }

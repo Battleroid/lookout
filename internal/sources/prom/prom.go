@@ -3,14 +3,18 @@ package prom
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Battleroid/lookout/internal/sources/httpx"
 )
+
+const source = "prometheus"
 
 // Client queries one Prometheus server.
 type Client struct {
@@ -21,17 +25,22 @@ type Client struct {
 // New returns a Client for base (a validated URL with no trailing slash).
 func New(base string, hc *httpx.Client) *Client { return &Client{base: base, hc: hc} }
 
-// Sample is one instant-vector element.
+// Sample is one instant-vector element. Value may be NaN, +Inf or -Inf;
+// callers must sanitize non-finite values before encoding them as JSON.
 type Sample struct {
 	Metric map[string]string
 	Time   time.Time
 	Value  float64
 }
 
-// Vector is the result of an instant query.
-type Vector []Sample
+// Vector is the result of an instant query. Native-histogram samples are
+// skipped. Warnings are server-generated, not secret, and may be shown.
+type Vector struct {
+	Samples  []Sample
+	Warnings []string
+}
 
-// Point is one timestamped value of a series.
+// Point is one timestamped value of a series (see Sample for non-finite values).
 type Point struct {
 	Time  time.Time
 	Value float64
@@ -43,8 +52,12 @@ type Series struct {
 	Points []Point
 }
 
-// Matrix is the result of a range query.
-type Matrix []Series
+// Matrix is the result of a range query. Native-histogram series are skipped.
+// Warnings are server-generated, not secret, and may be shown.
+type Matrix struct {
+	Series   []Series
+	Warnings []string
+}
 
 // Target is one active scrape target.
 type Target struct {
@@ -54,36 +67,9 @@ type Target struct {
 	// query (which may carry params) are dropped.
 	ScrapeURL string
 	Labels    map[string]string
+	// LastError is the scrape error with every URL reduced to host:port,
+	// userinfo removed and capped at 200 runes.
 	LastError string
-}
-
-type envelope[T any] struct {
-	Status    string `json:"status"`
-	ErrorType string `json:"errorType"`
-	Data      T      `json:"data"`
-}
-
-// get fetches path with params. A status "error" body yields an error naming
-// the source and errorType only; the error text can echo the query.
-func get[T any](ctx context.Context, c *Client, path string, params url.Values) (T, error) {
-	var env envelope[T]
-	if err := c.hc.GetJSON(ctx, c.base+path+"?"+params.Encode(), &env); err != nil {
-		return env.Data, fmt.Errorf("prometheus: %w", err)
-	}
-	if env.Status != "success" {
-		return env.Data, fmt.Errorf("prometheus: query failed: %s", safeToken(env.ErrorType))
-	}
-	return env.Data, nil
-}
-
-var tokenRE = regexp.MustCompile(`^[A-Za-z0-9_]{1,40}$`)
-
-// safeToken returns s if it is a short identifier, else "unknown".
-func safeToken(s string) string {
-	if !tokenRE.MatchString(s) {
-		return "unknown"
-	}
-	return s
 }
 
 func unix(t time.Time) string {
@@ -96,77 +82,96 @@ func (p rawPoint) decode() (Point, error) {
 	ts, ok1 := p[0].(float64)
 	s, ok2 := p[1].(string)
 	if !ok1 || !ok2 {
-		return Point{}, fmt.Errorf("prometheus: malformed sample")
+		return Point{}, fmt.Errorf("%s: malformed sample", source)
 	}
 	v, err := strconv.ParseFloat(s, 64)
 	if err != nil {
-		return Point{}, fmt.Errorf("prometheus: malformed sample value")
+		return Point{}, fmt.Errorf("%s: malformed sample value", source)
 	}
 	return Point{Time: time.UnixMilli(int64(ts * 1000)).UTC(), Value: v}, nil
 }
 
+type queryData struct {
+	ResultType string          `json:"resultType"`
+	Result     json.RawMessage `json:"result"`
+}
+
+// decodeResult checks the result type and decodes the result into v.
+func decodeResult(d queryData, want string, v any) error {
+	if d.ResultType != want {
+		return fmt.Errorf("%s: unexpected result type", source)
+	}
+	if err := json.Unmarshal(d.Result, v); err != nil {
+		return fmt.Errorf("%s: malformed result", source)
+	}
+	return nil
+}
+
 // Query runs an instant query at the given time.
 func (c *Client) Query(ctx context.Context, q string, at time.Time) (Vector, error) {
-	data, err := get[struct {
-		ResultType string `json:"resultType"`
-		Result     []struct {
-			Metric map[string]string `json:"metric"`
-			Value  rawPoint          `json:"value"`
-		} `json:"result"`
-	}](ctx, c, "/api/v1/query", url.Values{"query": {q}, "time": {unix(at)}})
+	d, warn, err := httpx.GetEnvelope[queryData](ctx, c.hc, source,
+		c.base+"/api/v1/query?"+url.Values{"query": {q}, "time": {unix(at)}}.Encode())
 	if err != nil {
-		return nil, err
+		return Vector{}, err
 	}
-	if data.ResultType != "vector" {
-		return nil, fmt.Errorf("prometheus: unexpected result type")
+	var res []struct {
+		Metric map[string]string `json:"metric"`
+		Value  *rawPoint         `json:"value"` // nil for native histograms
 	}
-	out := make(Vector, 0, len(data.Result))
-	for _, r := range data.Result {
+	if err := decodeResult(d, "vector", &res); err != nil {
+		return Vector{}, err
+	}
+	out := Vector{Samples: make([]Sample, 0, len(res)), Warnings: warn}
+	for _, r := range res {
+		if r.Value == nil {
+			continue
+		}
 		p, err := r.Value.decode()
 		if err != nil {
-			return nil, err
+			return Vector{}, err
 		}
-		out = append(out, Sample{Metric: r.Metric, Time: p.Time, Value: p.Value})
+		out.Samples = append(out.Samples, Sample{Metric: r.Metric, Time: p.Time, Value: p.Value})
 	}
 	return out, nil
 }
 
 // QueryRange runs a range query.
 func (c *Client) QueryRange(ctx context.Context, q string, start, end time.Time, step time.Duration) (Matrix, error) {
-	data, err := get[struct {
-		ResultType string `json:"resultType"`
-		Result     []struct {
-			Metric map[string]string `json:"metric"`
-			Values []rawPoint        `json:"values"`
-		} `json:"result"`
-	}](ctx, c, "/api/v1/query_range", url.Values{
+	d, warn, err := httpx.GetEnvelope[queryData](ctx, c.hc, source, c.base+"/api/v1/query_range?"+url.Values{
 		"query": {q}, "start": {unix(start)}, "end": {unix(end)},
 		"step": {strconv.FormatFloat(step.Seconds(), 'f', -1, 64)},
-	})
+	}.Encode())
 	if err != nil {
-		return nil, err
+		return Matrix{}, err
 	}
-	if data.ResultType != "matrix" {
-		return nil, fmt.Errorf("prometheus: unexpected result type")
+	var res []struct {
+		Metric map[string]string `json:"metric"`
+		Values []rawPoint        `json:"values"` // empty for native histograms
 	}
-	out := make(Matrix, 0, len(data.Result))
-	for _, r := range data.Result {
+	if err := decodeResult(d, "matrix", &res); err != nil {
+		return Matrix{}, err
+	}
+	out := Matrix{Series: make([]Series, 0, len(res)), Warnings: warn}
+	for _, r := range res {
+		if len(r.Values) == 0 {
+			continue
+		}
 		s := Series{Metric: r.Metric, Points: make([]Point, 0, len(r.Values))}
 		for _, rp := range r.Values {
 			p, err := rp.decode()
 			if err != nil {
-				return nil, err
+				return Matrix{}, err
 			}
 			s.Points = append(s.Points, p)
 		}
-		out = append(out, s)
+		out.Series = append(out.Series, s)
 	}
 	return out, nil
 }
 
 // Targets lists the active scrape targets.
 func (c *Client) Targets(ctx context.Context) ([]Target, error) {
-	data, err := get[struct {
+	data, _, err := httpx.GetEnvelope[struct {
 		ActiveTargets []struct {
 			Labels     map[string]string `json:"labels"`
 			ScrapePool string            `json:"scrapePool"`
@@ -174,7 +179,7 @@ func (c *Client) Targets(ctx context.Context) ([]Target, error) {
 			LastError  string            `json:"lastError"`
 			Health     string            `json:"health"`
 		} `json:"activeTargets"`
-	}](ctx, c, "/api/v1/targets", url.Values{"state": {"active"}})
+	}](ctx, c.hc, source, c.base+"/api/v1/targets?"+url.Values{"state": {"active"}}.Encode())
 	if err != nil {
 		return nil, err
 	}
@@ -186,7 +191,7 @@ func (c *Client) Targets(ctx context.Context) ([]Target, error) {
 		}
 		out = append(out, Target{
 			Job: job, Health: t.Health, ScrapeURL: hostPort(t.ScrapeURL),
-			Labels: t.Labels, LastError: t.LastError,
+			Labels: t.Labels, LastError: sanitizeError(t.LastError),
 		})
 	}
 	return out, nil
@@ -199,4 +204,31 @@ func hostPort(raw string) string {
 		return ""
 	}
 	return u.Host
+}
+
+var (
+	urlRE      = regexp.MustCompile(`https?://[^\s"'<>]+`)
+	userinfoRE = regexp.MustCompile(`[^\s/"'@:]+:[^\s/"'@]*@`)
+)
+
+const maxErrorRunes = 200
+
+// sanitizeError reduces every URL in a scrape error to host:port (scrape
+// errors embed the full URL with its query and credentials), removes any
+// remaining user:pass@ and caps the result.
+func sanitizeError(s string) string {
+	s = urlRE.ReplaceAllStringFunc(s, func(m string) string {
+		trimmed := strings.TrimRight(m, ".,:;)]")
+		tail := m[len(trimmed):]
+		h := hostPort(trimmed)
+		if h == "" {
+			h = "[url]"
+		}
+		return h + tail
+	})
+	s = userinfoRE.ReplaceAllString(s, "")
+	if r := []rune(s); len(r) > maxErrorRunes {
+		s = string(r[:maxErrorRunes])
+	}
+	return s
 }

@@ -3,6 +3,7 @@ package loki
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -37,60 +38,41 @@ type Stream struct {
 // Selector builds {compose_project="…"[,container=~"a|b"]}. Every value is
 // quoted with httpx.QuoteLabel; container names are regexp-escaped first so
 // they match literally.
-func Selector(project string, containers []string) string {
+// An empty project is an error (it would select every stream); empty
+// container names are dropped.
+func Selector(project string, containers []string) (string, error) {
+	if project == "" {
+		return "", errors.New("loki: empty project")
+	}
 	s := "{compose_project=" + httpx.QuoteLabel(project)
-	if len(containers) > 0 {
-		names := make([]string, len(containers))
-		for i, n := range containers {
-			names[i] = regexp.QuoteMeta(n)
+	var names []string
+	for _, n := range containers {
+		if n != "" {
+			names = append(names, regexp.QuoteMeta(n))
 		}
+	}
+	if len(names) > 0 {
 		s += ",container=~" + httpx.QuoteLabel(strings.Join(names, "|"))
 	}
-	return s + "}"
+	return s + "}", nil
 }
 
-type envelope[T any] struct {
-	Status    string `json:"status"`
-	ErrorType string `json:"errorType"`
-	Data      T      `json:"data"`
-}
-
-// get fetches path with params; see prom.get for the error policy.
-func get[T any](ctx context.Context, c *Client, path string, params url.Values) (T, error) {
-	var env envelope[T]
-	if err := c.hc.GetJSON(ctx, c.base+path+"?"+params.Encode(), &env); err != nil {
-		return env.Data, fmt.Errorf("loki: %w", err)
-	}
-	if env.Status != "success" {
-		return env.Data, fmt.Errorf("loki: query failed: %s", safeToken(env.ErrorType))
-	}
-	return env.Data, nil
-}
-
-var tokenRE = regexp.MustCompile(`^[A-Za-z0-9_]{1,40}$`)
-
-// safeToken returns s if it is a short identifier, else "unknown".
-func safeToken(s string) string {
-	if !tokenRE.MatchString(s) {
-		return "unknown"
-	}
-	return s
-}
+var labelNameRE = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 
 func nanos(t time.Time) string { return strconv.FormatInt(t.UnixNano(), 10) }
 
 // QueryRange runs a LogQL range query, newest entries first.
 func (c *Client) QueryRange(ctx context.Context, logql string, start, end time.Time, limit int) ([]Stream, error) {
-	data, err := get[struct {
+	data, _, err := httpx.GetEnvelope[struct {
 		ResultType string `json:"resultType"`
 		Result     []struct {
 			Stream map[string]string `json:"stream"`
 			Values [][2]string       `json:"values"`
 		} `json:"result"`
-	}](ctx, c, "/loki/api/v1/query_range", url.Values{
+	}](ctx, c.hc, "loki", c.base+"/loki/api/v1/query_range?"+url.Values{
 		"query": {logql}, "start": {nanos(start)}, "end": {nanos(end)},
 		"limit": {strconv.Itoa(limit)}, "direction": {"backward"},
-	})
+	}.Encode())
 	if err != nil {
 		return nil, err
 	}
@@ -114,6 +96,10 @@ func (c *Client) QueryRange(ctx context.Context, logql string, start, end time.T
 
 // LabelValues lists the values of label name within the window.
 func (c *Client) LabelValues(ctx context.Context, name string, start, end time.Time) ([]string, error) {
-	return get[[]string](ctx, c, "/loki/api/v1/label/"+url.PathEscape(name)+"/values",
-		url.Values{"start": {nanos(start)}, "end": {nanos(end)}})
+	if !labelNameRE.MatchString(name) {
+		return nil, errors.New("loki: invalid label name")
+	}
+	v, _, err := httpx.GetEnvelope[[]string](ctx, c.hc, "loki",
+		c.base+"/loki/api/v1/label/"+name+"/values?"+url.Values{"start": {nanos(start)}, "end": {nanos(end)}}.Encode())
+	return v, err
 }

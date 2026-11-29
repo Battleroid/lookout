@@ -29,6 +29,7 @@ type Alert struct {
 	Annotations map[string]string
 	StartsAt    time.Time
 	SilencedBy  []string
+	InhibitedBy []string
 }
 
 // Matcher is one silence matcher.
@@ -58,8 +59,9 @@ func (c *Client) Alerts(ctx context.Context) ([]Alert, error) {
 		Annotations map[string]string `json:"annotations"`
 		StartsAt    time.Time         `json:"startsAt"`
 		Status      struct {
-			State      string   `json:"state"`
-			SilencedBy []string `json:"silencedBy"`
+			State       string   `json:"state"`
+			SilencedBy  []string `json:"silencedBy"`
+			InhibitedBy []string `json:"inhibitedBy"`
 		} `json:"status"`
 	}
 	if err := c.hc.GetJSON(ctx, c.base+"/api/v2/alerts", &raw); err != nil {
@@ -70,7 +72,7 @@ func (c *Client) Alerts(ctx context.Context) ([]Alert, error) {
 		out = append(out, Alert{
 			Fingerprint: a.Fingerprint, Name: a.Labels["alertname"], Severity: a.Labels["severity"],
 			State: a.Status.State, Labels: a.Labels, Annotations: a.Annotations,
-			StartsAt: a.StartsAt, SilencedBy: a.Status.SilencedBy,
+			StartsAt: a.StartsAt, SilencedBy: a.Status.SilencedBy, InhibitedBy: a.Status.InhibitedBy,
 		})
 	}
 	return out, nil

@@ -63,7 +63,11 @@ func refParse(t *testing.T, sel string) []matcher {
 
 func TestSelectorInjection(t *testing.T) {
 	proj := `a"}|~".*`
-	got := refParse(t, Selector(proj, []string{"x|y"}))
+	sel, err := Selector(proj, []string{"x|y"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := refParse(t, sel)
 	if len(got) != 2 {
 		t.Fatalf("want 2 matchers, got %+v", got)
 	}
@@ -80,24 +84,42 @@ func TestSelectorInjection(t *testing.T) {
 	}
 }
 
+func mustSel(t *testing.T, p string, c []string) string {
+	t.Helper()
+	s, err := Selector(p, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
 func TestSelectorShapes(t *testing.T) {
-	if s := Selector("shop", nil); s != `{compose_project="shop"}` {
+	if s := mustSel(t, "shop", nil); s != `{compose_project="shop"}` {
 		t.Fatal(s)
 	}
-	got := refParse(t, Selector("shop", []string{"shop-api", "shop.db", "a\nb"}))
+	if s := mustSel(t, "shop", []string{"", ""}); s != `{compose_project="shop"}` {
+		t.Fatalf("empty names must be dropped: %s", s)
+	}
+	got := refParse(t, mustSel(t, "shop", []string{"shop-api", "", "shop.db", "a\nb"}))
 	re := regexp.MustCompile("^(?:" + got[1].value + ")$")
 	for _, n := range []string{"shop-api", "shop.db", "a\nb"} {
 		if !re.MatchString(n) {
 			t.Fatalf("should match %q", n)
 		}
 	}
-	if re.MatchString("shopXdb") {
-		t.Fatal("dot must be literal")
+	if re.MatchString("shopXdb") || re.MatchString("") {
+		t.Fatal("dot must be literal and empty must not match")
 	}
 	// Hostile container names stay inside the value too.
-	got = refParse(t, Selector("p", []string{`"}|{x="y`, `\`}))
+	got = refParse(t, mustSel(t, "p", []string{`"}|{x="y`, `\`}))
 	if len(got) != 2 {
 		t.Fatalf("%+v", got)
+	}
+}
+
+func TestSelectorEmptyProject(t *testing.T) {
+	if s, err := Selector("", []string{"a"}); err == nil || s != "" {
+		t.Fatalf("%q %v", s, err)
 	}
 }
 
@@ -124,12 +146,21 @@ func TestQueryRangeStreams(t *testing.T) {
 func TestLabelValues(t *testing.T) {
 	var req http.Request
 	c := serve(t, 200, `{"status":"success","data":["shop","wiki"]}`, &req)
-	vs, err := c.LabelValues(context.Background(), "compose_project/../x", time.Unix(1, 0), time.Unix(2, 0))
+	vs, err := c.LabelValues(context.Background(), "compose_project", time.Unix(1, 0), time.Unix(2, 0))
 	if err != nil || len(vs) != 2 || vs[0] != "shop" {
 		t.Fatalf("%v %v", vs, err)
 	}
-	if req.URL.EscapedPath() != "/loki/api/v1/label/compose_project%2F..%2Fx/values" {
-		t.Fatalf("path not escaped: %s", req.URL.EscapedPath())
+	if req.URL.Path != "/loki/api/v1/label/compose_project/values" || req.URL.Query().Get("end") != "2000000000" {
+		t.Fatalf("%v", req.URL)
+	}
+}
+
+func TestLabelValuesRejectsBadName(t *testing.T) {
+	c := serve(t, 200, `{"status":"success","data":[]}`, nil)
+	for _, n := range []string{"", "a/b", "a b", "1a", "a?x=1", "../x"} {
+		if _, err := c.LabelValues(context.Background(), n, time.Now(), time.Now()); err == nil {
+			t.Errorf("%q accepted", n)
+		}
 	}
 }
 
