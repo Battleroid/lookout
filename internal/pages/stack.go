@@ -29,20 +29,38 @@ type RouteRow struct {
 	ProbeUp *bool
 	ReqRate *float64
 	Link    string // https URL of the route, or "" when it is not safe to link
+	Host    string // the host Link points to; "" without a link
 }
 
 var plainHostRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`)
 
-// routeLink is the https URL for a route, or "" unless the host is a plain
-// lowercase hostname and the path is empty or starts with "/" and holds no
-// "@". Anything else could make the URL point at another host
-// (https://shop.example.com@evil.example).
-func routeLink(fqdn, path string) string {
-	host := strings.ToLower(fqdn)
-	if !plainHostRE.MatchString(host) || strings.Contains(path, "@") || (path != "" && path[0] != '/') {
-		return ""
+// asciiLower lowercases A-Z only. It reports false when s has a byte >= 0x80:
+// Unicode-aware lowercasing would turn the Kelvin sign into an ASCII "k" that
+// the page text does not show.
+func asciiLower(s string) (string, bool) {
+	b := []byte(s)
+	for i, c := range b {
+		switch {
+		case c >= 0x80:
+			return "", false
+		case c >= 'A' && c <= 'Z':
+			b[i] = c + 'a' - 'A'
+		}
 	}
-	return "https://" + host + path
+	return string(b), true
+}
+
+// routeLink is the host and https URL for a route, or "" and "" unless the
+// host is a plain ASCII hostname and the path is empty or starts with "/" and
+// holds no "@". Anything else could make the URL point at another host
+// (https://shop.example.com@evil.example). The host is the lowercased fqdn,
+// which is what the page must show as the link text.
+func routeLink(fqdn, path string) (host, link string) {
+	host, ok := asciiLower(fqdn)
+	if !ok || !plainHostRE.MatchString(host) || strings.Contains(path, "@") || (path != "" && path[0] != '/') {
+		return "", ""
+	}
+	return host, "https://" + host + path
 }
 
 // Probe is the word the probe badge takes: up, down or unknown.
@@ -84,6 +102,19 @@ func (c ContainerRow) RecentRestarts() int {
 	return int(math.Round(*c.Restarts24h))
 }
 
+// containerRow joins a container with its readings.
+func containerRow(c inventory.Container, r readings.Readings) ContainerRow {
+	row := ContainerRow{Container: c}
+	if cr, ok := r.Containers[c.Name]; ok {
+		row.CPU, row.Mem, row.Restarts24h = cr.CPU, cr.Mem, cr.Restarts24h
+	}
+	if last, ok := row.Mem.Last(); ok && c.MemLimit > 0 {
+		pct := math.Min(100, math.Max(0, last/float64(c.MemLimit)*100))
+		row.MemPct = &pct
+	}
+	return row
+}
+
 // StackPage is everything the stack page shows.
 type StackPage struct {
 	Stack      inventory.Stack
@@ -118,16 +149,9 @@ func StackView(s inventory.Snapshot, r readings.Readings, name string) (StackPag
 
 	running, restarts, anyRestarts := 0, 0.0, false
 	for _, c := range st.Containers {
-		row := ContainerRow{Container: c}
-		if cr, ok := r.Containers[c.Name]; ok {
-			row.CPU, row.Mem, row.Restarts24h = cr.CPU, cr.Mem, cr.Restarts24h
-		}
+		row := containerRow(c, r)
 		if row.Restarts24h != nil && finite(*row.Restarts24h) {
 			restarts, anyRestarts = restarts+*row.Restarts24h, true
-		}
-		if last, ok := row.Mem.Last(); ok && c.MemLimit > 0 {
-			pct := math.Min(100, math.Max(0, last/float64(c.MemLimit)*100))
-			row.MemPct = &pct
 		}
 		if c.State == "running" {
 			running++
@@ -138,8 +162,9 @@ func StackView(s inventory.Snapshot, r readings.Readings, name string) (StackPag
 	var reqs []readings.Series
 	seen := map[string]bool{}
 	for _, rt := range st.Routes {
-		row := RouteRow{Route: rt, Link: routeLink(rt.FQDN, rt.Path)}
-		fqdn := strings.ToLower(rt.FQDN)
+		row := RouteRow{Route: rt}
+		row.Host, row.Link = routeLink(rt.FQDN, rt.Path)
+		fqdn, _ := asciiLower(rt.FQDN)
 		if hr, ok := r.Hosts[fqdn]; ok {
 			row.ProbeUp = hr.ProbeUp
 			if v, ok := hr.Requests.Last(); ok {
@@ -283,15 +308,13 @@ func storageRows(st inventory.Stack, r readings.Readings) ([]StorageRow, []Volum
 		vols[v.Name] = v
 	}
 	var rows []StorageRow
-	used := map[string]bool{}  // Source and Dataset values some mount has
-	named := map[string]bool{} // manifest volume names some mount carries
+	sources := map[string]bool{}  // Source values some mount has
+	datasets := map[string]bool{} // Dataset values some mount has
+	named := map[string]bool{}    // manifest volume names some mount carries
 	for _, m := range st.Mounts {
 		row := StorageRow{MountRef: m, Kind: mountKind(m)}
-		for _, k := range []string{m.Source, m.Dataset} {
-			if k != "" {
-				used[k] = true
-			}
-		}
+		sources[m.Source] = true
+		datasets[m.Dataset] = true
 		named[m.Volume] = true
 		if m.UsedBytes != nil {
 			u := float64(*m.UsedBytes)
@@ -320,11 +343,8 @@ func storageRows(st inventory.Stack, r readings.Readings) ([]StorageRow, []Volum
 	}
 	var unmounted []VolumeRow
 	for _, v := range st.Volumes {
-		key := v.Path
-		if key == "" {
-			key = v.Dataset
-		}
-		if (key == "" || !used[key]) && !named[v.Name] {
+		mounted := (v.Path != "" && sources[v.Path]) || (v.Dataset != "" && datasets[v.Dataset]) || (v.Name != "" && named[v.Name])
+		if !mounted {
 			unmounted = append(unmounted, VolumeRow{v})
 		}
 	}

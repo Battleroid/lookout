@@ -331,15 +331,27 @@ func TestRouteLink(t *testing.T) {
 		{FQDN: "", Path: "/"},
 		{FQDN: "shop.example.com", Path: "/docs"},
 		{FQDN: "Shop.Example.com", Path: ""},
+		{FQDN: "\u212Aitchen.example.com", Path: "/"}, // Kelvin sign: lowercases to ASCII k
+		{FQDN: "shop.example.com.", Path: "/"},
+		{FQDN: "shop.example.com", Path: "//x"},
+		{FQDN: "shop.example.com", Path: "/a%40b"},
 	}}}}
 	sp, _ := pages.StackView(snap, readings.Readings{}, "shop")
-	want := []string{"", "", "", "", "", "", "", "https://shop.example.com/docs", "https://shop.example.com"}
+	want := []string{"", "", "", "", "", "", "", "https://shop.example.com/docs", "https://shop.example.com",
+		"", "", "https://shop.example.com//x", "https://shop.example.com/a%40b"}
 	for i, w := range want {
 		if sp.Routes[i].Link != w {
 			t.Errorf("route %d (%q %q): link %q, want %q", i, sp.Routes[i].FQDN, sp.Routes[i].Path, sp.Routes[i].Link, w)
 		}
 	}
+	if h := sp.Routes[8].Host; h != "shop.example.com" {
+		t.Errorf("host of the mixed-case route = %q", h)
+	}
 	body := get(newRouter(t, snap, true), "/stacks/shop").Body.String()
+	// The link text is the host the link points to, not the fqdn as written.
+	if !strings.Contains(body, `href="https://shop.example.com" target="_blank" rel="noopener noreferrer">shop.example.com</a>`) {
+		t.Errorf("link text is not the linked host")
+	}
 	if strings.Contains(body, "evil.example\"") || strings.Contains(body, `href="https://*`) || strings.Contains(body, "host:8443\"") {
 		t.Errorf("unsafe route rendered as a link")
 	}
@@ -473,5 +485,41 @@ func TestStackPageNetworksStorageRender(t *testing.T) {
 	}
 	if strings.Contains(row, "pb-storage") || strings.Contains(row, "inferred") {
 		t.Errorf("bind row has a bar or pill: %s", row)
+	}
+}
+
+func TestUnmountedVolumeMatchedByDataset(t *testing.T) {
+	snap := inventory.Snapshot{BuiltAt: time.Now(), Stacks: []inventory.Stack{{
+		Name: "shop",
+		Mounts: []inventory.MountRef{
+			{Container: "shop-api", Type: "bind", Source: "/elsewhere/db", Destination: "/db", Dataset: "tank/appdata/shop/db"},
+			{Container: "shop-api", Type: "tmpfs", Destination: "/tmp"},
+		},
+		Volumes: []inventory.Volume{
+			{Name: "by-dataset", Dataset: "tank/appdata/shop/db", Path: "/srv/other"}, // path matches nothing, dataset does
+			{Name: "orphan", Dataset: "tank/appdata/shop/orphan"},
+		},
+	}}}
+	sp, _ := pages.StackView(snap, readings.Readings{}, "shop")
+	if len(sp.Volumes) != 1 || sp.Volumes[0].Name != "orphan" {
+		t.Errorf("unmounted = %+v, want only orphan", sp.Volumes)
+	}
+	// The tmpfs mount has no source: its cell is a dash, with no empty midtrunc.
+	body := get(newRouter(t, snap, true), "/stacks/shop").Body.String()
+	for _, tr := range strings.Split(body, "<tr>") {
+		if strings.Contains(tr, ">/tmp<") && strings.Contains(tr, `title=""`) {
+			t.Errorf("tmpfs row has an empty source: %s", tr)
+		}
+	}
+	if !strings.Contains(body, `<td class="pb-mono">—</td>`) {
+		t.Errorf("no dash for the tmpfs source")
+	}
+}
+
+func TestSourcesNoticeStaleOnlyForDocker(t *testing.T) {
+	snap := builtSnap()
+	snap.Sources = []inventory.SourceStatus{{Name: "prometheus", State: inventory.StateDown, Error: "timeout"}}
+	if body := get(newRouter(t, snap, true), "/stacks/shop").Body.String(); !strings.Contains(body, "prometheus: timeout") || strings.Contains(body, "may be stale") {
+		t.Errorf("non-docker source marked stale")
 	}
 }

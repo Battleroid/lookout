@@ -28,7 +28,7 @@
         <thead><tr><th>Host</th><th>Path</th><th>Upstream</th><th>Exposure</th><th>Source</th><th>Probe</th><th class="pb-num">Req/s</th></tr></thead>
         <tbody>
 {{range .Data.Routes}}          <tr>
-            <td class="pb-table__name">{{if .Link}}<a class="pb-link" href="{{.Link}}" target="_blank" rel="noopener noreferrer">{{.FQDN}}</a>{{else}}<span class="pb-mono">{{.FQDN}}</span>{{end}}</td>
+            <td class="pb-table__name">{{if .Link}}<a class="pb-link" href="{{.Link}}" target="_blank" rel="noopener noreferrer">{{.Host}}</a>{{else}}<span class="pb-mono">{{.FQDN}}</span>{{end}}</td>
             <td class="pb-mono">{{.Path}}</td>
             <td class="pb-mono">{{if .Target}}{{.Target}}{{else}}—{{end}}</td>
             <td>{{template "exposure.pill" .Exposure}}</td>
@@ -111,30 +111,7 @@
 {{end}}</div>
 
 <div class="pb-tabpanel" role="tabpanel" id="panel-storage" aria-labelledby="tab-storage" hidden>
-{{if .Data.Storage}}  <div class="pb-tablewrap">
-    <div class="pb-tablescroll" data-stack>
-      <table class="pb-table pb-table--compact">
-        <thead><tr><th>Container</th><th>Destination</th><th>Source</th><th>Mode</th><th>Dataset</th><th>Usage</th><th>Snapshot</th></tr></thead>
-        <tbody>
-{{range .Data.Storage}}          <tr>
-            <td>{{if .Container}}{{.Container}}{{else}}—{{end}}</td>
-            <td class="pb-mono">{{if .Destination}}{{.Destination}}{{else}}—{{end}}</td>
-            <td class="pb-mono"><span class="pb-midtrunc pb-midtrunc--mono" data-midtrunc data-keep="24" title="{{.Source}}">{{.Source}}</span></td>
-            <td>{{if or .ReadOnly (not .RW)}}<span class="pb-pill">ro</span>{{else}}<span class="pb-pill">rw</span>{{end}}</td>
-            <td class="pb-mono">{{if .Dataset}}{{.Dataset}}{{if .Inferred}} <span class="pb-pill">inferred</span>{{end}}{{else}}—{{end}}</td>
-            <td>{{if and .Quota .UsedPct}}<div class="pb-storage pb-storage--compact" data-storage>
-              <div class="pb-storage__bar pb-storage__bar--joined" role="img" aria-label="{{num .UsedPct}}% of quota used">
-                <span data-key="used" data-vars="--w:{{.Width}}%;--c:var(--chart-1)"></span>
-              </div>
-              <p class="pb-mono">{{bytes .Used}} / {{bytes .Quota}}</p>
-            </div>{{else if .Quota}}<span class="pb-mono">— / {{bytes .Quota}}</span>{{else if .Used}}<span class="pb-mono">{{bytes .Used}} used</span>{{else}}—{{end}}</td>
-            <td>{{if .NewestSnapshot}}{{template "reltime" .NewestSnapshot}}{{else}}—{{end}}</td>
-          </tr>
-{{end}}        </tbody>
-      </table>
-    </div>
-  </div>
-{{else}}  <div class="pb-card">
+{{if .Data.Storage}}{{template "storage.table" (dict "Rows" .Data.Storage "Container" true)}}{{else}}  <div class="pb-card">
     <div class="pb-empty pb-empty--compact">
       <h3 class="pb-empty__title">No mounts</h3>
       <p class="pb-empty__body">No containers of this stack mount storage.</p>

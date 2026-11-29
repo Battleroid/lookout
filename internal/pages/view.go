@@ -9,13 +9,14 @@ type Crumb struct{ Label, Href string }
 type stackView struct {
 	StackPage
 	Crumbs []Crumb
-	Down   []inventory.SourceStatus
+	Down   []DownSource
 }
 
+// containerView is the container template's data: the page and its frame.
 type containerView struct {
-	Name   string
+	ContainerPage
 	Crumbs []Crumb
-	Down   []inventory.SourceStatus
+	Down   []DownSource
 }
 
 // stackCrumbs is the trail to a stack, or to one of its containers.
@@ -26,12 +27,19 @@ func stackCrumbs(stack, container string) []Crumb {
 	return []Crumb{{"Stacks", "/"}, {stack, "/stacks/" + stack}, {container, ""}}
 }
 
+// DownSource is a source that is down. Stale marks the one whose data the
+// page still shows from before it went down: Docker's.
+type DownSource struct {
+	inventory.SourceStatus
+	Stale bool
+}
+
 // downSources lists the sources a snapshot reports down, in order.
-func downSources(snap inventory.Snapshot) []inventory.SourceStatus {
-	var out []inventory.SourceStatus
+func downSources(snap inventory.Snapshot) []DownSource {
+	var out []DownSource
 	for _, st := range snap.Sources {
 		if st.State == inventory.StateDown {
-			out = append(out, st)
+			out = append(out, DownSource{SourceStatus: st, Stale: st.Name == inventory.NameDocker})
 		}
 	}
 	return out

@@ -67,7 +67,7 @@ type HostPage struct {
 	Firing  []AlertRow
 	Stacks  []StackRow
 	Notices []Notice // at most one: the metrics notice
-	Down    []inventory.SourceStatus
+	Down    []DownSource
 	BuiltAt time.Time
 }
 

@@ -15,6 +15,7 @@ import (
 	"github.com/Battleroid/lookout/internal/admin"
 	"github.com/Battleroid/lookout/internal/config"
 	"github.com/Battleroid/lookout/internal/db"
+	"github.com/Battleroid/lookout/internal/inventory"
 	"github.com/Battleroid/lookout/internal/invites"
 	"github.com/Battleroid/lookout/internal/mail"
 	"github.com/Battleroid/lookout/internal/pages"
@@ -158,6 +159,9 @@ func (a *App) Invites() *invites.Service { return a.invites }
 
 // DB is the app's database.
 func (a *App) DB() *db.DB { return a.db }
+
+// Inventory is the inventory the pages read (tests walk its snapshot).
+func (a *App) Inventory() *inventory.Inventory { return a.sources.Inv }
 
 // Handler is the app router.
 func (a *App) Handler() http.Handler { return a.router }

@@ -1,6 +1,91 @@
 {{define "content"}}<header class="pb-pagehead">
   {{template "crumbs" .Data.Crumbs}}
-  <h1 class="pb-pagehead__title">{{.Data.Name}}</h1>
+  <h1 class="pb-pagehead__title">{{.Data.Row.Name}}</h1>
+  <div class="pb-pagehead__actions">{{template "state.badge" .Data.Row.Container}}</div>
 </header>
 {{template "sources.notice" .Data.Down}}
+{{range .Data.Notices}}{{template "notice" .}}
 {{end}}
+{{with .Data.Row}}<div class="pb-card">
+  <div class="pb-metrics">
+    <div class="pb-metrics__row"><span class="pb-metrics__name">CPU</span>{{template "spark.metric" (dict "Value" (cores .CPU) "Series" .CPU "Large" true)}}</div>
+    <div class="pb-metrics__row"><span class="pb-metrics__name">Memory</span>{{template "spark.metric" (dict "Value" (bytes .Mem) "Series" .Mem "Large" true)}}</div>
+  </div>
+</div>
+
+<div class="pb-card">
+  <dl class="pb-dl pb-dl--grid">
+    <div><dt>Image</dt><dd class="pb-mono"><span class="pb-midtrunc pb-midtrunc--mono" data-midtrunc data-keep="24" title="{{.Image}}">{{.Image}}</span></dd></div>
+    <div><dt>Image ID</dt><dd class="pb-mono">{{if .ImageID}}<span class="pb-midtrunc pb-midtrunc--mono" data-midtrunc data-keep="12" title="{{.ImageID}}">{{.ImageID}}</span>{{else}}—{{end}}</dd></div>
+    <div><dt>Service</dt><dd>{{if .Service}}{{.Service}}{{else}}—{{end}}</dd></div>
+    <div><dt>State</dt><dd>{{if .State}}{{.State}}{{else}}unknown{{end}}{{if eq .State "exited"}} <span class="pb-mono">(exit {{.ExitCode}})</span>{{end}}</dd></div>
+    <div><dt>Health</dt><dd>{{if .Health}}{{.Health}}{{else}}—{{end}}</dd></div>
+    <div><dt>Started</dt><dd>{{template "reltime" .StartedAt}}</dd></div>
+    <div><dt>Created</dt><dd>{{template "reltime" .CreatedAt}}</dd></div>
+    <div><dt>Restarts</dt><dd class="pb-mono">{{.RestartCount}}{{if gt .RecentRestarts 0}} (+{{.RecentRestarts}} 24h){{end}}</dd></div>
+    <div><dt>Depends on</dt><dd>{{range $i, $d := $.Data.Depends}}{{if $i}}, {{end}}{{if $d.Container}}<a class="pb-link" href="/stacks/{{$.Data.Stack}}/c/{{$d.Container}}">{{$d.Service}}</a>{{else}}<span class="pb-mono">{{$d.Service}}</span>{{end}}{{else}}—{{end}}</dd></div>
+    <div><dt>CPU limit</dt><dd class="pb-mono">{{if .NanoCPUs}}{{cores .CPULimit}}{{else}}no limit{{end}}</dd></div>
+    <div><dt>Memory limit</dt><dd class="pb-mono">{{if .MemLimit}}{{bytes .MemLimit}}{{if .MemPct}} ({{num .MemPct}}% used){{end}}{{else}}no limit{{end}}</dd></div>
+  </dl>
+</div>
+
+<div class="pb-card">
+  <div class="pb-card__head"><h2 class="pb-card__title">Ports</h2></div>
+{{if .Ports}}  <div class="pb-tablewrap">
+    <div class="pb-tablescroll" data-stack>
+      <table class="pb-table pb-table--compact">
+        <thead><tr><th class="pb-num">Private</th><th class="pb-num">Public</th><th>Type</th><th>IP</th></tr></thead>
+        <tbody>
+{{range .Ports}}          <tr>
+            <td class="pb-num pb-mono">{{.Private}}</td>
+            <td class="pb-num pb-mono">{{if .Public}}{{.Public}}{{else}}—{{end}}</td>
+            <td class="pb-mono">{{.Type}}</td>
+            <td class="pb-mono">{{if .IP}}{{.IP}}{{else}}—{{end}}</td>
+          </tr>
+{{end}}        </tbody>
+      </table>
+    </div>
+  </div>
+{{else}}  <p class="pb-empty__body">No ports</p>
+{{end}}</div>
+
+<div class="pb-card">
+  <div class="pb-card__head"><h2 class="pb-card__title">Networks</h2></div>
+{{if .Networks}}  <div class="pb-tablewrap">
+    <div class="pb-tablescroll" data-stack>
+      <table class="pb-table pb-table--compact">
+        <thead><tr><th>Name</th><th>IP</th><th>Aliases</th></tr></thead>
+        <tbody>
+{{range .Networks}}          <tr>
+            <td class="pb-table__name"><a class="pb-link" href="/stacks/{{$.Data.Stack}}#panel-networks">{{.Name}}</a></td>
+            <td class="pb-mono">{{if .IP}}{{.IP}}{{else}}—{{end}}</td>
+            <td class="pb-mono">{{if .Aliases}}{{range $i, $a := .Aliases}}{{if $i}}, {{end}}{{$a}}{{end}}{{else}}—{{end}}</td>
+          </tr>
+{{end}}        </tbody>
+      </table>
+    </div>
+  </div>
+{{else}}  <p class="pb-empty__body">No networks</p>
+{{end}}</div>
+
+<div class="pb-card">
+  <div class="pb-card__head"><h2 class="pb-card__title">Mounts</h2></div>
+{{if $.Data.Mounts}}{{template "storage.table" (dict "Rows" $.Data.Mounts "Container" false)}}
+{{else}}  <p class="pb-empty__body">No mounts</p>
+{{end}}</div>
+
+<div class="pb-card">
+  <div class="pb-card__head"><h2 class="pb-card__title">Environment</h2></div>
+  <p class="pb-empty__body">Values are never read.</p>
+{{if .EnvKeys}}  <div>{{range .EnvKeys}}<span class="pb-pill pb-mono">{{.}}</span> {{end}}</div>
+{{else}}  <p class="pb-empty__body">No environment variables</p>
+{{end}}</div>
+
+<div class="pb-card">
+  <div class="pb-card__head"><h2 class="pb-card__title">Labels</h2></div>
+{{if $.Data.Labels}}  <dl class="pb-dl pb-dl--stack">
+{{range $.Data.Labels}}    <div><dt>{{index . 0}}</dt><dd class="pb-mono">{{index . 1}}</dd></div>
+{{end}}  </dl>
+{{else}}  <p class="pb-empty__body">No labels</p>
+{{end}}</div>
+{{end}}{{end}}

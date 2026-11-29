@@ -94,20 +94,14 @@ func (p *Pages) container(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	st, found := snap.Stack(name)
+	cp, found := ContainerView(snap, p.d.Readings.Read(r.Context()), name, cname)
 	if !found {
 		p.d.Errors.NotFound(w, r)
 		return
 	}
-	for _, c := range st.Containers {
-		if c.Name == cname {
-			p.d.Render.Page(w, r, http.StatusOK, "pages/container", web.View{Title: c.Name, Path: r.URL.Path, Data: containerView{
-				Name: c.Name, Crumbs: stackCrumbs(st.Name, c.Name), Down: downSources(snap),
-			}})
-			return
-		}
-	}
-	p.d.Errors.NotFound(w, r)
+	p.d.Render.Page(w, r, http.StatusOK, "pages/container", web.View{Title: cname, Path: r.URL.Path, Data: containerView{
+		ContainerPage: cp, Crumbs: stackCrumbs(name, cname), Down: downSources(snap),
+	}})
 }
 
 // validStack accepts a compose stack name or the _unmanaged pseudo-stack.
