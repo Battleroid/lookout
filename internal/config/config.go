@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	netmail "net/mail"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -18,10 +20,54 @@ type Config struct {
 	DataDir        string     // LOOKOUT_DATA_DIR
 	BaseURL        string     // LOOKOUT_BASE_URL, normalized origin without trailing slash
 	LogLevel       slog.Level // LOOKOUT_LOG_LEVEL
+
+	SecretKey      []byte         // LOOKOUT_SECRET_KEY / _FILE, required, at least 32 bytes
+	TrustedProxies []netip.Prefix // LOOKOUT_TRUSTED_PROXIES, CIDRs or IPs
+	RequireMFA     string         // LOOKOUT_REQUIRE_MFA: off, admins or all (default all)
+	OIDC           OIDC           // LOOKOUT_OIDC_*
+	SMTP           SMTP           // LOOKOUT_SMTP_*
+}
+
+// OIDC configures single sign-on; it is enabled iff Issuer is set.
+type OIDC struct {
+	Issuer       string   // LOOKOUT_OIDC_ISSUER, https
+	ClientID     string   // LOOKOUT_OIDC_CLIENT_ID
+	ClientSecret string   // LOOKOUT_OIDC_CLIENT_SECRET / _FILE
+	Name         string   // LOOKOUT_OIDC_NAME, button label (default Gitea)
+	AllowedUsers []string // LOOKOUT_OIDC_ALLOWED_USERS, preferred_username values, case kept
+	AdminSubs    []string // LOOKOUT_OIDC_ADMIN_SUBS
+}
+
+// SMTP configures outgoing mail; it is enabled iff Host is set.
+type SMTP struct {
+	Host     string // LOOKOUT_SMTP_HOST
+	Port     int    // LOOKOUT_SMTP_PORT, default by TLS (465, 587, 25)
+	TLS      string // LOOKOUT_SMTP_TLS: tls, starttls or none (default tls)
+	Username string // LOOKOUT_SMTP_USERNAME
+	Password string // LOOKOUT_SMTP_PASSWORD / _FILE
+	From     string // LOOKOUT_SMTP_FROM
 }
 
 // Origin returns the public origin (scheme://host[:port]).
 func (c Config) Origin() string { return c.BaseURL }
+
+// Host returns the BASE_URL hostname, which is also the WebAuthn RP ID.
+func (c Config) Host() string {
+	u, err := url.Parse(c.BaseURL)
+	if err != nil {
+		return ""
+	}
+	return u.Hostname()
+}
+
+// Secure reports whether BASE_URL is https.
+func (c Config) Secure() bool { return strings.HasPrefix(c.BaseURL, "https://") }
+
+// OIDCEnabled reports whether single sign-on is configured.
+func (c Config) OIDCEnabled() bool { return c.OIDC.Issuer != "" }
+
+// MailEnabled reports whether outgoing mail is configured.
+func (c Config) MailEnabled() bool { return c.SMTP.Host != "" }
 
 // Load reads configuration through getenv and reports every problem at once.
 func Load(getenv func(string) string) (Config, error) {
@@ -44,10 +90,101 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	c.LogLevel = level
 
+	l := &loader{getenv: getenv}
+	c.SecretKey = l.secretKey()
+	c.TrustedProxies = l.prefixes("TRUSTED_PROXIES")
+	c.RequireMFA = strings.ToLower(l.str("REQUIRE_MFA", "all"))
+	switch c.RequireMFA {
+	case "off", "admins", "all":
+	default:
+		l.fail("LOOKOUT_REQUIRE_MFA must be one of off, admins, all")
+	}
+	c.OIDC = l.oidc()
+	c.SMTP = l.smtp()
+	errs = append(errs, l.errs...)
+
 	if err := errors.Join(errs...); err != nil {
 		return Config{}, err
 	}
 	return c, nil
+}
+
+func (l *loader) secretKey() []byte {
+	k, ok := l.secret("SECRET_KEY")
+	if !ok {
+		return nil
+	}
+	if k == "" {
+		l.fail("LOOKOUT_SECRET_KEY is required (set it or LOOKOUT_SECRET_KEY_FILE; at least 32 random bytes)")
+		return nil
+	}
+	if len(k) < 32 {
+		l.fail("LOOKOUT_SECRET_KEY must be at least 32 bytes")
+		return nil
+	}
+	return []byte(k)
+}
+
+// oidc reads LOOKOUT_OIDC_*. With no issuer nothing else is read.
+func (l *loader) oidc() OIDC {
+	o := OIDC{Issuer: l.str("OIDC_ISSUER", "")}
+	if o.Issuer == "" {
+		return o
+	}
+	if u, err := url.Parse(o.Issuer); err != nil || u.Scheme != "https" || u.Host == "" {
+		l.fail("LOOKOUT_OIDC_ISSUER must be an https URL")
+	}
+	if o.ClientID = l.str("OIDC_CLIENT_ID", ""); o.ClientID == "" {
+		l.fail("LOOKOUT_OIDC_CLIENT_ID is required with LOOKOUT_OIDC_ISSUER")
+	}
+	var ok bool
+	if o.ClientSecret, ok = l.secret("OIDC_CLIENT_SECRET"); ok && o.ClientSecret == "" {
+		l.fail("LOOKOUT_OIDC_CLIENT_SECRET is required with LOOKOUT_OIDC_ISSUER")
+	}
+	o.Name = l.str("OIDC_NAME", "Gitea")
+	o.AllowedUsers = l.list("OIDC_ALLOWED_USERS")
+	o.AdminSubs = l.list("OIDC_ADMIN_SUBS")
+	return o
+}
+
+// smtp reads LOOKOUT_SMTP_*. With no host nothing else is read, so a stray
+// LOOKOUT_SMTP_PORT never stops a server that sends no mail.
+func (l *loader) smtp() SMTP {
+	s := SMTP{Host: l.str("SMTP_HOST", "")}
+	if s.Host == "" {
+		return s
+	}
+	s.TLS = strings.ToLower(l.str("SMTP_TLS", "tls"))
+	def := 0
+	switch s.TLS {
+	case "tls":
+		def = 465
+	case "starttls":
+		def = 587
+	case "none":
+		def = 25
+	default:
+		l.fail("LOOKOUT_SMTP_TLS must be tls, starttls or none")
+	}
+	s.Port = l.integer("SMTP_PORT", def)
+	if s.Port < 1 || s.Port > 65535 {
+		l.fail("LOOKOUT_SMTP_PORT must be between 1 and 65535")
+	}
+	s.Username = l.str("SMTP_USERNAME", "")
+	s.Password, _ = l.secret("SMTP_PASSWORD")
+	if s.Username == "" && s.Password != "" {
+		l.fail("LOOKOUT_SMTP_PASSWORD needs LOOKOUT_SMTP_USERNAME")
+	}
+	if s.TLS == "none" && (s.Username != "" || s.Password != "") && !isLoopback(s.Host) {
+		l.fail("LOOKOUT_SMTP_TLS=none would send credentials in cleartext")
+	}
+	s.From = l.str("SMTP_FROM", "")
+	if s.From == "" {
+		l.fail("LOOKOUT_SMTP_FROM is required with LOOKOUT_SMTP_HOST, e.g. Lookout <lookout@example.com>")
+	} else if a, err := netmail.ParseAddress(s.From); err != nil || a.Address == "" {
+		l.fail("LOOKOUT_SMTP_FROM must be an address such as lookout@example.com or Lookout <lookout@example.com>")
+	}
+	return s
 }
 
 func withDefault(v, def string) string {

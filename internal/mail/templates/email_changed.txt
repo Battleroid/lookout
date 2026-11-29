@@ -1,0 +1,9 @@
+Your email address changed on {{.SiteName}}
+
+The email address of {{.Username}} on {{.SiteName}} was changed. This notice goes to the old address.
+
+New address: {{.Address}}
+Time: {{.When}}
+Address: {{.IP}}
+
+If you did not do this, change your password now and ask an admin to review your account.

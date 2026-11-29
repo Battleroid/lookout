@@ -1,0 +1,7 @@
+Your role on {{.SiteName}} changed
+
+{{.Username}} is now a {{.Role}} on {{.SiteName}}.
+
+Time: {{.When}}
+
+An admin changed your role. If this looks wrong, ask them about it.

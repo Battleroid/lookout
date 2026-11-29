@@ -24,8 +24,11 @@ const GO_RULES = [
   { id: "text-template", re: /"text\/template"/, why: "text/template does not escape; render pages and email with html/template" },
 ];
 
-// Reviewed exceptions: file -> rule ids allowed there, with the reason. None yet.
-const ALLOW = {};
+// Reviewed exceptions: file -> rule ids allowed there, with the reason.
+// The mail package renders the plain-text part and the subject of an email with
+// text/template: those are never HTML, every value is cut to one line first,
+// and the HTML part uses html/template.
+const ALLOW = { "internal/mail/templates.go": ["text-template"] };
 
 // Drops a trailing "//" comment, but only where "//" starts outside a string or
 // template literal, so "http://x" no longer hides the rest of the line. This is

@@ -26,12 +26,12 @@ func mustPanic(t *testing.T, f func()) {
 }
 
 func TestRouterPanicsOnUnsetAccess(t *testing.T) {
-	r := NewRouter(discard(), "", false)
+	r := NewRouter(discard(), "", false, RouterOptions{})
 	mustPanic(t, func() { r.Handle(Route{Pattern: "GET /x", Handler: http.HandlerFunc(ok)}) })
 }
 
 func TestRouterPanicsOnDuplicate(t *testing.T) {
-	r := NewRouter(discard(), "", false)
+	r := NewRouter(discard(), "", false, RouterOptions{})
 	rt := Route{Pattern: "GET /x", Access: AccessPublic, Handler: http.HandlerFunc(ok)}
 	r.Handle(rt)
 	mustPanic(t, func() { r.Handle(rt) })
@@ -56,7 +56,7 @@ func TestSecurityHeaders(t *testing.T) {
 		hsts   bool
 	}{{"https://l.example", true}, {"http://127.0.0.1:8080", false}} {
 		csp := NewCSP(tc.origin)
-		r := NewRouter(discard(), csp, tc.hsts)
+		r := NewRouter(discard(), csp, tc.hsts, RouterOptions{})
 		r.Handle(Route{Pattern: "GET /{$}", Access: AccessPublic, Handler: http.HandlerFunc(ok)})
 		h := get(r, "/").Header()
 		for k, v := range map[string]string{
@@ -78,7 +78,7 @@ func TestSecurityHeaders(t *testing.T) {
 
 func TestRequestLogHasPatternNotPath(t *testing.T) {
 	var buf bytes.Buffer
-	r := NewRouter(slog.New(slog.NewTextHandler(&buf, nil)), "", false)
+	r := NewRouter(slog.New(slog.NewTextHandler(&buf, nil)), "", false, RouterOptions{})
 	r.Handle(Route{Pattern: "GET /{$}", Access: AccessPublic, Handler: http.HandlerFunc(ok)})
 	get(r, "/?token=abc")
 	out := buf.String()
@@ -131,7 +131,7 @@ func TestStaticNotFound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := NewRouter(discard(), "", false)
+	r := NewRouter(discard(), "", false, RouterOptions{})
 	r.Handle(Route{Pattern: "GET /static/", Access: AccessPublic, Handler: a.Handler()})
 	r.Handle(Route{Pattern: "/", Access: AccessPublic, Handler: http.NotFoundHandler()})
 	srv := httptest.NewServer(r)
@@ -165,7 +165,7 @@ func TestStaticNotFound(t *testing.T) {
 
 func TestRecover(t *testing.T) {
 	var buf bytes.Buffer
-	r := NewRouter(slog.New(slog.NewJSONHandler(&buf, nil)), "csp-x", false)
+	r := NewRouter(slog.New(slog.NewJSONHandler(&buf, nil)), "csp-x", false, RouterOptions{})
 	r.Handle(Route{Pattern: "GET /boom", Access: AccessPublic, Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("boom") })})
 	r.Handle(Route{Pattern: "GET /ok", Access: AccessPublic, Handler: http.HandlerFunc(ok)})
 	srv := httptest.NewServer(r)
@@ -200,7 +200,7 @@ func TestRecover(t *testing.T) {
 }
 
 func TestNonPublicRoutesDenied(t *testing.T) {
-	r := NewRouter(discard(), "", false)
+	r := NewRouter(discard(), "", false, RouterOptions{})
 	called := 0
 	h := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { called++; _, _ = w.Write([]byte("secret")) })
 	r.Handle(Route{Pattern: "GET /pub", Access: AccessPublic, Handler: http.HandlerFunc(ok)})

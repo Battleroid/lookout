@@ -1,0 +1,29 @@
+{{/* Admin audit log (internal/admin pages.go). Data: .Rows, .Action, .Actions, .Older, .Paged. Rows are rendered here, 50 a page; paging is a plain link. */}}
+{{define "content"}}{{template "admin.audit" .Data}}{{end}}
+{{define "admin.audit"}}<header class="pb-pagehead">
+  <h1 class="pb-pagehead__title" id="audit-h">Audit log</h1>
+  <p class="pb-pagehead__desc">Sign-ins, account changes and invites, newest first.</p>
+</header>
+<div class="pb-tablewrap" data-audit>
+  <form class="pb-toolbar" method="get" action="/admin/audit" data-audit-filter>
+    <span class="pb-select pb-select--sm"><select name="action" aria-label="Action">
+      <option value="">all actions</option>
+      {{$cur := .Action}}{{range .Actions}}<option value="{{.}}"{{if eq . $cur}} selected{{end}}>{{.}}</option>{{end}}
+    </select></span>
+    <button type="submit" class="pb-btn pb-btn--sm"><span class="pb-icon pb-icon--filter" aria-hidden="true"></span>Filter</button>
+    {{if or .Action .Paged}}<a class="pb-link" href="/admin/audit" data-audit-clear>Clear</a>{{end}}
+  </form>
+  <div class="pb-tablescroll" data-stack>
+    <table class="pb-table pb-table--compact" aria-labelledby="audit-h">
+      <thead><tr><th scope="col">Time</th><th scope="col">Actor</th><th scope="col">Address</th><th scope="col">Action</th><th scope="col">Target</th></tr></thead>
+      <tbody>{{range .Rows}}<tr data-audit-row>
+        <td class="pb-mono"><time datetime="{{iso .At}}">{{date .At}}</time></td>
+        <td>{{if .Actor}}{{.Actor}}{{else}}—{{end}}</td>
+        <td class="pb-mono">{{if .IP}}{{.IP}}{{else}}—{{end}}</td>
+        <td class="pb-mono">{{.Action}}</td>
+        <td class="pb-mono">{{if .Target}}{{.Target}}{{else}}—{{end}}</td>
+      </tr>{{else}}<tr><td class="pb-table__empty" colspan="5">{{if .Action}}No entries for this action.{{else}}Nothing has been logged yet.{{end}}</td></tr>{{end}}</tbody>
+    </table>
+  </div>
+  {{if .Older}}<nav class="pb-table__foot" aria-label="Audit log pages"><a class="pb-btn pb-btn--sm" href="{{.Older}}" data-audit-older>Older<span class="pb-icon pb-icon--chevron-right" aria-hidden="true"></span></a></nav>{{end}}
+</div>{{end}}

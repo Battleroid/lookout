@@ -1,0 +1,280 @@
+package db
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"testing/fstest"
+)
+
+func openTest(t *testing.T) *DB {
+	t.Helper()
+	d, err := Open(filepath.Join(t.TempDir(), "lookout.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	return d
+}
+
+func TestMigrateIdempotent(t *testing.T) {
+	d := openTest(t)
+	ctx := context.Background()
+	ms, err := Migrations()
+	if err != nil || len(ms) == 0 {
+		t.Fatalf("migrations: %v %v", ms, err)
+	}
+	if err := d.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	count := func() (n int) {
+		if err := d.R.QueryRowContext(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if got := count(); got != len(ms) {
+		t.Fatalf("applied %d of %d migrations", got, len(ms))
+	}
+	if err := d.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	applied, err := d.apply(ctx, ms)
+	if err != nil || len(applied) != 0 {
+		t.Fatalf("third run applied %v: %v", applied, err)
+	}
+	if got := count(); got != len(ms) {
+		t.Fatalf("after re-running: %d rows for %d migrations", got, len(ms))
+	}
+}
+
+func TestForeignKeysOffMigration(t *testing.T) {
+	d := openTest(t)
+	ctx := context.Background()
+	if err := d.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ok := Migration{Version: 9001, Name: "9001_rebuild.sql", SQL: ForeignKeysOff + "\nCREATE TABLE rebuilt (x INTEGER) STRICT;"}
+	if _, err := d.apply(ctx, []Migration{ok}); err != nil {
+		t.Fatal(err)
+	}
+	var fk int
+	if err := d.W.QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&fk); err != nil || fk != 1 {
+		t.Fatalf("foreign_keys after: %d %v", fk, err)
+	}
+	// A rebuild that leaves a dangling reference is rolled back.
+	bad := Migration{Version: 9002, Name: "9002_dangling.sql", SQL: ForeignKeysOff + "\nINSERT INTO sessions (id, user_id, created_at, last_seen_at, expires_at) VALUES (x'01', 'nobody', 0, 0, 0);"}
+	if _, err := d.apply(ctx, []Migration{bad}); err == nil {
+		t.Fatal("expected the foreign key check to fail")
+	}
+	var n int
+	if err := d.W.QueryRowContext(ctx, `SELECT count(*) FROM sessions`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("sessions after rollback: %d %v", n, err)
+	}
+	if err := d.W.QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&fk); err != nil || fk != 1 {
+		t.Fatalf("foreign_keys after failure: %d %v", fk, err)
+	}
+}
+
+func TestParseMigrationsRejectsBadNames(t *testing.T) {
+	bad := []fstest.MapFS{
+		{"m/1_x.sql": {Data: []byte("")}},
+		{"m/0100_a.sql": {Data: []byte("")}, "m/0100_b.sql": {Data: []byte("")}},
+		{"m/abcd_x.sql": {Data: []byte("")}},
+	}
+	for i, fsys := range bad {
+		if _, err := parseMigrations(fsys, "m"); err == nil {
+			t.Errorf("case %d: expected error", i)
+		}
+	}
+	ok := fstest.MapFS{"m/0200_b.sql": {Data: []byte("b")}, "m/0100_a.sql": {Data: []byte("a")}, "m/README": {}}
+	ms, err := parseMigrations(ok, "m")
+	if err != nil || len(ms) != 2 || ms[0].Version != 100 {
+		t.Fatalf("got %v %v", ms, err)
+	}
+}
+
+func TestFailedMigrationRollsBack(t *testing.T) {
+	d := openTest(t)
+	ctx := context.Background()
+	_, err := d.apply(ctx, []Migration{{Version: 1, Name: "0001_bad.sql", SQL: "CREATE TABLE a (x INTEGER); SELECT nope FROM missing;"}})
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if _, err := d.R.ExecContext(ctx, "SELECT * FROM a"); err == nil {
+		t.Fatal("table a should not exist after rollback")
+	}
+	var n int
+	if err := d.R.QueryRowContext(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("schema_migrations after failure: %d rows, %v", n, err)
+	}
+}
+
+func TestReadPoolIsReadOnly(t *testing.T) {
+	d := openTest(t)
+	if err := d.Migrate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.R.Exec(`INSERT INTO audit_log (at, action) VALUES (0, 'x')`); err == nil {
+		t.Fatal("read pool accepted a write")
+	}
+}
+
+func TestConcurrentWritesSerialize(t *testing.T) {
+	d := openTest(t)
+	ctx := context.Background()
+	if err := d.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.W.Exec(`CREATE TABLE counter (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT; INSERT INTO counter VALUES ('n', '0')`); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for range 50 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			err := d.Tx(ctx, func(tx *sql.Tx) error {
+				var v int
+				if err := tx.QueryRowContext(ctx, `SELECT CAST(value AS INTEGER) FROM counter WHERE key='n'`).Scan(&v); err != nil {
+					return err
+				}
+				_, err := tx.ExecContext(ctx, `UPDATE counter SET value = ? WHERE key='n'`, v+1)
+				return err
+			})
+			if err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	var v int
+	if err := d.R.QueryRow(`SELECT CAST(value AS INTEGER) FROM counter WHERE key='n'`).Scan(&v); err != nil || v != 50 {
+		t.Fatalf("lost updates: %d %v", v, err)
+	}
+}
+
+// A deleted row must not survive in lookout.db (secure_delete) or in old WAL
+// frames once TruncateWAL has run.
+func TestTruncateWALDropsDeletedRows(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "lookout.db")
+	d, err := Open(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	ctx := context.Background()
+	if _, err := d.W.ExecContext(ctx, `CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL) STRICT`); err != nil {
+		t.Fatal(err)
+	}
+	marker := "WALMARKER-" + strings.Repeat("q", 32)
+	for i := range 20 {
+		if _, err := d.W.ExecContext(ctx, `INSERT INTO notes (body) VALUES (?)`, fmt.Sprintf("%s-%d", marker, i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// What the auto-checkpoint does: the rows reach the main file and the
+	// WAL keeps its frames.
+	if _, err := d.W.ExecContext(ctx, `PRAGMA wal_checkpoint(PASSIVE)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.W.ExecContext(ctx, `DELETE FROM notes`); err != nil {
+		t.Fatal(err)
+	}
+	found := func() (inMain, inWAL bool, walSize int) {
+		main, err := os.ReadFile(file) // #nosec G304 -- a test file
+		if err != nil {
+			t.Fatal(err)
+		}
+		wal, err := os.ReadFile(file + "-wal") // #nosec G304 -- a test file
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		return bytes.Contains(main, []byte(marker)), bytes.Contains(wal, []byte(marker)), len(wal)
+	}
+	if _, inWAL, _ := found(); !inWAL {
+		t.Fatal("setup: the deleted rows should still be in the WAL before truncating")
+	}
+	if err := d.TruncateWAL(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if inMain, inWAL, size := found(); inMain || inWAL || size != 0 {
+		t.Fatalf("after TruncateWAL: in lookout.db %t, in lookout.db-wal %t, wal %d bytes", inMain, inWAL, size)
+	}
+	// The write connection's busy timeout is back to normal.
+	var ms int
+	if err := d.W.QueryRowContext(ctx, `PRAGMA busy_timeout`).Scan(&ms); err != nil || ms != 10000 {
+		t.Fatalf("busy_timeout %d %v", ms, err)
+	}
+}
+
+func TestJournalSizeLimit(t *testing.T) {
+	d := openTest(t)
+	var n int64
+	if err := d.W.QueryRow(`PRAGMA journal_size_limit`).Scan(&n); err != nil || n != 4<<20 {
+		t.Fatalf("journal_size_limit %d %v", n, err)
+	}
+}
+
+// An identity that exists before migration 0150 has its name bound to its
+// subject by that migration, the oldest identity first.
+func TestSSONamesBackfill(t *testing.T) {
+	d := openTest(t)
+	ctx := context.Background()
+	ms, err := Migrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var before, last []Migration
+	for _, m := range ms {
+		if m.Version < 150 {
+			before = append(before, m)
+		} else {
+			last = append(last, m)
+		}
+	}
+	if _, err := d.apply(ctx, before); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`INSERT INTO users (id, username, created_at, updated_at) VALUES ('u1', 'a', 0, 0), ('u2', 'b', 0, 0), ('u3', 'c', 0, 0), ('u4', 'd', 0, 0)`,
+		`INSERT INTO user_identities (user_id, provider, subject, username, created_at) VALUES
+			('u1', 'https://git.example.com', 'sub-old', 'Ann', 100),
+			('u2', 'https://git.example.com', 'sub-new', 'ann', 200),
+			('u3', 'https://git.example.com', 'sub-none', NULL, 300),
+			('u4', 'https://git.example.com', 'sub-empty', '', 400)`,
+	} {
+		if _, err := d.W.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.apply(ctx, last); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := d.R.QueryContext(ctx, `SELECT username, subject FROM sso_name_bindings`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	got := map[string]string{}
+	for rows.Next() {
+		var n, s string
+		if err := rows.Scan(&n, &s); err != nil {
+			t.Fatal(err)
+		}
+		got[n] = s
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got["Ann"] != "sub-old" {
+		t.Fatalf("bindings %v, want only Ann bound to sub-old", got)
+	}
+}

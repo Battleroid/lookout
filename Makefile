@@ -57,9 +57,9 @@ build: dev-image ## build the binary into bin/lookout
 image: ## build the runtime image (IMAGE=lookout:dev)
 	docker build -q --build-arg VERSION=dev --build-arg COMMIT=$(shell git rev-parse --short HEAD 2>/dev/null || echo unknown) -t $(IMAGE) . >/dev/null
 
-smoke: ## run the image, wait for its healthcheck, fetch the home page, always stop it
+smoke: ## run the image, wait for its healthcheck, fetch the sign-in page, always stop it
 	@set -e; \
-	docker run -d --rm --name lookout-smoke -e LOOKOUT_BASE_URL=http://127.0.0.1:8080 $(IMAGE) >/dev/null; \
+	docker run -d --rm --name lookout-smoke -e LOOKOUT_BASE_URL=http://127.0.0.1:8080 -e LOOKOUT_SECRET_KEY=$$(head -c 32 /dev/urandom | base64 | tr -d '\n') $(IMAGE) >/dev/null; \
 	trap 'docker stop lookout-smoke >/dev/null 2>&1 || true' EXIT; \
 	status=; \
 	for i in $$(seq 1 60); do \
@@ -69,7 +69,7 @@ smoke: ## run the image, wait for its healthcheck, fetch the home page, always s
 	done; \
 	echo "$$status"; \
 	[ "$$status" = healthy ] || { docker logs lookout-smoke; exit 1; }; \
-	docker exec lookout-smoke wget -qO- http://127.0.0.1:8080/ | grep -q Lookout
+	docker exec lookout-smoke wget -qO- http://127.0.0.1:8080/login | grep -q Lookout
 
 clean: ## remove build output
 	rm -rf bin

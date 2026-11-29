@@ -3,22 +3,60 @@
 package app
 
 import (
+	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 
+	"github.com/Battleroid/lookout/internal/accounts"
+	"github.com/Battleroid/lookout/internal/admin"
 	"github.com/Battleroid/lookout/internal/config"
+	"github.com/Battleroid/lookout/internal/db"
+	"github.com/Battleroid/lookout/internal/invites"
+	"github.com/Battleroid/lookout/internal/mail"
+	"github.com/Battleroid/lookout/internal/settings"
 	"github.com/Battleroid/lookout/internal/web"
 )
 
-// App holds the two handlers cmd/lookout serves.
+// App holds the two handlers cmd/lookout serves, and what they run on.
 type App struct {
 	router   *web.Router
 	internal http.Handler
+	db       *db.DB
+	accounts *accounts.Service
+	invites  *invites.Service
+	queue    *mail.Queue // nil without SMTP
 }
 
-// New builds the CSP from cfg's origin, the assets, the renderer and the router.
-func New(cfg config.Config, log *slog.Logger) (*App, error) {
+type options struct {
+	clock func() time.Time
+	mail  mail.Sender
+	oidc  *http.Client
+}
+
+// Option adjusts New.
+type Option func(*options)
+
+// WithClock replaces the clock sessions and the setup token use (tests).
+func WithClock(now func() time.Time) Option { return func(o *options) { o.clock = now } }
+
+// WithMail replaces the mail sender, bypassing SMTP and the queue (tests).
+func WithMail(m mail.Sender) Option { return func(o *options) { o.mail = m } }
+
+// WithOIDCClient replaces the HTTP client used to reach the OIDC provider (tests).
+func WithOIDCClient(c *http.Client) Option { return func(o *options) { o.oidc = c } }
+
+// New opens the database, then builds the CSP from cfg's origin, the assets,
+// the renderer, the accounts service and the router. Close releases the
+// database.
+func New(cfg config.Config, log *slog.Logger, opts ...Option) (a *App, err error) {
+	var o options
+	for _, f := range opts {
+		f(&o)
+	}
 	assets, err := web.NewAssets()
 	if err != nil {
 		return nil, err
@@ -27,21 +65,91 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	rt := web.NewRouter(log, web.NewCSP(cfg.Origin()), strings.HasPrefix(cfg.Origin(), "https://"))
-	rt.Handle(web.Route{Pattern: "GET /{$}", Access: web.AccessPublic, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rd.Page(w, http.StatusOK, "home/index", web.View{Path: r.URL.Path})
+	for _, p := range cfg.TrustedProxies {
+		if p.Bits() == 0 {
+			log.Warn("LOOKOUT_TRUSTED_PROXIES trusts every address; X-Forwarded-For can be spoofed", "prefix", p.String())
+			break
+		}
+	}
+	if len(cfg.SecretKey) < 32 {
+		return nil, errors.New("app: LOOKOUT_SECRET_KEY must be at least 32 bytes")
+	}
+	d, err := OpenDB(context.Background(), cfg, log)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			_ = d.Close()
+		}
+	}()
+	errs := &web.ErrorPages{R: rd}
+	rt := web.NewRouter(log, web.NewCSP(cfg.Origin()), strings.HasPrefix(cfg.Origin(), "https://"),
+		web.RouterOptions{Trusted: cfg.TrustedProxies, CSRF: web.NewCSRF(cfg.SecretKey)})
+	rt.SetErrorPages(errs)
+	var q *mail.Queue
+	sender := o.mail
+	switch {
+	case sender != nil:
+	case cfg.MailEnabled():
+		q = mail.NewQueue(mail.NewSMTP(cfg.SMTP), log)
+		sender = q
+	default:
+		sender = mail.Disabled{}
+	}
+	acc, err := accounts.New(accounts.Deps{Cfg: cfg, Log: log, DB: d, Render: rd, Errors: errs, Mail: sender, Clock: o.clock, OIDCClient: o.oidc})
+	if err != nil {
+		return nil, err
+	}
+	acc.Register(rt)
+	inv := invites.New(invites.Deps{Cfg: cfg, Log: log, DB: d, Render: rd, Errors: errs, Accounts: acc, Mail: sender, Clock: o.clock})
+	inv.Register(rt)
+	admin.New(admin.Deps{Cfg: cfg, DB: d, Log: log, Render: rd, Errors: errs, Accounts: acc, Invites: inv, Mail: sender}).Register(rt)
+	settings.New(settings.Deps{Cfg: cfg, Log: log, Render: rd, Errors: errs, Accounts: acc}).Register(rt)
+	rt.SetAuthenticator(acc)
+	rt.Handle(web.Route{Pattern: "GET /{$}", Access: web.AccessReader, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rd.Page(w, r, http.StatusOK, "home/index", web.View{Path: r.URL.Path})
 	})})
 	rt.Handle(web.Route{Pattern: "GET /static/", Access: web.AccessPublic, Handler: assets.Handler()})
-	rt.Handle(web.Route{Pattern: "/", Access: web.AccessPublic, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rd.Page(w, http.StatusNotFound, "core/notfound", web.View{Title: "Not found", Path: r.URL.Path})
-	})})
+	rt.Handle(web.Route{Pattern: "/", Access: web.AccessPublic, Handler: http.HandlerFunc(errs.NotFound)})
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("ok\n"))
 	})
-	return &App{router: rt, internal: mux}, nil
+	return &App{router: rt, internal: mux, db: d, accounts: acc, invites: inv, queue: q}, nil
 }
+
+// Run does the app's background work until ctx ends: the accounts service
+// (the setup token, session last-seen writes and the sweep) and the mail
+// queue, which spends up to ten seconds delivering what is left.
+func (a *App) Run(ctx context.Context) {
+	// The queue is stopped only after the accounts service has returned, so
+	// mail that service sends while shutting down (a late reset notice) is
+	// still delivered or drained.
+	qctx, stopQueue := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopQueue()
+	var wg sync.WaitGroup
+	if a.queue != nil {
+		wg.Add(1)
+		go func() { defer wg.Done(); a.queue.Run(qctx) }()
+	}
+	a.accounts.Run(ctx)
+	stopQueue()
+	wg.Wait()
+}
+
+// Close closes the database. Call it after Run has returned.
+func (a *App) Close() error { return a.db.Close() }
+
+// Accounts is the accounts service.
+func (a *App) Accounts() *accounts.Service { return a.accounts }
+
+// Invites is the invites service.
+func (a *App) Invites() *invites.Service { return a.invites }
+
+// DB is the app's database.
+func (a *App) DB() *db.DB { return a.db }
 
 // Handler is the app router.
 func (a *App) Handler() http.Handler { return a.router }

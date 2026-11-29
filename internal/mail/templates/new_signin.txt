@@ -1,0 +1,10 @@
+New sign-in to {{.SiteName}}
+
+Your account {{.Username}} on {{.SiteName}} was just signed in to.
+
+Method: {{.Method}}
+Address: {{.IP}}
+Time: {{.When}}
+
+{{if .Link}}If this was not you, change your password now: {{.Link}}{{else}}If this was not you, change your password now.{{end}}
+Then ask an admin to review your account.

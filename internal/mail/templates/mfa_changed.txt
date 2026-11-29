@@ -1,0 +1,8 @@
+Two-factor sign-in changed on {{.SiteName}}
+
+The two-factor sign-in settings for {{.Username}} on {{.SiteName}} were changed.
+
+Time: {{.When}}
+Address: {{.IP}}
+
+If you did not do this, change your password now and ask an admin to review your account.

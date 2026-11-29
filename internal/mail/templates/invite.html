@@ -1,0 +1,9 @@
+{{define "band"}}INVITE{{end}}
+{{define "action"}}Create your account{{end}}
+{{define "footer"}}You got this because {{.Username}} invited you to {{.SiteName}}. If you were not expecting it, ignore this message.{{end}}
+{{define "body"}}<h1 class="pb-e-ink" style="margin:0 0 8px;font:600 23px/30px Georgia,'Source Serif 4',serif;color:#17150f;">You are invited to {{.SiteName}}</h1>
+<p class="pb-e-muted" style="margin:0 0 8px;font:400 16px/24px Georgia,'Source Serif 4',serif;color:#5b564c;">{{.Username}} invited you to {{.SiteName}} as a {{.Role}}. The link below sets up your account.</p>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:12px 0 4px;font:400 14px/20px 'Courier New',monospace;">
+<tr><td class="pb-e-muted pb-e-rule" style="padding:7px 0;color:#5b564c;border-top:1px solid #e8e3d8;width:38%;">role</td><td class="pb-e-ink pb-e-rule" style="padding:7px 0;color:#17150f;border-top:1px solid #e8e3d8;">{{.Role}}</td></tr>
+<tr><td class="pb-e-muted pb-e-rule" style="padding:7px 0;color:#5b564c;border-top:1px solid #e8e3d8;width:38%;">link works for</td><td class="pb-e-ink pb-e-rule" style="padding:7px 0;color:#17150f;border-top:1px solid #e8e3d8;">{{.Expires}}</td></tr>
+</table>{{end}}

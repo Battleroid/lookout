@@ -47,6 +47,14 @@ Run `make test && make lint` before committing.
   - Tables are STRICT, and timestamps are INTEGER unix milliseconds.
   - Writes go through `db.Tx`, and no transaction is held across client I/O.
   - Observability data is never copied into the database.
+- **Auth rules** (from milestone 2; keep them):
+  - Roles are exactly `admin` and `reader`. New users are `reader` unless an admin picks `admin` on the invite or uses CLI `create-user --admin`. Setup creates the first admin, and subs in `LOOKOUT_OIDC_ADMIN_SUBS` are promoted on SSO. The last active admin can never be demoted, disabled or removed, on any path (UI, CLI, OIDC). SSO never demotes.
+  - Cookies are `__Host-` prefixed, `Secure`, `HttpOnly`, `Path=/`, no `Domain`; session and OIDC are `SameSite=Lax`, challenge cookies `Strict`. Sessions store only the SHA-256 of the token, last 7 days idle and 30 absolute, and every sign-in creates a new one. Revoke all sessions on password change or reset, MFA reset, disable, removal and demotion; a disabled or removed user gets 401 or a redirect on the next request.
+  - CSRF: `http.CrossOriginProtection` on everything, plus the HMAC token on POST/PUT/PATCH/DELETE for requests with a session.
+  - Secrets accept `X` or `X_FILE`. Config errors name the variable and never echo a value. `LOOKOUT_REQUIRE_MFA` defaults to `all` and covers password sessions only.
+  - The setup token lives 0600 in `<data>/setup-token`, is never logged, works once for 30 minutes, and is submitted by form, never in a URL.
+  - OIDC sign-in is only for a linked identity, an allowlisted user (prefer `sub:<id>`; plain names bind durably to the first subject) or a valid invite.
+  - Passwords are Argon2id (m=19456, t=2, p=1); CLI passwords come from stdin only. No transaction is held across network or mail I/O. Every route declares its access.
 - **Use kit components for UI.** All UI comes from the Patchbay kit (https://github.com/Battleroid/patchbay-ui-kit). Before building or changing any UI:
   - Read the component guide (`docs/dev/patchbay/COMPONENT-GUIDE.md`) to pick the component that fits.
   - Read that component's `docs/dev/patchbay/components/<Name>/README.md`, and follow its markup, hooks and events exactly.

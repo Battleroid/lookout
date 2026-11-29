@@ -6,8 +6,17 @@ services:
     image: ghcr.io/battleroid/lookout:0.1.0 # bumped by hand to the latest release (release-please does not touch this file)
     container_name: lookout
     restart: unless-stopped
+    # Create lookout.env (mode 0600) next to this file and keep it out of git.
+    # Secrets go there; each also accepts a *_FILE variant. Names only, set your own values:
+    #   LOOKOUT_SECRET_KEY=            (required; e.g. output of: head -c 48 /dev/urandom | base64)
+    #   LOOKOUT_OIDC_CLIENT_SECRET=    (only with SSO)
+    #   LOOKOUT_SMTP_PASSWORD=         (only with mail)
+    env_file: lookout.env
     environment:
       LOOKOUT_BASE_URL: https://lookout.internal.example.com
+      # LOOKOUT_TRUSTED_PROXIES: 172.18.0.0/16   # your reverse proxy's network
+      # LOOKOUT_OIDC_ISSUER: https://gitea.example.com   # your Gitea; also CLIENT_ID, ADMIN_SUBS, ALLOWED_USERS
+      # LOOKOUT_SMTP_HOST: smtp.example.com   # also SMTP_FROM, SMTP_USERNAME
     volumes:
       - ./data:/data
     healthcheck:

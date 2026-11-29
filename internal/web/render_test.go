@@ -19,7 +19,7 @@ func TestRenderFailureIsLogged(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := httptest.NewRecorder()
-	rd.Page(rec, 200, "nope/missing", View{})
+	rd.Page(rec, httptest.NewRequest("GET", "/", nil), 200, "nope/missing", View{})
 	if rec.Code != 500 {
 		t.Fatalf("status %d, want 500", rec.Code)
 	}

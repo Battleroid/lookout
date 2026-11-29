@@ -1,0 +1,8 @@
+{{define "band"}}ACCOUNT NOTICE{{end}}
+{{define "action"}}{{end}}
+{{define "footer"}}An admin removed your account. If this looks wrong, ask them about it.{{end}}
+{{define "body"}}<h1 class="pb-e-ink" style="margin:0 0 8px;font:600 23px/30px Georgia,'Source Serif 4',serif;color:#17150f;">Your account was removed</h1>
+<p class="pb-e-muted" style="margin:0 0 8px;font:400 16px/24px Georgia,'Source Serif 4',serif;color:#5b564c;">The account <b>{{.Username}}</b> on {{.SiteName}} was removed, and its sessions have ended.</p>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:12px 0 4px;font:400 14px/20px 'Courier New',monospace;">
+<tr><td class="pb-e-muted pb-e-rule" style="padding:7px 0;color:#5b564c;border-top:1px solid #e8e3d8;width:38%;">time</td><td class="pb-e-ink pb-e-rule" style="padding:7px 0;color:#17150f;border-top:1px solid #e8e3d8;">{{.When}}</td></tr>
+</table>{{end}}
