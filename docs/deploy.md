@@ -21,17 +21,19 @@ Run these in the directory that holds `compose.yml`.
    chmod 0700 data
    ```
 
-2. **Create the env file,** `lookout.env`, mode 0600, and keep it out of git. It needs at least:
+2. **Create the env file,** `lookout.env`, and keep it out of git. Create it empty with mode 0600 first, so the secret is never in a readable file:
+
+   ```sh
+   install -m 0600 /dev/null lookout.env
+   ```
+
+   Then edit it. It needs at least:
 
    ```sh
    LOOKOUT_SECRET_KEY=<at least 32 random bytes, e.g. from: head -c 48 /dev/urandom | base64>
    ```
 
    Add `LOOKOUT_OIDC_CLIENT_SECRET` or `LOOKOUT_SMTP_PASSWORD` if you use SSO or mail. Each secret also accepts a `_FILE` variant. Set the other variables (`LOOKOUT_BASE_URL`, the source URLs) in the `environment:` block of `compose.yml`. Every variable is described in [configuration.md](configuration.md).
-
-   ```sh
-   install -m 0600 /dev/null lookout.env
-   ```
 
 3. **Create the external networks** the sample expects. Skip any you already have, and use the names of your own reverse proxy and monitoring networks:
 
@@ -54,8 +56,8 @@ Run these in the directory that holds `compose.yml`.
    docker exec lookout lookout check-sources
    ```
 
-   `check-sources` builds the inventory once and prints one line per source (`ok`, `disabled` or `down` with a reason), then a count of unmatched targets, routes and route conflicts. It exits non-zero if any configured source is down. Flags:
-   - `--timeout 30s` overall time limit (default 30s, at most 5m).
+   `check-sources` builds the inventory once and prints one line per source (`ok`, `disabled` or `down` with a reason), then a count of unmatched targets, routes and route conflicts. A working source shows its counts: containers (and any it could not inspect), manifests loaded and problems (the first 20 invalid files are listed with a reason), and Caddyfile routes, skipped and unverified. An invalid manifest file is a problem, not a down source; the manifest source is down only when its directory cannot be read, and the Caddyfile source when the file cannot be read or is cut off with no earlier good copy. It exits non-zero if any configured source is down. Flags:
+   - `--timeout 60s` overall time limit (default 60s, at most 5m). Each source's own deadline is cut to end before it, so every source still gets its line.
    - `--dump` also prints the redacted snapshot as JSON.
 
    Then follow the first-run steps in the [README](../README.md#signing-in) to create the first admin.
@@ -68,9 +70,10 @@ Lookout does not parse Caddy configuration. It reads comments from a Caddyfile t
 - A route comment sits above the route's `handle` block: `# <stack>: <host>[/path] -> <host>:<port>`, or `-> static <dir>` for a directory served as files. Optional suffixes are `[lan only]` and `[basic auth: true]` or `[basic auth: external]`.
 - The upstream must be a plain `host:port`, and the `handle @matcher {` block that follows must reverse-proxy to that upstream (or serve that directory) for the route to count as verified.
 - A host is also treated as LAN only when it ends with one of `LOOKOUT_LAN_ONLY_SUFFIXES`.
+- A zone whose header description starts with `redirect` (for example `# ---- old.example.com (redirect to example.com)`) contributes no routes: comments under it are ignored.
 
 If your Caddyfile is hand-written, leave `LOOKOUT_CADDYFILE` unset; routes will simply be absent.
 
 ## Updating
 
-Bump the image tag in `compose.yml` to the release you want, then `docker compose pull && docker compose up -d`.
+The image tag in the sample `compose.yml` follows the latest release. Set it to the release you want, then `docker compose pull && docker compose up -d`.

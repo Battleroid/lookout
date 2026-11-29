@@ -27,7 +27,8 @@ services:
     # The image's entrypoint renders its config into /usr/local/etc/haproxy,
     # which a read-only root filesystem forbids. This renders the same
     # template into /tmp instead (the entrypoint's default IPv4+IPv6 bind) and
-    # starts haproxy as the entrypoint would.
+    # starts haproxy as the entrypoint would. Re-check this when bumping the
+    # proxy image: it depends on the template path and on ${BIND_CONFIG}.
     entrypoint:
       - sh
       - -c
@@ -61,7 +62,8 @@ services:
       - lookout-docker
 
   lookout:
-    image: ghcr.io/battleroid/lookout:0.1.0 # bumped by hand to the latest release (release-please does not touch this file)
+    # release-please sets this tag to each new release (extra-files in release-please-config.json).
+    image: ghcr.io/battleroid/lookout:0.1.0 # x-release-please-version
     container_name: lookout
     restart: unless-stopped
     read_only: true # /data is the only writable path
@@ -80,7 +82,9 @@ services:
       # LOOKOUT_OIDC_ISSUER: https://gitea.example.com   # your Gitea; also CLIENT_ID, ADMIN_SUBS, ALLOWED_USERS
       # LOOKOUT_SMTP_HOST: smtp.example.com   # also SMTP_FROM, SMTP_USERNAME
 
-      # Data sources. Each is optional; remove the ones you do not run.
+      # Data sources. Each is optional; remove the ones you do not run. Docker
+      # is the exception: unset, LOOKOUT_DOCKER_HOST falls back to
+      # unix:///var/run/docker.sock, which this container does not mount.
       LOOKOUT_DOCKER_HOST: tcp://lookout-socket-proxy:2375
       # These names resolve on the `monitoring` network; use your own service names.
       LOOKOUT_PROMETHEUS_URL: http://prometheus:9090

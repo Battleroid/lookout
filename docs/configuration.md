@@ -34,7 +34,7 @@ Every secret accepts `X` or `X_FILE` (the file's contents, trimmed). Setting bot
 
 ## Data sources
 
-Every source is optional. An unset source is disabled, not an error. Lookout only ever reads from them.
+Every source is optional. An unset source is disabled, not an error, except Docker: an unset `LOOKOUT_DOCKER_HOST` falls back to `unix:///var/run/docker.sock`, so Docker cannot be turned off, and on a host without that socket it shows as down (and `check-sources` exits non-zero). Lookout only ever reads from them.
 
 | Variable | Default | Meaning |
 |---|---|---|
