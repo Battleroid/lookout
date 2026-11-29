@@ -132,13 +132,18 @@ func New() *World {
 			name: "shop-api", project: "shop", service: "api", image: "registry.example.com/shop/api:1.4.0",
 			state: "running", health: "healthy", dependsOn: "db:service_started:false",
 			// Planted secrets: the client must never let these out.
-			env:         []string{"DB_PASSWORD=hunter2", "URL=postgres://u:hunter2@db", "TZ=UTC"},
-			cmd:         []string{"api", "--requirepass", "hunter2"},
-			healthTest:  []string{"CMD-SHELL", "curl -u u:hunter2 http://localhost:9000/healthz"},
-			extraLabels: map[string]string{"x.basicauth.users": "u:$2y$05$fakehash", "org.opencontainers.image.version": "1.4.0"},
-			nets:        []attach{{"proxy", []string{"shop-api", "api"}}, {"shop_default", []string{"shop-api", "api"}}},
-			mounts:      []mount{{"bind", "/srv/fast/appdata/shop/config", "/config", false}},
-			ports:       []port{{private: 9000}, {private: 9090}}, memLimit: 512 << 20, restarts: 1,
+			env:        []string{"DB_PASSWORD=hunter2", "URL=postgres://u:hunter2@db", "TZ=UTC"},
+			cmd:        []string{"api", "--requirepass", "hunter2"},
+			healthTest: []string{"CMD-SHELL", "curl -u u:hunter2 http://localhost:9000/healthz"},
+			extraLabels: map[string]string{ //nolint:gosec // G101: a planted fake credential the page tests prove never renders
+				"x.basicauth.users":                "u:$2y$05$fakehash",
+				"org.opencontainers.image.version": "1.4.0",
+				// A kept label, so its value renders: only its URL userinfo may not.
+				"org.opencontainers.image.source": "https://u:hunter2@git.example.com/shop/api",
+			},
+			nets:   []attach{{"proxy", []string{"shop-api", "api"}}, {"shop_default", []string{"shop-api", "api"}}},
+			mounts: []mount{{"bind", "/srv/fast/appdata/shop/config", "/config", false}},
+			ports:  []port{{private: 9000}, {private: 9090}}, memLimit: 512 << 20, restarts: 1,
 		},
 		{
 			name: "shop-db", project: "shop", service: "db", image: "postgres:16",

@@ -74,13 +74,14 @@ func (p *Pages) stack(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	sp, found := StackView(snap, p.d.Readings.Read(r.Context()), name)
+	rd := p.d.Readings.Read(r.Context())
+	sp, found := StackView(snap, rd, name)
 	if !found {
 		p.d.Errors.NotFound(w, r)
 		return
 	}
 	p.d.Render.Page(w, r, http.StatusOK, "pages/stack", web.View{Title: name, Path: r.URL.Path, Data: stackView{
-		StackPage: sp, Crumbs: stackCrumbs(name, ""), Down: downSources(snap),
+		StackPage: sp, Crumbs: stackCrumbs(name, ""), Down: downSources(snap, rd),
 	}})
 }
 
@@ -94,13 +95,14 @@ func (p *Pages) container(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	cp, found := ContainerView(snap, p.d.Readings.Read(r.Context()), name, cname)
+	rd := p.d.Readings.Read(r.Context())
+	cp, found := ContainerView(snap, rd, name, cname)
 	if !found {
 		p.d.Errors.NotFound(w, r)
 		return
 	}
 	p.d.Render.Page(w, r, http.StatusOK, "pages/container", web.View{Title: cname, Path: r.URL.Path, Data: containerView{
-		ContainerPage: cp, Crumbs: stackCrumbs(name, cname), Down: downSources(snap),
+		ContainerPage: cp, Crumbs: stackCrumbs(name, cname), Down: downSources(snap, rd),
 	}})
 }
 

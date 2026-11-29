@@ -2,6 +2,7 @@ package pages_test
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"github.com/Battleroid/lookout/internal/inventory"
 	"github.com/Battleroid/lookout/internal/pages"
 	"github.com/Battleroid/lookout/internal/readings"
+	"github.com/Battleroid/lookout/internal/testutil"
 )
 
 var planted = []string{"hunter2", "$2y$", "requirepass", "curl -u", "fakehash"}
@@ -117,6 +119,20 @@ func TestContainerPageRenders(t *testing.T) {
 	}
 }
 
+func TestContainerPagePromDown(t *testing.T) {
+	s, c := hostServer(t, testutil.Env("PROMETHEUS_URL", "http://127.0.0.1:1"))
+	res, body := s.Get(t, c, "/stacks/shop/c/shop-api")
+	if res.StatusCode != 200 {
+		t.Fatalf("status %d", res.StatusCode)
+	}
+	if got := noticeTitles(t, body); len(got) != 1 || got[0] != "Metrics unavailable" {
+		t.Errorf("notices = %q, want only the metrics notice", got)
+	}
+	if strings.Contains(body, `<svg class="pb-spark`) {
+		t.Errorf("sparkline without metrics")
+	}
+}
+
 func TestContainerPageNames(t *testing.T) {
 	snap := builtSnap()
 	snap.Sources = nil
@@ -177,10 +193,26 @@ func TestAllPagesNoSecrets(t *testing.T) {
 	if len(paths) < 8 {
 		t.Fatalf("only %d pages: %v", len(paths), paths)
 	}
+	const api = "/stacks/shop/c/shop-api" // the container the secrets are planted on
+	if !slices.Contains(paths, api) {
+		t.Fatalf("%s not scanned: %v", api, paths)
+	}
 	for _, p := range paths {
 		res, body := s.Get(t, c, p)
 		if res.StatusCode != 200 {
 			t.Errorf("%s: status %d", p, res.StatusCode)
+		}
+		if p == api {
+			// Positive control: the page shows the env key and the kept
+			// label, with the label's URL userinfo stripped.
+			for _, want := range []string{"DB_PASSWORD", "org.opencontainers.image.source", "https://git.example.com/shop/api"} {
+				if !strings.Contains(body, want) {
+					t.Errorf("%s lacks %q", p, want)
+				}
+			}
+			if strings.Contains(body, "@git.example.com") {
+				t.Errorf("%s shows the label's userinfo", p)
+			}
 		}
 		for _, secret := range planted {
 			if strings.Contains(body, secret) {

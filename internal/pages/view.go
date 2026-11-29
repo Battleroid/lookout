@@ -1,6 +1,9 @@
 package pages
 
-import "github.com/Battleroid/lookout/internal/inventory"
+import (
+	"github.com/Battleroid/lookout/internal/inventory"
+	"github.com/Battleroid/lookout/internal/readings"
+)
 
 // Crumb is one step of a breadcrumb trail. The last has no Href.
 type Crumb struct{ Label, Href string }
@@ -34,13 +37,20 @@ type DownSource struct {
 	Stale bool
 }
 
-// downSources lists the sources a snapshot reports down, in order.
-func downSources(snap inventory.Snapshot) []DownSource {
+// downSources lists the sources a snapshot reports down, in order. While the
+// metrics notice is up (r is disabled or has problems), the Prometheus-backed
+// sources are left out: one outage gets one notice.
+func downSources(snap inventory.Snapshot, r readings.Readings) []DownSource {
+	metricsNotice := len(metricsNotices(r)) > 0
 	var out []DownSource
 	for _, st := range snap.Sources {
-		if st.State == inventory.StateDown {
-			out = append(out, DownSource{SourceStatus: st, Stale: st.Name == inventory.NameDocker})
+		if st.State != inventory.StateDown {
+			continue
 		}
+		if metricsNotice && (st.Name == inventory.NamePrometheus || st.Name == inventory.NameDatasets) {
+			continue
+		}
+		out = append(out, DownSource{SourceStatus: st, Stale: st.Name == inventory.NameDocker})
 	}
 	return out
 }

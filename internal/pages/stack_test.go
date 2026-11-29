@@ -267,14 +267,30 @@ func TestStackPagePromDown(t *testing.T) {
 	if res.StatusCode != 200 {
 		t.Fatalf("status %d", res.StatusCode)
 	}
-	if !strings.Contains(body, "—") {
-		t.Errorf("no dash")
+	shop, _ := s.App.Inventory().Snapshot().Stack("shop")
+	// The restarts and req/s tiles, and every container's CPU and memory.
+	if n := strings.Count(body, `<div class="pb-tile__value">—</div>`); n != 2 {
+		t.Errorf("%d dashed tiles, want 2", n)
+	}
+	if n, want := strings.Count(body, `<span class="pb-metric__value">—</span>`), 2*len(shop.Containers); n != want {
+		t.Errorf("%d dashed container metrics, want %d", n, want)
 	}
 	if strings.Contains(body, `<svg class="pb-spark`) || strings.Contains(body, "pb-tile__bg") {
 		t.Errorf("sparkline without metrics")
 	}
-	if n := strings.Count(body, "Metrics unavailable"); n != 1 {
-		t.Errorf("%d metrics notices, want 1", n)
+	// The outage is one notice; the shop's firing alerts keep theirs.
+	var outage []string
+	titles := noticeTitles(t, body)
+	if len(titles) != 2 {
+		t.Errorf("notices = %q, want the metrics and firing-alerts notices", titles)
+	}
+	for _, title := range titles {
+		if !strings.Contains(title, "firing:") {
+			outage = append(outage, title)
+		}
+	}
+	if len(outage) != 1 || outage[0] != "Metrics unavailable" {
+		t.Errorf("outage notices = %q, want only the metrics notice", outage)
 	}
 	if regexp.MustCompile(`d="[^"]*(NaN|Inf)`).MatchString(body) {
 		t.Errorf("non-finite in a path")
@@ -536,8 +552,8 @@ func TestUnmountedVolumeMatchedByDataset(t *testing.T) {
 
 func TestSourcesNoticeStaleOnlyForDocker(t *testing.T) {
 	snap := builtSnap()
-	snap.Sources = []inventory.SourceStatus{{Name: "prometheus", State: inventory.StateDown, Error: "timeout"}}
-	if body := get(newRouter(t, snap, true), "/stacks/shop").Body.String(); !strings.Contains(body, "prometheus: timeout") || strings.Contains(body, "may be stale") {
+	snap.Sources = []inventory.SourceStatus{{Name: inventory.NameAlertmanager, State: inventory.StateDown, Error: "timeout"}}
+	if body := get(newRouter(t, snap, true), "/stacks/shop").Body.String(); !strings.Contains(body, "alertmanager: timeout") || strings.Contains(body, "may be stale") {
 		t.Errorf("non-docker source marked stale")
 	}
 }

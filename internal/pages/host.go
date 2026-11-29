@@ -81,7 +81,7 @@ func HostView(s inventory.Snapshot, r readings.Readings) HostPage {
 			{Label: "Load (1m)", Series: r.Host.Load1},
 		},
 		Agents:  s.HostTargets,
-		Down:    downSources(s),
+		Down:    downSources(s, r),
 		BuiltAt: s.BuiltAt,
 	}
 	hp.Notices = metricsNotices(r)

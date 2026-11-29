@@ -208,11 +208,48 @@ func TestHostPagePromDown(t *testing.T) {
 	if strings.Contains(body, `<svg class="pb-spark`) || strings.Contains(body, "pb-tile__bg") {
 		t.Errorf("sparkline without metrics")
 	}
-	if n := strings.Count(body, "Metrics unavailable"); n != 1 {
-		t.Errorf("%d metrics notices, want 1", n)
+	if got := noticeTitles(t, body); len(got) != 1 || got[0] != "Metrics unavailable" {
+		t.Errorf("notices = %q, want only the metrics notice", got)
 	}
 	if strings.Contains(body, "d=\"M") && regexp.MustCompile(`d="[^"]*(NaN|Inf)`).MatchString(body) {
 		t.Errorf("non-finite in a path")
+	}
+}
+
+var noticeRE = regexp.MustCompile(`(?s)<div class="pb-notice"[^>]*>.*?<p class="pb-notice__title">([^<]*)</p>`)
+
+// noticeTitles lists the title of every Notice element on a page, in order.
+func noticeTitles(t *testing.T, body string) []string {
+	t.Helper()
+	var out []string
+	for _, m := range noticeRE.FindAllStringSubmatch(body, -1) {
+		out = append(out, m[1])
+	}
+	if n := strings.Count(body, `class="pb-notice"`); n != len(out) {
+		t.Fatalf("%d notice elements but %d titles", n, len(out))
+	}
+	return out
+}
+
+// One outage, one notice: with the metrics notice up, the Prometheus-backed
+// sources are not listed again as down. Other sources still are.
+func TestOneNoticePerOutage(t *testing.T) {
+	snap := builtSnap()
+	snap.Sources = []inventory.SourceStatus{
+		{Name: inventory.NameDocker, State: inventory.StateDown, Error: "unreachable"},
+		{Name: inventory.NamePrometheus, State: inventory.StateDown, Error: "timeout"},
+		{Name: inventory.NameDatasets, State: inventory.StateDown, Error: "timeout"},
+		{Name: inventory.NameAlertmanager, State: inventory.StateOK},
+	}
+	rt := newRouter(t, snap, true) // no Reader: the metrics notice is up
+	for _, p := range []string{"/", "/stacks/shop", "/stacks/shop/c/shop-api"} {
+		body := get(rt, p).Body.String()
+		if got := noticeTitles(t, body); len(got) != 2 || got[0] != "Some sources are down." || got[1] != "Metrics are not configured" {
+			t.Errorf("%s: notices = %q, want the sources and metrics notices", p, got)
+		}
+		if !strings.Contains(body, "docker: unreachable") || strings.Contains(body, "prometheus: timeout") || strings.Contains(body, "prometheus_datasets: timeout") {
+			t.Errorf("%s: sources notice lists the wrong sources", p)
+		}
 	}
 }
 
