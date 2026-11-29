@@ -289,6 +289,14 @@ func (s *Store) CreateUser(ctx context.Context, nu NewUser, actor Actor) (User, 
 	return s.UserByID(ctx, id)
 }
 
+// RevokeResetChallengesTx deletes the pending password-reset links of uid.
+// A change of the account's email address calls it in its transaction, so a
+// link mailed to the old address can't be used afterwards.
+func (s *Store) RevokeResetChallengesTx(ctx context.Context, tx *sql.Tx, uid string) error {
+	_, err := tx.ExecContext(ctx, `DELETE FROM auth_challenges WHERE user_id = ? AND kind = ?`, uid, ChallengePasswordReset)
+	return err
+}
+
 // PreparedUser is a NewUser that passed validation, with its password hashed.
 type PreparedUser struct{ p prepared }
 
@@ -299,9 +307,19 @@ func PrepareUser(ctx context.Context, nu NewUser) (PreparedUser, error) {
 	return PreparedUser{p}, err
 }
 
+// ForInvite sets the address (proven, so verified) and role of a claimed
+// invite on the prepared user.
+func (pu PreparedUser) ForInvite(email, role string) PreparedUser {
+	pu.p.Email, pu.p.EmailVerified, pu.p.Role = email, true, role
+	return pu
+}
+
 // CreateUserTx creates the account inside tx and returns its id. The caller
 // audits it. ErrUsernameTaken and ErrEmailTaken are returned as such.
 func (s *Store) CreateUserTx(ctx context.Context, tx *sql.Tx, pu PreparedUser) (string, error) {
+	if !validRole(pu.p.Role) {
+		return "", ErrBadRole
+	}
 	return createUserTx(ctx, tx, pu.p, s.now())
 }
 

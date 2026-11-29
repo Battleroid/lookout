@@ -51,6 +51,9 @@ type Service struct {
 	oidc     *oidcFlow // nil when SSO is not configured
 	invites  Invites   // noInvites until SetInvites
 
+	resetSem chan struct{} // bounds the background password-reset work
+	resetWG  sync.WaitGroup
+
 	setupMu sync.Mutex // serializes writes and removal of the setup token file
 
 	passkeys bool                      // passkeys work here: BASE_URL names a domain
@@ -102,7 +105,8 @@ func New(d Deps) (*Service, error) {
 			resetIP:      ratelimit.New(5, 15*time.Minute, 5),
 			resetEmail:   ratelimit.New(3, time.Hour, 3),
 		},
-		invites: noInvites{},
+		invites:  noInvites{},
+		resetSem: make(chan struct{}, 4),
 	}
 	if d.Cfg.OIDCEnabled() {
 		var err error
@@ -158,6 +162,7 @@ func (s *Service) Run(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
+			s.resetWG.Wait() // reset mail still being made
 			if err := s.sessions.Flush(context.WithoutCancel(ctx)); err != nil {
 				s.d.Log.Warn("session flush", "err", err)
 			}

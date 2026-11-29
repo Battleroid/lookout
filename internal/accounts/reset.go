@@ -67,17 +67,36 @@ func (s *Service) forgotSubmit(w http.ResponseWriter, r *http.Request) {
 	// No target and no hint of the outcome: one row per request.
 	s.auditReq(ctx, r, "auth.reset_requested", "", nil)
 	if email, err := NormalizeEmail(typed); err == nil && allowed {
-		if err := s.sendReset(ctx, r, email); err != nil {
-			// Not shown: the page must not differ. The log has it.
-			s.d.Log.WarnContext(ctx, "password reset not sent", "err", err)
-		}
+		s.startReset(ctx, RequestActor(r), email)
 	}
 	s.forgotForm(w, r, http.StatusOK, true)
 }
 
+// startReset does the lookup, the challenge and the mail in the background,
+// so the answer takes as long whether or not an account has the address. The
+// work gets a context of its own (the request ends first), runs at most four
+// at a time, and is dropped with a log line when they are busy. Run's
+// shutdown waits for it.
+func (s *Service) startReset(ctx context.Context, actor Actor, email string) {
+	select {
+	case s.resetSem <- struct{}{}:
+	default:
+		s.d.Log.WarnContext(ctx, "password reset work dropped: too many in flight")
+		return
+	}
+	s.resetWG.Add(1)
+	bg, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second) // keeps the client address
+	go func() {
+		defer func() { cancel(); <-s.resetSem; s.resetWG.Done() }()
+		if err := s.sendReset(bg, actor, email); err != nil {
+			s.d.Log.WarnContext(bg, "password reset not sent", "err", err)
+		}
+	}()
+}
+
 // sendReset mails a reset link when an active account with a password has
 // the address, and does nothing otherwise.
-func (s *Service) sendReset(ctx context.Context, r *http.Request, email string) error {
+func (s *Service) sendReset(ctx context.Context, actor Actor, email string) error {
 	u, err := s.store.UserByEmail(ctx, email)
 	if errors.Is(err, ErrNotFound) {
 		return nil
@@ -102,7 +121,9 @@ func (s *Service) sendReset(ctx context.Context, r *http.Request, email string) 
 	}) {
 		return errors.New("mail was not handed to the sender")
 	}
-	s.auditReq(ctx, r, "auth.reset_sent", userTarget(u.ID), nil)
+	if err := s.store.Audit(ctx, actor, "auth.reset_sent", userTarget(u.ID), nil); err != nil {
+		s.d.Log.WarnContext(ctx, "audit write failed", "action", "auth.reset_sent", "err", err)
+	}
 	return nil
 }
 

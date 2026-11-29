@@ -1,4 +1,5 @@
 {{define "content"}}<form method="post" action="/invite/{{.Data.Token}}" data-form="invite">
+  {{if .CSRF}}<input type="hidden" name="csrf" value="{{.CSRF}}">{{end}}
   <h1 class="pb-auth__title">You're invited</h1>
   <p class="pb-auth__sub">Create your account on Lookout as a {{.Data.Role}}, with {{.Data.Email}}.</p>
   {{with .Data.Error}}<div class="pb-notice" data-status="down" role="alert"><span class="pb-icon pb-icon--status-down" aria-hidden="true"></span><p class="pb-notice__title">{{.}}</p></div>{{end}}

@@ -549,3 +549,103 @@ func TestInviteSSO(t *testing.T) {
 		t.Errorf("sso start of an unknown invite: %d", res.StatusCode)
 	}
 }
+
+var csrfField = regexp.MustCompile(`name="csrf" value="([^"]+)"`)
+
+func TestInviteRedeemWhileSignedIn(t *testing.T) {
+	s := testutil.NewServer(t)
+	_, token, err := s.App.Invites().Store().Create(context.Background(), "new@example.com", auth.RoleReader, accounts.Actor{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := "/invite/" + token
+	c := s.SignIn(t, s.CreateUser(t, "rita", auth.RoleReader).ID)
+	res, body := s.Get(t, c, p)
+	m := csrfField.FindStringSubmatch(body)
+	if res.StatusCode != http.StatusOK || m == nil {
+		t.Fatalf("invite page while signed in: %d, csrf field %v", res.StatusCode, m != nil)
+	}
+	if res.Header.Get("Referrer-Policy") != "no-referrer" {
+		t.Errorf("Referrer-Policy %q", res.Header.Get("Referrer-Policy"))
+	}
+	form := url.Values{"username": {"newbie"}, "password": {pw}}
+	if res, _ := s.Post(t, c, p, form, func(r *http.Request) { r.Header.Del("X-CSRF-Token") }); res.StatusCode != http.StatusForbidden {
+		t.Errorf("without the field: %d", res.StatusCode)
+	}
+	form.Set("csrf", m[1])
+	if res, _ := s.Post(t, c, p, form, func(r *http.Request) { r.Header.Del("X-CSRF-Token") }); res.StatusCode != http.StatusSeeOther {
+		t.Errorf("with the field: %d", res.StatusCode)
+	}
+}
+
+func TestInviteAPINeedsCSRFToken(t *testing.T) {
+	s := testutil.NewServer(t)
+	c := admin(t, s)
+	_, out, _ := invite(t, s, c, "new@example.com", "")
+	for _, call := range []struct{ method, path string }{{"POST", "/api/admin/invites"}, {"DELETE", "/api/admin/invites/" + out.Invite.ID}} {
+		req := s.Request(t, call.method, call.path, strings.NewReader(`{"email":"b@example.com"}`))
+		req.Header.Set("Content-Type", "application/json")
+		if res, _ := testutil.Do(t, c, req); res.StatusCode != http.StatusForbidden {
+			t.Errorf("%s without a token: %d", call.method, res.StatusCode)
+		}
+	}
+	if in, _ := list(t, s, c); len(in) != 1 || in[0].State != "pending" {
+		t.Errorf("a refused call changed %+v", in)
+	}
+}
+
+// SSO redeem refuses an address another account has, and with no account at
+// all (setup pending), and leaves the invite pending.
+func TestInviteSSORefusals(t *testing.T) {
+	p := oidctest.New(t)
+	s := ssoServer(t, p)
+	_, early, err := s.App.Invites().Store().Create(context.Background(), "early@example.com", auth.RoleReader, accounts.Actor{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.SetUser(oidctest.User{Subject: "30", PreferredUsername: "gus"})
+	if res, _ := ssoRedeem(t, s, s.Client(), "/invite/"+early); res.StatusCode != http.StatusForbidden {
+		t.Errorf("setup pending: %d", res.StatusCode)
+	}
+	if _, ok := userByName(t, s, "gus"); ok {
+		t.Error("an account came before setup")
+	}
+
+	if _, err := s.App.Accounts().Store().CreateUser(context.Background(),
+		accounts.NewUser{Username: "owner", Email: "shared@example.com"}, accounts.Actor{}); err != nil {
+		t.Fatal(err)
+	}
+	// The invite was made before the address belonged to anyone.
+	_, tok, err := s.App.Invites().Store().Create(context.Background(), "shared@example.com", auth.RoleReader, accounts.Actor{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, _ := ssoRedeem(t, s, s.Client(), "/invite/"+tok)
+	if res.StatusCode != http.StatusConflict {
+		t.Errorf("address in use: %d", res.StatusCode)
+	}
+	if _, ok := userByName(t, s, "gus"); ok {
+		t.Error("an account came from a refused invite")
+	}
+	in, _ := s.App.Invites().Store().List(context.Background())
+	for _, i := range in {
+		if i.State != "pending" {
+			t.Errorf("%s is %s", i.Email, i.State)
+		}
+	}
+}
+
+// Review minor 4: the account's role comes from the claim.
+func TestInviteRoleFromClaim(t *testing.T) {
+	s := testutil.NewServer(t)
+	_, token, err := s.App.Invites().Store().Create(context.Background(), "boss@example.com", auth.RoleAdmin, accounts.Actor{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, _ := redeem(t, s, s.Client(), "/invite/"+token, "boss", pw); res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("redeem: %d", res.StatusCode)
+	}
+	if u, _ := userByName(t, s, "boss"); u.Role != auth.RoleAdmin || u.Email != "boss@example.com" {
+		t.Errorf("%+v", u)
+	}
+}

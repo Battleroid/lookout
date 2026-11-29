@@ -135,17 +135,19 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) {
 	// A refusal is reported here and no invite is kept.
 	if err := s.sendInvite(ctx, r, inv, link); err != nil {
 		s.d.Log.WarnContext(ctx, "invite mail not sent", "invite", inv.ID, "err", err)
-		_ = s.store.Delete(context.WithoutCancel(ctx), inv.ID)
+		if derr := s.store.Delete(context.WithoutCancel(ctx), inv.ID); derr != nil {
+			s.d.Log.ErrorContext(ctx, "invite not removed after a refused mail", "invite", inv.ID, "err", derr)
+		}
 		s.d.Errors.Error(w, r, http.StatusBadGateway, "mail_failed", "The invite email could not be sent. Check the mail settings.")
 		return
 	}
+	// The mail is out, so the invite is live whatever happens next: answer 201.
 	if err := s.store.MarkSent(ctx, inv.ID, actor); err != nil {
-		s.serverError(w, r, err)
-		return
-	}
-	if inv, err = s.store.Get(ctx, inv.ID); err != nil {
-		s.serverError(w, r, err)
-		return
+		s.d.Log.ErrorContext(ctx, "invite sent but not marked", "invite", inv.ID, "err", err)
+	} else if fresh, err := s.store.Get(ctx, inv.ID); err != nil {
+		s.d.Log.ErrorContext(ctx, "invite sent but not re-read", "invite", inv.ID, "err", err)
+	} else {
+		inv = fresh
 	}
 	web.JSON(w, http.StatusCreated, map[string]any{"invite": inv})
 }
@@ -275,7 +277,8 @@ func (s *Service) redeem(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		if uid, err = s.d.Accounts.Store().CreateUserTx(ctx, tx, pu); err != nil {
+		// The address and role come from the claim, not the earlier read.
+		if uid, err = s.d.Accounts.Store().CreateUserTx(ctx, tx, pu.ForInvite(claim.Email, claim.Role)); err != nil {
 			return err
 		}
 		if err := s.store.UsedByTx(ctx, tx, claim.ID, uid); err != nil {

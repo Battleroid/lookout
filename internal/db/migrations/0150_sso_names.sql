@@ -17,4 +17,4 @@ CREATE TABLE sso_name_bindings (
 INSERT OR IGNORE INTO sso_name_bindings (provider, username, subject, created_at)
 SELECT provider, username, subject, created_at FROM user_identities
 WHERE username IS NOT NULL AND username != ''
-ORDER BY created_at;
+ORDER BY created_at, rowid;

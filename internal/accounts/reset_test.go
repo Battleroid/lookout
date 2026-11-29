@@ -2,6 +2,7 @@ package accounts_test
 
 import (
 	"context"
+	"database/sql"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -30,7 +31,9 @@ func forgot(t *testing.T, s *testutil.Server, c *http.Client, email string, mut 
 	t.Helper()
 	n := forgotFrom.Add(1)
 	mut = append([]func(*http.Request){from("198.51.100." + strconv.Itoa(int(n%250)+1))}, mut...)
-	return s.Post(t, c, "/password/forgot", url.Values{"email": {email}}, mut...)
+	res, body := s.Post(t, c, "/password/forgot", url.Values{"email": {email}}, mut...)
+	s.App.Accounts().WaitResetWork() // the lookup and the mail run after the answer
+	return res, body
 }
 
 func resetServer(t *testing.T, opts ...testutil.Option) *testutil.Server {
@@ -120,8 +123,12 @@ func TestForgotPasswordUniform(t *testing.T) {
 	}
 	// No audit row names an address, and the request rows have no target.
 	var withAt, withTarget int
-	_ = s.App.DB().R.QueryRow(`SELECT count(*) FROM audit_log WHERE details LIKE '%@%' OR ip LIKE '%@%'`).Scan(&withAt)
-	_ = s.App.DB().R.QueryRow(`SELECT count(*) FROM audit_log WHERE action = 'auth.reset_requested' AND (target IS NOT NULL OR details != '{}')`).Scan(&withTarget)
+	if err := s.App.DB().R.QueryRow(`SELECT count(*) FROM audit_log WHERE details LIKE '%@%' OR ip LIKE '%@%'`).Scan(&withAt); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.App.DB().R.QueryRow(`SELECT count(*) FROM audit_log WHERE action = 'auth.reset_requested' AND (target IS NOT NULL OR details != '{}')`).Scan(&withTarget); err != nil {
+		t.Fatal(err)
+	}
 	if withAt != 0 || withTarget != 0 {
 		t.Errorf("audit rows leak: %d with an address, %d requests with a target or details", withAt, withTarget)
 	}
@@ -171,7 +178,9 @@ func TestForgotPasswordMailDisabled(t *testing.T) {
 		t.Errorf("post: %d", res.StatusCode)
 	}
 	var n int
-	_ = s.App.DB().R.QueryRow(`SELECT count(*) FROM auth_challenges`).Scan(&n)
+	if err := s.App.DB().R.QueryRow(`SELECT count(*) FROM auth_challenges`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
 	if n != 0 {
 		t.Errorf("%d challenges with mail disabled", n)
 	}
@@ -366,5 +375,63 @@ func TestResetKeepsMFA(t *testing.T) {
 	}
 	if res, _ := e.secondStep(c2, "totp", e.code(secret)); res.StatusCode != http.StatusSeeOther || !e.in(c2) {
 		t.Errorf("second step: %d", res.StatusCode)
+	}
+}
+
+var csrfField = regexp.MustCompile(`name="csrf" value="([^"]+)"`)
+
+// A browser with a live session posts the public forms too: the pages carry
+// its CSRF token, and without it the router answers 403.
+func TestResetWhileSignedIn(t *testing.T) {
+	f := &mail.Fake{}
+	s := resetServer(t, testutil.WithMail(f))
+	ann := createUser(t, s, "ann", "ann@example.com", auth.RoleReader)
+	c := s.SignIn(t, ann.ID)
+
+	_, body := s.Get(t, c, "/password/forgot")
+	m := csrfField.FindStringSubmatch(body)
+	if m == nil {
+		t.Fatalf("the forgot page has no csrf field:\n%s", body)
+	}
+	res, _ := s.Post(t, c, "/password/forgot", url.Values{"email": {"ann@example.com"}, "csrf": {m[1]}}, func(r *http.Request) { r.Header.Del("X-CSRF-Token") })
+	s.App.Accounts().WaitResetWork()
+	if res.StatusCode != http.StatusOK || len(f.Sent()) != 1 {
+		t.Fatalf("forgot with the field: %d, %d mails", res.StatusCode, len(f.Sent()))
+	}
+	// Without the token the session makes the post a 403.
+	if res, _ := s.Post(t, c, "/password/forgot", url.Values{"email": {"ann@example.com"}}, func(r *http.Request) { r.Header.Del("X-CSRF-Token") }); res.StatusCode != http.StatusForbidden {
+		t.Errorf("forgot without a token: %d", res.StatusCode)
+	}
+
+	path := resetPath(t, f)
+	res, body = s.Get(t, c, path)
+	if m = csrfField.FindStringSubmatch(body); res.StatusCode != http.StatusOK || m == nil {
+		t.Fatalf("the reset page has no csrf field: %d", res.StatusCode)
+	}
+	if res.Header.Get("Referrer-Policy") != "no-referrer" {
+		t.Errorf("Referrer-Policy %q", res.Header.Get("Referrer-Policy"))
+	}
+	res, _ = s.Post(t, c, path, url.Values{"new": {newPW}, "confirm": {newPW}, "csrf": {m[1]}}, func(r *http.Request) { r.Header.Del("X-CSRF-Token") })
+	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/login?reset=1" {
+		t.Fatalf("reset while signed in: %d", res.StatusCode)
+	}
+}
+
+// An email change takes the pending reset links with it.
+func TestRevokeResetChallenges(t *testing.T) {
+	f := &mail.Fake{}
+	s := resetServer(t, testutil.WithMail(f))
+	ann := createUser(t, s, "ann", "ann@example.com", auth.RoleReader)
+	c := s.Client()
+	forgot(t, s, c, "ann@example.com")
+	path := resetPath(t, f)
+	err := s.App.DB().Tx(context.Background(), func(tx *sql.Tx) error {
+		return s.App.Accounts().Store().RevokeResetChallengesTx(context.Background(), tx, ann.ID)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, _ := s.Get(t, c, path); res.StatusCode != http.StatusGone {
+		t.Errorf("link after the revoke: %d", res.StatusCode)
 	}
 }

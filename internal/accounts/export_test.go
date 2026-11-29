@@ -5,6 +5,9 @@ import (
 	"time"
 )
 
+// WaitResetWork waits for the background password-reset work to finish.
+func (s *Service) WaitResetWork() { s.resetWG.Wait() }
+
 // TOTPCode is the authenticator-app code for secret at t.
 func TOTPCode(secret []byte, t time.Time) string { return totpCode(secret, totpStep(t)) }
 

@@ -45,6 +45,9 @@ func (r *Router) gate(w http.ResponseWriter, req *http.Request, path, code, msg 
 
 // serve runs the access decision for one route, then its handler.
 func (r *Router) serve(route Route, w http.ResponseWriter, req *http.Request) {
+	if route.Redact { // the URL carries a secret: never leak it in a Referer
+		w.Header().Set("Referrer-Policy", "no-referrer")
+	}
 	// Body limits come first, on every route: anything that reads the body
 	// (a CSRF check reading the csrf form field, say) must come after this,
 	// or it would parse an anonymous, unbounded multipart upload.

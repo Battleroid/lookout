@@ -86,9 +86,28 @@ func (s *Service) completeInviteSSO(w http.ResponseWriter, r *http.Request, st *
 	ctx := r.Context()
 	var uid, next string
 	err := s.d.DB.Tx(ctx, func(tx *sql.Tx) error {
+		// While /setup is pending the first account is the operator's to make.
+		var exists bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM users)`).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			return errSetupPending
+		}
 		claim, err := s.invites.ClaimTx(ctx, tx, st.Invite, s.store.now())
 		if err != nil {
 			return err
+		}
+		// Another account has the invited address: refuse, and the rollback
+		// leaves the invite pending (as the password path does).
+		if claim.Email != "" {
+			var taken bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE email = ?)`, claim.Email).Scan(&taken); err != nil {
+				return err
+			}
+			if taken {
+				return ErrEmailTaken
+			}
 		}
 		next = claim.Next
 		// The name the provider presents is bound to this subject, as for
@@ -119,6 +138,8 @@ func (s *Service) completeInviteSSO(w http.ResponseWriter, r *http.Request, st *
 			s.d.Log.WarnContext(ctx, "audit write failed", "action", "sso.refused", "err", aerr)
 		}
 		return s.errNameBound()
+	case errors.Is(err, ErrEmailTaken):
+		return ssoFail(http.StatusConflict, "An account here already uses the address this invite was sent to. Ask an admin for help.")
 	case errors.Is(err, ErrIdentityTaken), errors.Is(err, ErrUserLinked):
 		return ssoFail(http.StatusConflict, "This "+s.d.Cfg.OIDC.Name+" account is already linked to an account here. Sign in with it instead.")
 	case err != nil:
