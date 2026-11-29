@@ -18,15 +18,16 @@ function init(panel) {
   const live = panel.querySelector('[data-logs-live]');
   const slot = panel.querySelector('[data-logs-notice]');
   const link = panel.querySelector('[data-logs-grafana]');
+  const hint = panel.querySelector('[data-logs-live-hint]');
+  const truncated = panel.querySelector('[data-logs-truncated]');
   const base = grafanaBase(panel.dataset.grafanaBase);
 
-  // The kit has no way to empty an explorer, so a refetch swaps in a fresh
+  // The kit has no way to empty an explorer, so a fetch swaps in a fresh
   // copy of the markup as it was at page load.
   let explorer = panel.querySelector('[data-logx]');
   const pristine = explorer.cloneNode(true);
 
   let started = false; // the first activation has happened
-  let fetched = false; // a fetch has filled the explorer
   let seq = 0; // the newest fetch; older answers are dropped
   let newest = 0n; // newest line time (ns) shown, so the tail adds no repeats
   let source = null; // the open EventSource
@@ -44,15 +45,9 @@ function init(panel) {
     shown = '';
   }
 
-  // append adds lines to the explorer. Each pbAppend redraws the whole list,
-  // so a batch goes in while the explorer's own Pause holds the lines, and one
-  // Resume draws them together.
+  // append adds tail lines one by one: the kit redraws on each.
   function append(lines) {
-    const pause = explorer.querySelector('[data-logx-pause]');
-    const batch = lines.length > 1 && pause && pause.getAttribute('aria-pressed') !== 'true';
-    if (batch) pause.click();
     for (const l of lines) explorer.pbAppend({ t: l.t, labels: l.labels || {}, line: l.line });
-    if (batch) pause.click();
   }
 
   function nsOf(l) {
@@ -63,18 +58,39 @@ function init(panel) {
     }
   }
 
-  function reset() {
+  // swap replaces the explorer with a fresh copy of the page-load markup,
+  // seeded with lines as a data block (set through textContent, never run),
+  // and carries the line filter and its operator over.
+  function swap(lines) {
     const fresh = pristine.cloneNode(true);
+    for (const old of fresh.querySelectorAll('script[type="application/json"]')) old.remove();
+    const seed = document.createElement('script');
+    seed.type = 'application/json';
+    seed.textContent = JSON.stringify({ lines: lines.map((l) => ({ t: l.t, labels: l.labels || {}, line: l.line })) });
+    fresh.append(seed);
+    const text = explorer.querySelector('[data-logx-line]');
+    const op = explorer.querySelector('[data-logx-op] input:checked');
+    if (text) fresh.querySelector('[data-logx-line]').value = text.value;
+    if (op) {
+      for (const r of fresh.querySelectorAll('[data-logx-op] input')) r.checked = r.value === op.value;
+    }
     explorer.replaceWith(fresh);
     explorer = fresh;
     pbInit(explorer);
   }
 
+  const endsNow = () => range.pbRange().to === 'now';
+  function syncLive() {
+    const ok = endsNow();
+    live.disabled = !ok;
+    hint.hidden = ok;
+    if (!ok && live.checked) live.checked = false;
+  }
+
   async function load() {
     const mine = ++seq;
-    if (fetched) reset();
-    fetched = true;
-    newest = 0n;
+    stopTail(); // restarted below once the fetch has settled
+    syncLive();
     const r = range.pbRange();
     const qs = new URLSearchParams({ from: String(Math.round(r.fromMs)), to: String(Math.round(r.toMs)) });
     let res;
@@ -87,9 +103,12 @@ function init(panel) {
     if (mine !== seq) return;
     clearNotice('fetch');
     const lines = res.lines || [];
+    newest = 0n;
     for (const l of lines) newest = nsOf(l) > newest ? nsOf(l) : newest;
-    append(lines);
+    swap(lines);
+    truncated.hidden = !res.truncated;
     refreshLink();
+    if (live.checked) startTail();
   }
 
   // exploreURL is the LogQL of the explorer, scoped to this stack, in Grafana
@@ -115,7 +134,7 @@ function init(panel) {
   function refreshLink() {
     if (!link || !base) return;
     link.href = exploreURL();
-    link.hidden = false;
+    link.parentElement.hidden = false;
   }
   if (link && base) {
     for (const ev of ['mouseenter', 'focus', 'pointerdown', 'click']) link.addEventListener(ev, refreshLink);
@@ -149,14 +168,30 @@ function init(panel) {
       else if (st.state === 'ok') clearNotice('tail');
     });
     es.onerror = () => {
-      // Closed for good (a refused tail, such as too many open): the browser
-      // retries by itself in every other case.
+      // Closed for good (a refused tail): the browser retries by itself in
+      // every other case.
       if (es.readyState !== EventSource.CLOSED) return;
       stopTail();
       live.checked = false;
-      showNotice('tail', 'Live tail unavailable', 'The live tail could not be opened. Close other tails and try again.');
+      tailRefused().then((msg) => showNotice('tail', 'Live tail unavailable', msg));
     };
     syncUnseen();
+  }
+  // tailRefused asks the tail URL why it was refused and answers with a fixed
+  // sentence. The stream is dropped as soon as the status is known.
+  async function tailRefused() {
+    const ctl = new AbortController();
+    try {
+      const res = await fetch(`${path}/tail`, { credentials: 'same-origin', signal: ctl.signal });
+      const type = res.headers.get('Content-Type') || '';
+      if (res.status === 429) return 'Too many live tails are open. Close one and try again.';
+      if (res.status === 401 || res.status === 403 || (res.ok && !type.startsWith('text/event-stream'))) return 'Your session ended. Reload the page.';
+    } catch {
+      // fall through to the generic sentence
+    } finally {
+      ctl.abort();
+    }
+    return 'Logs are unavailable.';
   }
   function stopTail() {
     if (source) source.close();
@@ -188,8 +223,10 @@ function init(panel) {
 
   range.addEventListener('pb:change', () => {
     if (started) load();
+    else syncLive();
   });
   live.addEventListener('change', () => (live.checked ? startTail() : stopTail()));
+  syncLive();
   document.addEventListener('pb:tabchange', () => {
     activate();
     syncUnseen();

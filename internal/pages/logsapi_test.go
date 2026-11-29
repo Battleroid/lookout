@@ -945,7 +945,7 @@ func TestTailEndsOnShutdown(t *testing.T) {
 func TestStackLogsPanel(t *testing.T) {
 	e := newLogsEnv(t, true, nil)
 	body := apiGet(e.h, "/stacks/shop", "").Body.String()
-	for _, want := range []string{`id="panel-logs"`, `id="tab-logs"`, `data-logx`, `data-grafana-base=""`, `data-trange`, `data-logs-live`, `data-logs-notice`, `js/logs.js`} {
+	for _, want := range []string{`id="panel-logs"`, `id="tab-logs"`, `data-logx`, `data-grafana-base=""`, `data-trange`, `data-logs-live`, `data-logs-notice`, `data-logs-truncated`, `data-logs-live-hint`, `js/logs.js`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("page lacks %q", want)
 		}
@@ -968,7 +968,11 @@ func TestStackLogsPanel(t *testing.T) {
 		}
 	}
 
-	body = apiGet(e.h, "/stacks/_unmanaged", "").Body.String()
+	rec := apiGet(e.h, "/stacks/_unmanaged", "")
+	if rec.Code != 200 {
+		t.Errorf("_unmanaged status %d", rec.Code)
+	}
+	body = rec.Body.String()
 	if strings.Contains(body, "panel-logs") || strings.Contains(body, "Log errors") {
 		t.Errorf("_unmanaged has a Logs tab or tile")
 	}

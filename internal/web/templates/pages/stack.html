@@ -101,8 +101,10 @@
       </div>
     </div>
     <label class="pb-choice"><span>Live</span><input type="checkbox" role="switch" class="pb-switch" data-logs-live></label>
+    <span class="pb-note" data-logs-live-hint hidden>Live needs a range ending now</span>
   </div>
   <div data-logs-notice hidden></div>
+  <p class="pb-note" data-logs-truncated hidden>Showing the newest 1000 lines. Narrow the range or add a filter.</p>
   <div class="pb-log pb-logx" data-logx data-tags="container,level" data-max="1000" data-vars="--log-h:360px">
     <div class="pb-logx__query">
       <div class="pb-logx__matchers"><span class="pb-logx__brace" aria-hidden="true">{</span><input class="pb-logx__add" placeholder='add label matcher: container="shop-api"' aria-label="Add label matcher" spellcheck="false"><span class="pb-logx__brace" aria-hidden="true">}</span></div>
@@ -118,7 +120,7 @@
     <div class="pb-log__body" role="log" aria-label="Matching log lines"></div>
     <div class="pb-log__foot"><button type="button" class="pb-btn pb-btn--ghost pb-btn--sm" aria-pressed="false" data-logx-pause><span class="pb-icon pb-icon--pause"></span><span>Pause</span></button><span class="pb-log__live"><span>live</span></span><span data-log-count></span><span class="pb-logx__logql"><code></code></span><button type="button" class="pb-btn pb-btn--ghost pb-btn--sm" data-logx-copy><span class="pb-icon pb-icon--copy"></span><span>Copy LogQL</span></button></div>
   </div>
-{{if .Data.GrafanaBase}}  <p><a class="pb-link" data-logs-grafana target="_blank" rel="noopener noreferrer" hidden>Open in Grafana Explore</a></p>
+{{if .Data.GrafanaBase}}  <p hidden data-logs-grafana-wrap><a class="pb-link" data-logs-grafana target="_blank" rel="noopener noreferrer">Open in Grafana Explore</a></p>
 {{end}}  <script type="module" src="{{asset "js/logs.js"}}"></script>
 </div>
 {{end}}
