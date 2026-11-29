@@ -10,7 +10,6 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -34,15 +33,35 @@ var (
 // streamCfg holds the stream timings; tests shorten them.
 type streamCfg struct {
 	idle, backoffMin, backoffMax, healthy time.Duration
+	sleep                                 func(ctx context.Context, d time.Duration) // nil: real timer
 }
 
-var defaultStreamCfg = streamCfg{idleTimeout, backoffMin, backoffMax, healthyAfter}
+var defaultStreamCfg = streamCfg{idle: idleTimeout, backoffMin: backoffMin, backoffMax: backoffMax, healthy: healthyAfter}
+
+func (cfg streamCfg) wait(ctx context.Context, d time.Duration) {
+	if cfg.sleep != nil {
+		cfg.sleep(ctx, d)
+		return
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+	case <-t.C:
+	}
+}
+
+// sinceParam formats t exactly (integer seconds, 9-digit nanoseconds); Docker's
+// since is inclusive, so rounding up would drop events.
+func sinceParam(t time.Time) string {
+	return fmt.Sprintf("%d.%09d", t.Unix(), t.Nanosecond())
+}
 
 // Event is one redacted container or network event. Attributes are passed
 // through the label filter, so only compose and OCI image values survive.
 type Event struct {
 	Type, Action, ID, Project string
-	Time                      time.Time
+	Time                      time.Time // zero when the daemon sent no timestamp
 	Attributes                map[string]string
 }
 
@@ -89,7 +108,7 @@ func decodeEvent(line []byte) (Event, bool) {
 func (c *Client) streamOnce(ctx context.Context, since time.Time, onConnect func(), emit func(Event) bool) error {
 	q := url.Values{"filters": {`{"type":["container","network"]}`}}
 	if !since.IsZero() {
-		q.Set("since", strconv.FormatFloat(float64(since.UnixNano())/1e9, 'f', 3, 64))
+		q.Set("since", sinceParam(since))
 	}
 	path := "/" + apiVersion + "/events"
 	if err := check(http.MethodGet, path, q); err != nil {
@@ -132,10 +151,14 @@ func (c *Client) streamOnce(ctx context.Context, since time.Time, onConnect func
 		if errors.Is(err, bufio.ErrBufferFull) {
 			return ErrLineTooLong
 		}
-		idle.Reset(c.ev.idle)
 		if len(line) > 0 {
 			if ev, ok := decodeEvent(line); ok {
-				if !emit(ev) {
+				// The idle timer is paused while the consumer works, so a slow
+				// consumer is never mistaken for a silent stream.
+				idle.Stop()
+				ok := emit(ev)
+				idle.Reset(c.ev.idle)
+				if !ok {
 					return ctx.Err()
 				}
 			} else {
@@ -153,7 +176,9 @@ func (c *Client) streamOnce(ctx context.Context, since time.Time, onConnect func
 
 // Events opens one stream of container and network events since the given
 // time (zero means now). Both channels close when the stream ends; the error
-// channel then holds the reason. It does not reconnect; see Subscribe.
+// channel then holds the reason. It does not reconnect; see Subscribe. The
+// caller must drain the event channel or cancel ctx, or the stream goroutine
+// blocks.
 func (c *Client) Events(ctx context.Context, since time.Time) (<-chan Event, <-chan error) {
 	evs := make(chan Event)
 	errs := make(chan error, 1)
@@ -175,8 +200,10 @@ func (c *Client) Events(ctx context.Context, since time.Time) (<-chan Event, <-c
 // Subscribe keeps an event stream open until ctx is cancelled, reconnecting
 // with jittered backoff (1s to 30s, reset after a stream that stayed up for
 // 60s). Each reconnect resumes at the last event time. onStatus reports
-// connected on every change, including the first result. A resumed stream can
-// repeat the last event, so handlers must be idempotent.
+// connected on every change, including the first result. Docker sends no
+// keepalives, so a connected stream that stays silent for the idle timeout is
+// refreshed quietly: no status change, no backoff. A resumed stream can repeat
+// the last event, so handlers must be idempotent.
 func (c *Client) Subscribe(ctx context.Context, since time.Time, onEvent func(Event), onStatus func(connected bool)) {
 	var last *bool
 	status := func(v bool) {
@@ -187,10 +214,18 @@ func (c *Client) Subscribe(ctx context.Context, since time.Time, onEvent func(Ev
 	}
 	var lastEvent time.Time
 	backoff := c.ev.backoffMin
+	down := false // for state-change logging
 	for ctx.Err() == nil {
 		start := time.Now()
 		var connectedAt time.Time
-		err := c.streamOnce(ctx, since, func() { connectedAt = time.Now(); status(true) }, func(e Event) bool {
+		err := c.streamOnce(ctx, since, func() {
+			connectedAt = time.Now()
+			status(true)
+			if down {
+				down = false
+				c.log.Info("docker events stream recovered")
+			}
+		}, func(e Event) bool {
 			if !e.Time.IsZero() {
 				lastEvent = e.Time
 			}
@@ -200,23 +235,25 @@ func (c *Client) Subscribe(ctx context.Context, since time.Time, onEvent func(Ev
 		if ctx.Err() != nil {
 			return
 		}
-		status(false)
-		c.log.Warn("docker events stream down", "reason", err.Error())
 		switch {
 		case !lastEvent.IsZero():
 			since = lastEvent
 		case since.IsZero():
 			since = start
 		}
+		if errors.Is(err, ErrTimeout) && !connectedAt.IsZero() {
+			c.log.Debug("docker events stream idle, refreshing")
+			continue
+		}
+		status(false)
+		if !down {
+			down = true
+			c.log.Warn("docker events stream down", "reason", err.Error())
+		}
 		if !connectedAt.IsZero() && time.Since(connectedAt) >= c.ev.healthy {
 			backoff = c.ev.backoffMin
 		}
-		wait := backoff/2 + rand.N(backoff/2+1) //nolint:gosec // jitter, not security
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(wait):
-		}
+		c.ev.wait(ctx, backoff/2+rand.N(backoff/2+1)) //nolint:gosec // jitter, not security
 		backoff = min(backoff*2, c.ev.backoffMax)
 	}
 }

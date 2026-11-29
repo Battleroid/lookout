@@ -122,12 +122,12 @@ func TestEventsReconnect(t *testing.T) {
 }
 
 func TestEventsStopOnCancel(t *testing.T) {
-	before := runtime.NumGoroutine()
 	c := fastClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(200)
 		w.(http.Flusher).Flush()
 		<-r.Context().Done()
 	}))
+	before := runtime.NumGoroutine() // after the server's own goroutines exist
 	ctx, cancel := context.WithCancel(context.Background())
 	evs, errs := c.Events(ctx, time.Time{})
 	done := make(chan struct{})
@@ -146,10 +146,10 @@ func TestEventsStopOnCancel(t *testing.T) {
 	c.hc.CloseIdleConnections()
 	c.stream.CloseIdleConnections()
 	deadline := time.Now().Add(3 * time.Second)
-	for runtime.NumGoroutine() > before+2 && time.Now().Before(deadline) { // +2: httptest server's accept loop
+	for runtime.NumGoroutine() > before && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 	}
-	if n := runtime.NumGoroutine(); n > before+2 {
+	if n := runtime.NumGoroutine(); n > before {
 		buf := make([]byte, 1<<16)
 		t.Fatalf("goroutine leak: %d before, %d after\n%s", before, n, buf[:runtime.Stack(buf, true)])
 	}
@@ -210,10 +210,8 @@ func TestEventsMalformedLineSkippedWithoutLogging(t *testing.T) {
 	}
 }
 
-func TestEventsIdleTimeoutReconnects(t *testing.T) {
-	var conns atomic.Int32
+func TestEventsIdleTimeoutIsErrTimeout(t *testing.T) {
 	c := fastClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conns.Add(1)
 		w.WriteHeader(200)
 		w.(http.Flusher).Flush()
 		<-r.Context().Done()
@@ -223,11 +221,148 @@ func TestEventsIdleTimeoutReconnects(t *testing.T) {
 	if err := <-errs; !errors.Is(err, ErrTimeout) {
 		t.Errorf("err = %v", err)
 	}
+}
+
+func TestQuietStreamRefreshesSilently(t *testing.T) {
+	var conns atomic.Int32
+	c := fastClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conns.Add(1)
+		w.WriteHeader(200)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	c.ev.idle = 40 * time.Millisecond
+	var waits atomic.Int32
+	c.ev.sleep = func(context.Context, time.Duration) { waits.Add(1) }
+	var buf bytes.Buffer
+	c.log = slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
 	defer cancel()
-	c.Subscribe(ctx, time.Time{}, func(Event) {}, func(bool) {})
+	var status []bool
+	c.Subscribe(ctx, time.Time{}, func(Event) {}, func(v bool) { status = append(status, v) })
+	if fmt.Sprint(status) != "[true]" {
+		t.Errorf("status = %v, want only [true]", status)
+	}
 	if conns.Load() < 3 {
-		t.Errorf("conns = %d, want idle reconnects", conns.Load())
+		t.Errorf("conns = %d, want idle refreshes", conns.Load())
+	}
+	if waits.Load() != 0 {
+		t.Errorf("backoff waits = %d, want none", waits.Load())
+	}
+	if strings.Contains(buf.String(), "WARN") {
+		t.Errorf("warned on idle refresh: %s", buf.String())
+	}
+}
+
+func TestSlowConsumerIsNotIdle(t *testing.T) {
+	var conns atomic.Int32
+	c := fastClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conns.Add(1)
+		fmt.Fprint(w, evLine("container", "start", id64, 1700000000, ``))
+		w.(http.Flusher).Flush()
+		time.Sleep(80 * time.Millisecond)
+		fmt.Fprint(w, evLine("container", "die", id64, 1700000001, ``))
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	c.ev.idle = 50 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var got []string
+	c.Subscribe(ctx, time.Time{}, func(e Event) {
+		got = append(got, e.Action)
+		if e.Action == "start" {
+			time.Sleep(120 * time.Millisecond)
+		} else {
+			cancel()
+		}
+	}, func(bool) {})
+	if fmt.Sprint(got) != "[start die]" || conns.Load() != 1 {
+		t.Errorf("got %v on %d connections", got, conns.Load())
+	}
+}
+
+func TestSinceParamIsExact(t *testing.T) {
+	for _, tc := range []struct {
+		t    time.Time
+		want string
+	}{
+		{time.Unix(1700000000, 600000), "1700000000.000600000"},
+		{time.Unix(1700000000, 999999999), "1700000000.999999999"},
+		{time.Unix(1700000000, 0), "1700000000.000000000"},
+	} {
+		if got := sinceParam(tc.t); got != tc.want {
+			t.Errorf("sinceParam = %s, want %s", got, tc.want)
+		}
+	}
+}
+
+func TestBackoffGrowsAndStateChangesLoggedOnce(t *testing.T) {
+	c := fastClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(200) // answers, then closes at once
+	}))
+	c.ev.backoffMin, c.ev.backoffMax = 10*time.Millisecond, 80*time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var waits []time.Duration
+	c.ev.sleep = func(_ context.Context, d time.Duration) {
+		waits = append(waits, d)
+		if len(waits) == 6 {
+			cancel()
+		}
+	}
+	var buf bytes.Buffer
+	c.log = slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	var status []bool
+	c.Subscribe(ctx, time.Time{}, func(Event) {}, func(v bool) { status = append(status, v) })
+	if len(waits) != 6 || waits[3] < 40*time.Millisecond || waits[5] > 80*time.Millisecond || waits[5] < 40*time.Millisecond {
+		t.Errorf("waits = %v", waits)
+	}
+	for i := 1; i < len(status); i++ {
+		if status[i] == status[i-1] {
+			t.Fatalf("duplicate status report: %v", status)
+		}
+	}
+	downs := 0
+	for _, v := range status {
+		if !v {
+			downs++
+		}
+	}
+	if w := strings.Count(buf.String(), "level=WARN"); w != downs {
+		t.Errorf("warns = %d, down transitions = %d", w, downs)
+	}
+}
+
+func TestHealthyStreamResetsBackoff(t *testing.T) {
+	var conns atomic.Int32
+	c := fastClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch conns.Add(1) {
+		case 4:
+			w.WriteHeader(200)
+			w.(http.Flusher).Flush()
+			time.Sleep(60 * time.Millisecond) // outlives c.ev.healthy
+		case 5:
+			w.WriteHeader(200)
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		default:
+			w.WriteHeader(200)
+		}
+	}))
+	c.ev.backoffMin, c.ev.backoffMax, c.ev.healthy = 10*time.Millisecond, 80*time.Millisecond, 30*time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var waits []time.Duration
+	c.ev.sleep = func(_ context.Context, d time.Duration) {
+		waits = append(waits, d)
+		if len(waits) == 4 {
+			cancel()
+		}
+	}
+	c.Subscribe(ctx, time.Time{}, func(Event) {}, func(bool) {})
+	if len(waits) != 4 || waits[2] < 20*time.Millisecond || waits[3] > 10*time.Millisecond {
+		t.Errorf("waits = %v, want growth then reset to the minimum", waits)
 	}
 }
 
