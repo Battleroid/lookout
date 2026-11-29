@@ -1,0 +1,125 @@
+package prom
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Battleroid/lookout/internal/sources/httpx"
+)
+
+func serve(t *testing.T, status int, body string, seen *http.Request) *Client {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if seen != nil {
+			*seen = *r
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	return New(srv.URL, httpx.New(time.Second, 1<<20))
+}
+
+func TestQueryVector(t *testing.T) {
+	var req http.Request
+	c := serve(t, 200, `{"status":"success","data":{"resultType":"vector","result":[
+	  {"metric":{"__name__":"up","job":"shop-api","instance":"shop-api:9100"},"value":[1700000000.5,"1"]},
+	  {"metric":{"job":"wiki"},"value":[1700000000.5,"NaN"]}]}}`, &req)
+	v, err := c.Query(context.Background(), `up{job="a&b"}`, time.Unix(1700000000, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(v) != 2 || v[0].Metric["job"] != "shop-api" || v[0].Value != 1 || v[0].Time.UnixMilli() != 1700000000500 {
+		t.Fatalf("%+v", v)
+	}
+	if v[1].Value == v[1].Value { // NaN != NaN
+		t.Fatalf("want NaN, got %v", v[1].Value)
+	}
+	if got := req.URL.Query().Get("query"); got != `up{job="a&b"}` {
+		t.Fatalf("query param not round-tripped: %q", got)
+	}
+	if req.URL.Path != "/api/v1/query" || req.URL.Query().Get("time") != "1700000000.000" {
+		t.Fatalf("%v", req.URL)
+	}
+}
+
+func TestQueryRangeMatrix(t *testing.T) {
+	var req http.Request
+	c := serve(t, 200, `{"status":"success","data":{"resultType":"matrix","result":[
+	  {"metric":{"job":"shop-api"},"values":[[1700000000,"1"],[1700000060,"2.5"]]}]}}`, &req)
+	m, err := c.QueryRange(context.Background(), "up", time.Unix(1700000000, 0), time.Unix(1700000060, 0), 90*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m) != 1 || len(m[0].Points) != 2 || m[0].Points[1].Value != 2.5 || m[0].Points[1].Time.Unix() != 1700000060 {
+		t.Fatalf("%+v", m)
+	}
+	if q := req.URL.Query(); q.Get("step") != "90" || q.Get("start") != "1700000000.000" {
+		t.Fatalf("%v", req.URL)
+	}
+}
+
+func TestTargets(t *testing.T) {
+	c := serve(t, 200, `{"status":"success","data":{"activeTargets":[
+	  {"discoveredLabels":{"__address__":"203.0.113.5:9100"},"labels":{"instance":"shop-api:9100","job":"node"},
+	   "scrapePool":"node","scrapeUrl":"http://user:pw@203.0.113.5:9100/metrics?token=abc","lastError":"","health":"up"},
+	  {"labels":{"instance":"x"},"scrapePool":"pool-only","scrapeUrl":"https://wiki.example.com/m","lastError":"connection refused","health":"down"},
+	  {"labels":{},"scrapePool":"bad","scrapeUrl":"http://[::bad","health":"unknown"}],"droppedTargets":[]}}`, nil)
+	ts, err := c.Targets(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ts) != 3 {
+		t.Fatalf("%+v", ts)
+	}
+	if ts[0].Job != "node" || ts[0].ScrapeURL != "203.0.113.5:9100" || ts[0].Health != "up" || ts[0].Labels["instance"] != "shop-api:9100" {
+		t.Fatalf("%+v", ts[0])
+	}
+	if ts[1].Job != "pool-only" || ts[1].ScrapeURL != "wiki.example.com" || ts[1].LastError != "connection refused" {
+		t.Fatalf("%+v", ts[1])
+	}
+	if ts[2].ScrapeURL != "" {
+		t.Fatalf("unparseable URL must yield empty: %+v", ts[2])
+	}
+	for _, x := range ts {
+		if strings.ContainsAny(x.ScrapeURL, "@?/") || strings.Contains(x.ScrapeURL, "pw") || strings.Contains(x.ScrapeURL, "abc") {
+			t.Fatalf("leaked: %q", x.ScrapeURL)
+		}
+	}
+}
+
+func TestStatusErrorHasNoErrorText(t *testing.T) {
+	body := `{"status":"error","errorType":"bad_data","error":"parse error: unexpected \"hunter2\" in query"}`
+	for _, status := range []int{200, 400} {
+		c := serve(t, status, body, nil)
+		_, err := c.Query(context.Background(), "up", time.Now())
+		if err == nil {
+			t.Fatalf("status %d: want error", status)
+		}
+		if strings.Contains(err.Error(), "hunter2") || !strings.Contains(err.Error(), "prometheus") {
+			t.Fatalf("status %d: %v", status, err)
+		}
+		if status == 200 && !strings.Contains(err.Error(), "bad_data") {
+			t.Fatalf("want errorType: %v", err)
+		}
+	}
+}
+
+func TestBadErrorTypeIsSanitized(t *testing.T) {
+	c := serve(t, 200, `{"status":"error","errorType":"x\" up{pw=hunter2}","error":"e"}`, nil)
+	_, err := c.Query(context.Background(), "up", time.Now())
+	if err == nil || strings.Contains(err.Error(), "hunter2") {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestWrongResultType(t *testing.T) {
+	c := serve(t, 200, `{"status":"success","data":{"resultType":"scalar","result":[1,"2"]}}`, nil)
+	if _, err := c.Query(context.Background(), "1", time.Now()); err == nil {
+		t.Fatal("want error")
+	}
+}
