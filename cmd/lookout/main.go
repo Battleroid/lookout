@@ -28,7 +28,7 @@ const usage = `usage:
   lookout [serve]
   lookout healthcheck
   lookout version
-  lookout check-sources [--dump] [--timeout 30s]
+  lookout check-sources [--dump] [--timeout 60s]
   lookout admin create-user --username U --email E [--admin] [--keep-password] --password-stdin
   lookout admin reset-password --username U [--keep-password] --password-stdin
   lookout admin reset-mfa --username U
