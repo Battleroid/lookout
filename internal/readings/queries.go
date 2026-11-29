@@ -2,7 +2,8 @@ package readings
 
 import (
 	"errors"
-	"regexp"
+
+	"github.com/Battleroid/lookout/internal/inventory"
 )
 
 // Every PromQL the readings layer sends is a constant in this file. The only
@@ -43,10 +44,6 @@ const (
 	routeProbes   = `probe_success`
 )
 
-// prefixRe is the charset config accepts for the ZFS metrics prefix, widened
-// to what a PromQL metric name may start with. It mirrors the inventory's.
-var prefixRe = regexp.MustCompile(`^(?:[a-zA-Z_:][a-zA-Z0-9_:]*)?$`)
-
 var errBadPrefix = errors.New("readings: invalid ZFS metrics prefix")
 
 // queries holds the prefixed ZFS queries.
@@ -57,7 +54,7 @@ type queries struct {
 }
 
 func newQueries(prefix string) (queries, error) {
-	if !prefixRe.MatchString(prefix) {
+	if !inventory.ValidMetricPrefix(prefix) {
 		return queries{}, errBadPrefix
 	}
 	return queries{

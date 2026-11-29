@@ -18,13 +18,17 @@ const (
 // widened to what a PromQL metric name may start with.
 var prefixRe = regexp.MustCompile(`^(?:[a-zA-Z_:][a-zA-Z0-9_:]*)?$`)
 
+// ValidMetricPrefix reports whether p is an acceptable ZFS metrics prefix. The
+// readings package re-checks its prefix with it.
+func ValidMetricPrefix(p string) bool { return prefixRe.MatchString(p) }
+
 var errBadPrefix = errors.New("inventory: invalid ZFS metrics prefix")
 
 // datasetUsedQuery selects every current dataset-usage series. The appdata
 // suffix filter runs client-side: one query per build, whatever the number of
 // stacks or mounts.
 func datasetUsedQuery(prefix string) (string, error) {
-	if !prefixRe.MatchString(prefix) {
+	if !ValidMetricPrefix(prefix) {
 		return "", errBadPrefix
 	}
 	return prefix + metricDatasetUsed, nil

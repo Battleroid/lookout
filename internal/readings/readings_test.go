@@ -232,6 +232,11 @@ func TestProbeHostMapping(t *testing.T) {
 	if p := got.Hosts["wiki.example.com"].ProbeUp; p == nil || !*p {
 		t.Fatalf("wiki %v", p)
 	}
+	for h, hr := range got.Hosts {
+		if len(hr.Requests.Points) != 60 {
+			t.Errorf("%s: %d request points", h, len(hr.Requests.Points))
+		}
+	}
 	if _, ok := got.Hosts["example.com"]; ok || len(got.Hosts) != 3 {
 		t.Fatalf("hosts %v", got.Hosts)
 	}
@@ -322,7 +327,7 @@ func TestQueriesAreConstants(t *testing.T) {
 			if id != nil {
 				name = id.Name + "." + sel.Sel.Name
 			}
-			if name != "regexp.MustCompile" && name != "errors.New" && name != "prefixRe.MatchString" {
+			if name != "errors.New" && name != "inventory.ValidMetricPrefix" {
 				t.Errorf("%s: call not allowed in queries.go", fset.Position(x.Pos()))
 			}
 		}
@@ -330,5 +335,80 @@ func TestQueriesAreConstants(t *testing.T) {
 	})
 	if strings.Contains(hostCPU, "%") {
 		t.Fatal("format verb in a query")
+	}
+}
+
+func TestPartialSeriesFullLength(t *testing.T) {
+	f := newFake()
+	f.vectors[containerRestarts] = []prom.Sample{smp(1, "name", "restart-only")}
+	f.ranges[containerMem] = append(f.ranges[containerMem], rng(5, "name", "mem-only"))
+	got := newReader(t, f).Read(context.Background())
+	for _, n := range []string{"shop-web", "mem-only", "restart-only"} {
+		c, ok := got.Containers[n]
+		if !ok || len(c.CPU.Points) != 60 || len(c.Mem.Points) != 60 {
+			t.Errorf("%s: %+v", n, c)
+		}
+	}
+	if _, ok := got.Containers["mem-only"].CPU.Last(); ok {
+		t.Error("mem-only should have no CPU values")
+	}
+}
+
+type blockProm struct {
+	*fakeProm
+	gate chan struct{}
+}
+
+func (b *blockProm) Query(ctx context.Context, q string, at time.Time) (prom.Vector, error) {
+	<-b.gate
+	return b.fakeProm.Query(ctx, q, at)
+}
+
+func TestReadCancelledCallerDoesNotAbortFetch(t *testing.T) {
+	b := &blockProm{fakeProm: newFake(), gate: make(chan struct{})}
+	r, err := New(b, "", fixed, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan Readings)
+	go func() { done <- r.Read(ctx) }()
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+	if got := <-done; len(got.Problems) != 1 || got.Problems[0] != "metrics unavailable" {
+		t.Fatalf("cancelled read: %v", got.Problems)
+	}
+	close(b.gate)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		r.mu.Lock()
+		have := r.have
+		r.mu.Unlock()
+		if have {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("fetch never completed")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	n := b.calls.Load()
+	if got := r.Read(context.Background()); len(got.Problems) != 0 || b.calls.Load() != n {
+		t.Fatalf("second read: problems %v, calls %d -> %d", got.Problems, n, b.calls.Load())
+	}
+}
+
+type panicProm struct{ *fakeProm }
+
+func (panicProm) Query(context.Context, string, time.Time) (prom.Vector, error) { panic("boom") }
+
+func TestReadRecoversFromPanic(t *testing.T) {
+	r, err := New(panicProm{newFake()}, "", fixed, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := r.Read(context.Background())
+	if len(got.Problems) != 6 {
+		t.Fatalf("problems %v", got.Problems)
 	}
 }

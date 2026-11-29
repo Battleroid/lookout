@@ -70,6 +70,14 @@ func seriesByLabel(m prom.Matrix, label string, start time.Time, lower bool) map
 	return out
 }
 
+// seriesOr returns m[k], or an all-NaN series when k has none.
+func seriesOr(m map[string]Series, k string, start time.Time) Series {
+	if s, ok := m[k]; ok {
+		return s
+	}
+	return align(prom.Series{}, start)
+}
+
 // valuesByLabel maps a label value to the sample's finite value.
 func valuesByLabel(v prom.Vector, label string) map[string]float64 {
 	out := map[string]float64{}

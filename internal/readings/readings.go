@@ -4,6 +4,7 @@ package readings
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -112,7 +113,8 @@ func New(p PromAPI, zfsPrefix string, now func() time.Time, log *slog.Logger) (*
 
 // Read returns the cached readings, fetching them when older than 15s.
 // Concurrent callers share one fetch, which is not bound to any caller's
-// context. A failed fetch is cached like a successful one.
+// context. A failed fetch is cached like a successful one. The result is
+// shared between callers: treat it as read-only.
 func (r *Reader) Read(ctx context.Context) Readings {
 	if r == nil {
 		return Readings{Disabled: true}
@@ -146,12 +148,44 @@ func (r *Reader) fetch(parent context.Context, f *flight) {
 	at := r.now()
 	ctx, cancel := context.WithTimeout(parent, fetchTimeout)
 	defer cancel()
-	res := r.fetchAll(ctx, at)
+	res := r.safeFetch(ctx, at)
 	r.mu.Lock()
 	r.cur, r.fetched, r.have, r.flight = res, at, true, nil
 	r.mu.Unlock()
 	f.res = res
 	close(f.done)
+}
+
+// safeFetch turns a panic in a fetch into a Readings with every group failed,
+// so waiters are never left blocked.
+func (r *Reader) safeFetch(ctx context.Context, at time.Time) (res Readings) {
+	defer func() {
+		if recover() != nil {
+			r.log.Error("readings fetch panicked")
+			res = Readings{At: at, Problems: []string{
+				hostProblem, poolProblem, datasetProblem, smartProblem, containerProblem, routeProblem,
+			}, Containers: map[string]ContainerReading{}, Hosts: map[string]HostReading{}, Datasets: map[string]DatasetReading{}}
+		}
+	}()
+	return r.fetchAll(ctx, at)
+}
+
+const (
+	hostProblem      = "host metrics unavailable"
+	poolProblem      = "zfs pool metrics unavailable"
+	datasetProblem   = "zfs dataset metrics unavailable"
+	smartProblem     = "disk health metrics unavailable"
+	containerProblem = "container metrics unavailable"
+	routeProblem     = "route metrics unavailable"
+)
+
+var errPanic = errors.New("readings: query panicked")
+
+// recoverCall turns a panic in a query goroutine into a failed call.
+func recoverCall(c *call) {
+	if recover() != nil {
+		c.err = errPanic
+	}
 }
 
 type call struct {
@@ -166,12 +200,18 @@ func (r *Reader) fetchAll(ctx context.Context, at time.Time) Readings {
 	var wg sync.WaitGroup
 	instant := func(q string) *call {
 		c := &call{}
-		wg.Go(func() { c.vec, c.err = r.p.Query(ctx, q, at) })
+		wg.Go(func() {
+			defer recoverCall(c)
+			c.vec, c.err = r.p.Query(ctx, q, at)
+		})
 		return c
 	}
 	ranged := func(q string) *call {
 		c := &call{}
-		wg.Go(func() { c.mat, c.err = r.p.QueryRange(ctx, q, start, end, step) })
+		wg.Go(func() {
+			defer recoverCall(c)
+			c.mat, c.err = r.p.QueryRange(ctx, q, start, end, step)
+		})
 		return c
 	}
 	q := r.q
@@ -191,11 +231,12 @@ func (r *Reader) fetchAll(ctx context.Context, at time.Time) Readings {
 	wg.Wait()
 
 	res := Readings{At: at, Containers: map[string]ContainerReading{}, Hosts: map[string]HostReading{}, Datasets: map[string]DatasetReading{}}
+	var failed []string
 	// group records a failure and reports whether every call succeeded.
 	group := func(name, problem string, calls ...*call) bool {
 		for _, c := range calls {
 			if c.err != nil {
-				r.log.Warn("readings query failed", "group", name, "err", c.err)
+				failed = append(failed, name)
 				res.Problems = append(res.Problems, problem)
 				return false
 			}
@@ -211,22 +252,22 @@ func (r *Reader) fetchAll(ctx context.Context, at time.Time) Readings {
 		return out, all
 	}
 
-	if group("host", "host metrics unavailable", cpu, mem, load, memTotal) {
+	if group("host", hostProblem, cpu, mem, load, memTotal) {
 		res.Host.CPU, res.Host.Mem, res.Host.Load1 = firstSeries(cpu.mat, start), firstSeries(mem.mat, start), firstSeries(load.mat, start)
 		res.Host.MemTotal = scalar(memTotal.vec)
 	}
 	pv, pc := vecs(pools)
-	if group("pools", "zfs pool metrics unavailable", pc...) {
+	if group("pools", poolProblem, pc...) {
 		res.Host.Pools = buildPools(pv)
 	}
 	dv, dc := vecs(sets)
-	if group("datasets", "zfs dataset metrics unavailable", dc...) {
+	if group("datasets", datasetProblem, dc...) {
 		res.Datasets = buildDatasets(dv)
 	}
-	if group("smart", "disk health metrics unavailable", smart) {
+	if group("smart", smartProblem, smart) {
 		res.Host.Disks = buildDisks(smart.vec)
 	}
-	if group("containers", "container metrics unavailable", cCPU, cMem, cRestarts) {
+	if group("containers", containerProblem, cCPU, cMem, cRestarts) {
 		cpus, mems := seriesByLabel(cCPU.mat, "name", start, false), seriesByLabel(cMem.mat, "name", start, false)
 		restarts := valuesByLabel(cRestarts.vec, "name")
 		for _, m := range []map[string]Series{cpus, mems} {
@@ -238,21 +279,30 @@ func (r *Reader) fetchAll(ctx context.Context, at time.Time) Readings {
 			res.Containers[n] = ContainerReading{}
 		}
 		for n := range res.Containers {
-			cr := ContainerReading{CPU: cpus[n], Mem: mems[n], Restarts24h: ptr(restarts, n)}
-			res.Containers[n] = cr
+			res.Containers[n] = ContainerReading{
+				CPU: seriesOr(cpus, n, start), Mem: seriesOr(mems, n, start), Restarts24h: ptr(restarts, n),
+			}
 		}
 	}
-	if group("routes", "route metrics unavailable", rReq, rProbe) {
+	if group("routes", routeProblem, rReq, rProbe) {
 		reqs := seriesByLabel(rReq.mat, "host", start, true)
 		probes := probeHosts(rProbe.vec)
-		for h, s := range reqs {
-			res.Hosts[h] = HostReading{Requests: s}
+		for h := range reqs {
+			res.Hosts[h] = HostReading{}
 		}
-		for h, up := range probes {
-			hr := res.Hosts[h]
-			hr.ProbeUp = &up
+		for h := range probes {
+			res.Hosts[h] = HostReading{}
+		}
+		for h := range res.Hosts {
+			hr := HostReading{Requests: seriesOr(reqs, h, start)}
+			if up, ok := probes[h]; ok {
+				hr.ProbeUp = &up
+			}
 			res.Hosts[h] = hr
 		}
+	}
+	if len(failed) > 0 {
+		r.log.Warn("readings fetch had failed groups", "groups", failed)
 	}
 	return res
 }
