@@ -14,6 +14,7 @@ import (
 	"github.com/Battleroid/lookout/internal/accounts"
 	"github.com/Battleroid/lookout/internal/config"
 	"github.com/Battleroid/lookout/internal/db"
+	"github.com/Battleroid/lookout/internal/invites"
 	"github.com/Battleroid/lookout/internal/mail"
 	"github.com/Battleroid/lookout/internal/web"
 )
@@ -24,6 +25,7 @@ type App struct {
 	internal http.Handler
 	db       *db.DB
 	accounts *accounts.Service
+	invites  *invites.Service
 	queue    *mail.Queue // nil without SMTP
 }
 
@@ -98,6 +100,8 @@ func New(cfg config.Config, log *slog.Logger, opts ...Option) (a *App, err error
 		return nil, err
 	}
 	acc.Register(rt)
+	inv := invites.New(invites.Deps{Cfg: cfg, Log: log, DB: d, Render: rd, Errors: errs, Accounts: acc, Mail: sender, Clock: o.clock})
+	inv.Register(rt)
 	rt.SetAuthenticator(acc)
 	rt.Handle(web.Route{Pattern: "GET /{$}", Access: web.AccessReader, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rd.Page(w, r, http.StatusOK, "home/index", web.View{Path: r.URL.Path})
@@ -109,7 +113,7 @@ func New(cfg config.Config, log *slog.Logger, opts ...Option) (a *App, err error
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("ok\n"))
 	})
-	return &App{router: rt, internal: mux, db: d, accounts: acc, queue: q}, nil
+	return &App{router: rt, internal: mux, db: d, accounts: acc, invites: inv, queue: q}, nil
 }
 
 // Run does the app's background work until ctx ends: the accounts service
@@ -130,6 +134,9 @@ func (a *App) Close() error { return a.db.Close() }
 
 // Accounts is the accounts service.
 func (a *App) Accounts() *accounts.Service { return a.accounts }
+
+// Invites is the invites service.
+func (a *App) Invites() *invites.Service { return a.invites }
 
 // DB is the app's database.
 func (a *App) DB() *db.DB { return a.db }

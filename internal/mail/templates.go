@@ -17,7 +17,7 @@ var templateFS embed.FS
 // The message kinds. templates/<kind>.txt is the plain-text part with the
 // subject on its first line; templates/<kind>.html defines "band", "body" and
 // "footer" for layout.html.
-var kinds = []string{"invite", "password_reset", "new_signin", "mfa_changed", "role_changed", "account_removed", "test"}
+var kinds = []string{"invite", "password_reset", "password_changed", "new_signin", "mfa_changed", "role_changed", "account_removed", "test"}
 
 const (
 	maxField   = 200 // runes of any value placed into a message

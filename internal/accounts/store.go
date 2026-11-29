@@ -289,6 +289,27 @@ func (s *Store) CreateUser(ctx context.Context, nu NewUser, actor Actor) (User, 
 	return s.UserByID(ctx, id)
 }
 
+// PreparedUser is a NewUser that passed validation, with its password hashed.
+type PreparedUser struct{ p prepared }
+
+// PrepareUser validates nu and hashes its password. Call it before the
+// transaction that CreateUserTx runs in: Argon2id is slow.
+func PrepareUser(ctx context.Context, nu NewUser) (PreparedUser, error) {
+	p, err := prepare(ctx, nu)
+	return PreparedUser{p}, err
+}
+
+// CreateUserTx creates the account inside tx and returns its id. The caller
+// audits it. ErrUsernameTaken and ErrEmailTaken are returned as such.
+func (s *Store) CreateUserTx(ctx context.Context, tx *sql.Tx, pu PreparedUser) (string, error) {
+	return createUserTx(ctx, tx, pu.p, s.now())
+}
+
+// AuditTx writes an audit entry inside tx.
+func (s *Store) AuditTx(ctx context.Context, tx *sql.Tx, a Actor, action, target string, details map[string]any) error {
+	return auditTx(ctx, tx, a, action, target, details, s.now())
+}
+
 // CreateFirstAdmin creates an admin account only while no account exists: the
 // check and the insert are one write transaction, so two setup submissions
 // can't both succeed. It returns ErrHasUsers otherwise.
@@ -452,19 +473,25 @@ func (s *Store) ResetPassword(ctx context.Context, uid, pw string, mustChange bo
 		return err
 	}
 	return s.db.Tx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `UPDATE users SET password_hash = ?, must_change_password = ?, updated_at = ? WHERE id = ?`,
-			hash, boolInt(mustChange), db.Millis(s.now()), uid)
-		if err != nil {
-			return err
-		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return ErrNotFound
-		}
-		if err := revokeAllTx(ctx, tx, uid); err != nil {
-			return err
-		}
-		return auditTx(ctx, tx, actor, "user.password_reset", userTarget(uid), map[string]any{"mustChange": mustChange}, s.now())
+		return resetPasswordTx(ctx, tx, uid, hash, mustChange, actor, nil, s.now())
 	})
+}
+
+// resetPasswordTx stores a new password hash for uid and ends every session
+// and challenge of theirs; extra goes into the audit entry.
+func resetPasswordTx(ctx context.Context, tx *sql.Tx, uid, hash string, mustChange bool, actor Actor, extra map[string]any, now time.Time) error {
+	res, err := tx.ExecContext(ctx, `UPDATE users SET password_hash = ?, must_change_password = ?, updated_at = ? WHERE id = ?`,
+		hash, boolInt(mustChange), db.Millis(now), uid)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	if err := revokeAllTx(ctx, tx, uid); err != nil {
+		return err
+	}
+	return auditTx(ctx, tx, actor, "user.password_reset", userTarget(uid), mergeDetails(map[string]any{"mustChange": mustChange}, extra), now)
 }
 
 // ResetMFA removes every second factor of uid (passkeys, authenticator app,

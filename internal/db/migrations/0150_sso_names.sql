@@ -11,3 +11,10 @@ CREATE TABLE sso_name_bindings (
   created_at INTEGER NOT NULL,
   PRIMARY KEY (provider, username)
 ) STRICT;
+
+-- Names that existing identities already use are bound to their subjects, the
+-- oldest first, so a name an account signed in under can't be taken over.
+INSERT OR IGNORE INTO sso_name_bindings (provider, username, subject, created_at)
+SELECT provider, username, subject, created_at FROM user_identities
+WHERE username IS NOT NULL AND username != ''
+ORDER BY created_at;

@@ -1,6 +1,6 @@
 package accounts
 
-// The invite path of SSO. Site invites (internal/invites, a later task) make
+// The invite path of SSO. Site invites (internal/invites) make
 // accounts outside /setup: the invite page's "Continue with SSO" button
 // starts the OIDC flow with StartInviteSSO, which carries the invite token in
 // the signed state cookie. The callback then provisions and links the
@@ -23,8 +23,8 @@ var ErrInviteInvalid = errors.New("invite is not valid")
 // InviteClaim is an invite being redeemed.
 type InviteClaim struct {
 	ID    string
-	Kind  string // "link" or "email"
-	Email string // "" none; for "email" invites, the address it was sent to
+	Kind  string // "email"
+	Email string // the address the invite was sent to
 	Role  string // auth.RoleAdmin or auth.RoleReader
 	Next  string // where the new user lands; "" home
 }
@@ -91,17 +91,16 @@ func (s *Service) completeInviteSSO(w http.ResponseWriter, r *http.Request, st *
 			return err
 		}
 		next = claim.Next
-		// The address the invite was mailed to is proven; a link invite's
-		// pre-fill proves nothing, and the provider's verified one is tried
-		// when the invite names none.
-		email, verified := "", false
-		switch {
-		case claim.Kind == "email" && claim.Email != "":
-			email, verified = claim.Email, true
-		case prof.EmailVerified && prof.Email != "":
-		case claim.Email != "":
-			email = claim.Email
+		// The name the provider presents is bound to this subject, as for
+		// an allowlisted sign-in. A name another subject holds rolls the
+		// claim back, so the invite stays unused.
+		if prof.Username != "" {
+			if err := bindNameTx(ctx, tx, prof.Provider, prof.Username, prof.Subject, s.store.now()); err != nil {
+				return err
+			}
 		}
+		// The address the invite was mailed to is proven.
+		email, verified := claim.Email, claim.Email != ""
 		uid, err = s.provisionTx(ctx, tx, r, prof, s.ssoRole(prof.Subject, claim.Role), email, verified, "invite", map[string]any{"invite": claim.ID})
 		if err != nil {
 			return err
@@ -114,6 +113,12 @@ func (s *Service) completeInviteSSO(w http.ResponseWriter, r *http.Request, st *
 	switch {
 	case errors.Is(err, ErrInviteInvalid):
 		return errInviteGone
+	case errors.Is(err, errNameBound):
+		if aerr := s.store.Audit(ctx, s.ssoActor(r, ""), "sso.refused", "", map[string]any{
+			"provider": prof.Provider, "subject": prof.Subject, "username": prof.Username, "reason": "name_bound", "invite": true}); aerr != nil {
+			s.d.Log.WarnContext(ctx, "audit write failed", "action", "sso.refused", "err", aerr)
+		}
+		return s.errNameBound()
 	case errors.Is(err, ErrIdentityTaken), errors.Is(err, ErrUserLinked):
 		return ssoFail(http.StatusConflict, "This "+s.d.Cfg.OIDC.Name+" account is already linked to an account here. Sign in with it instead.")
 	case err != nil:

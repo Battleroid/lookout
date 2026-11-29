@@ -549,10 +549,7 @@ func TestOIDCInviteOff(t *testing.T) {
 	p := oidctest.New(t)
 	s := ssoServer(t, p, "")
 	s.CreateUser(t, "first", auth.RoleAdmin)
-	if res := startInvite(t, s, s.Client(), "good"); res.StatusCode != http.StatusNotFound {
-		t.Errorf("invite start without an invite store: %d", res.StatusCode)
-	}
-	s.App.Accounts().SetInvites(nil) // nil is the same default
+	s.App.Accounts().SetInvites(nil) // nil restores the default: nothing is a valid invite
 	if res := startInvite(t, s, s.Client(), "good"); res.StatusCode != http.StatusNotFound {
 		t.Errorf("invite start after SetInvites(nil): %d", res.StatusCode)
 	}

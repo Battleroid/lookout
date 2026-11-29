@@ -38,6 +38,9 @@ func (s *Service) loginForm(w http.ResponseWriter, r *http.Request, status int, 
 		"Passkeys": s.passkeys,
 		// SSO: the button for the configured provider.
 		"SSO": s.oidc != nil, "SSOName": s.d.Cfg.OIDC.Name,
+		// Reset: "Forgot password?" is offered (mail can carry the link).
+		"Reset":   s.d.Mail.Enabled(),
+		"Changed": r.Method == http.MethodGet && r.URL.Query().Get("reset") == "1",
 	}})
 }
 

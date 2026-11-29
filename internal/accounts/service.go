@@ -68,6 +68,8 @@ type limits struct {
 	mfa          *ratelimit.Limiter
 	passkeyBegin *ratelimit.Limiter // passkey ceremonies started, per client address
 	oidc         *ratelimit.Limiter // SSO starts and callbacks, per client address
+	resetIP      *ratelimit.Limiter // password-reset requests, per client address
+	resetEmail   *ratelimit.Limiter // password-reset requests, per address typed
 }
 
 // New builds the service. Call Register to add its routes.
@@ -97,6 +99,8 @@ func New(d Deps) (*Service, error) {
 			mfa:          ratelimit.New(5, 15*time.Minute, 5),
 			passkeyBegin: ratelimit.New(30, time.Minute, 30),
 			oidc:         ratelimit.New(20, time.Minute, 20),
+			resetIP:      ratelimit.New(5, 15*time.Minute, 5),
+			resetEmail:   ratelimit.New(3, time.Hour, 3),
 		},
 		invites: noInvites{},
 	}
@@ -129,6 +133,10 @@ func (s *Service) Register(r *web.Router) {
 	r.Handle(web.Route{Pattern: "POST /setup", Access: web.AccessPublic, Handler: http.HandlerFunc(s.setupSubmit)})
 	r.Handle(web.Route{Pattern: "GET /password", Access: web.AccessReader, PasswordChange: true, Handler: http.HandlerFunc(s.passwordPage)})
 	r.Handle(web.Route{Pattern: "POST /password", Access: web.AccessReader, PasswordChange: true, Handler: http.HandlerFunc(s.passwordSubmit)})
+	r.Handle(web.Route{Pattern: "GET /password/forgot", Access: web.AccessPublic, Handler: http.HandlerFunc(s.forgotPage)})
+	r.Handle(web.Route{Pattern: "POST /password/forgot", Access: web.AccessPublic, Handler: http.HandlerFunc(s.forgotSubmit)})
+	r.Handle(web.Route{Pattern: "GET /password/reset/{token}", Access: web.AccessPublic, Redact: true, Handler: http.HandlerFunc(s.resetPage)})
+	r.Handle(web.Route{Pattern: "POST /password/reset/{token}", Access: web.AccessPublic, Redact: true, Handler: http.HandlerFunc(s.resetSubmit)})
 	s.registerMFA(r)
 	s.registerSSO(r)
 }
@@ -250,8 +258,13 @@ const SiteName = "Lookout"
 // after the change is committed and never holds a transaction; a user with no
 // email, or mail turned off, gets nothing, and a failure is only logged.
 func (s *Service) notify(ctx context.Context, u User, kind string, d mail.Data) {
+	s.sendMail(ctx, u, kind, d)
+}
+
+// sendMail is notify that says whether the message was handed to the sender.
+func (s *Service) sendMail(ctx context.Context, u User, kind string, d mail.Data) bool {
 	if u.Email == "" || !s.d.Mail.Enabled() {
-		return
+		return false
 	}
 	d.SiteName, d.BaseURL, d.Username = SiteName, s.d.Cfg.BaseURL, u.Username
 	if d.When == "" {
@@ -260,12 +273,14 @@ func (s *Service) notify(ctx context.Context, u User, kind string, d mail.Data) 
 	m, err := mail.Render(kind, d)
 	if err != nil {
 		s.d.Log.ErrorContext(ctx, "accounts: render mail", "kind", kind, "err", err)
-		return
+		return false
 	}
 	m.To = []string{u.Email}
 	if err := s.d.Mail.Send(ctx, m); err != nil {
 		s.d.Log.WarnContext(ctx, "accounts: mail not queued", "kind", kind, "err", err)
+		return false
 	}
+	return true
 }
 
 // notifySignIn tells the user about a new sign-in.

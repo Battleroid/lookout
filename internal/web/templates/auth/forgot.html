@@ -1,0 +1,11 @@
+{{define "content"}}<form method="post" action="/password/forgot" data-form="forgot">
+  <h1 class="pb-auth__title">Forgot your password?</h1>
+  {{if not .Data.Enabled}}<div class="pb-notice" role="status"><span class="pb-icon pb-icon--status-info" aria-hidden="true"></span><p class="pb-notice__title">Reset by email is unavailable</p><p class="pb-notice__body">{{.Data.MsgNoMail}}</p></div>
+  <a class="pb-btn pb-btn--block" href="/login">Back to sign in</a>
+  {{else if .Data.Sent}}<div class="pb-notice" role="status"><span class="pb-icon pb-icon--status-info" aria-hidden="true"></span><p class="pb-notice__title">Check your email</p><p class="pb-notice__body">{{.Data.MsgSent}}</p></div>
+  <a class="pb-btn pb-btn--block" href="/login">Back to sign in</a>
+  {{else}}<p class="pb-auth__sub">Enter the address of your account. If it has a password, we send a link that works for 30 minutes.</p>
+  <div class="pb-field"><label class="pb-field__label" for="forgot-email">Email</label><span class="pb-input"><input id="forgot-email" name="email" type="email" autocomplete="email" required autofocus></span></div>
+  <button type="submit" class="pb-btn pb-btn--primary pb-btn--block">Send reset link</button>
+  <a class="pb-btn pb-btn--ghost pb-btn--sm pb-btn--block" href="/login">Back to sign in</a>{{end}}
+</form>{{end}}

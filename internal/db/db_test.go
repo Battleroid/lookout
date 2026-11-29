@@ -222,3 +222,59 @@ func TestJournalSizeLimit(t *testing.T) {
 		t.Fatalf("journal_size_limit %d %v", n, err)
 	}
 }
+
+// An identity that exists before migration 0150 has its name bound to its
+// subject by that migration, the oldest identity first.
+func TestSSONamesBackfill(t *testing.T) {
+	d := openTest(t)
+	ctx := context.Background()
+	ms, err := Migrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var before, last []Migration
+	for _, m := range ms {
+		if m.Version < 150 {
+			before = append(before, m)
+		} else {
+			last = append(last, m)
+		}
+	}
+	if _, err := d.apply(ctx, before); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`INSERT INTO users (id, username, created_at, updated_at) VALUES ('u1', 'a', 0, 0), ('u2', 'b', 0, 0), ('u3', 'c', 0, 0), ('u4', 'd', 0, 0)`,
+		`INSERT INTO user_identities (user_id, provider, subject, username, created_at) VALUES
+			('u1', 'https://git.example.com', 'sub-old', 'Ann', 100),
+			('u2', 'https://git.example.com', 'sub-new', 'ann', 200),
+			('u3', 'https://git.example.com', 'sub-none', NULL, 300),
+			('u4', 'https://git.example.com', 'sub-empty', '', 400)`,
+	} {
+		if _, err := d.W.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.apply(ctx, last); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := d.R.QueryContext(ctx, `SELECT username, subject FROM sso_name_bindings`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	got := map[string]string{}
+	for rows.Next() {
+		var n, s string
+		if err := rows.Scan(&n, &s); err != nil {
+			t.Fatal(err)
+		}
+		got[n] = s
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got["Ann"] != "sub-old" {
+		t.Fatalf("bindings %v, want only Ann bound to sub-old", got)
+	}
+}

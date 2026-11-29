@@ -1,0 +1,10 @@
+{{define "content"}}<form method="post" action="/invite/{{.Data.Token}}" data-form="invite">
+  <h1 class="pb-auth__title">You're invited</h1>
+  <p class="pb-auth__sub">Create your account on Lookout as a {{.Data.Role}}, with {{.Data.Email}}.</p>
+  {{with .Data.Error}}<div class="pb-notice" data-status="down" role="alert"><span class="pb-icon pb-icon--status-down" aria-hidden="true"></span><p class="pb-notice__title">{{.}}</p></div>{{end}}
+  <div class="pb-field"><label class="pb-field__label" for="invite-email">Email</label><span class="pb-input"><input id="invite-email" type="email" value="{{.Data.Email}}" readonly autocomplete="email"></span></div>
+  <div class="pb-field"><label class="pb-field__label" for="invite-username">Username</label><span class="pb-input"><input id="invite-username" name="username" autocomplete="username" required maxlength="32" value="{{.Data.Username}}" autofocus></span></div>
+  <div class="pb-field"><label class="pb-field__label" for="invite-password">Password</label><span class="pb-input"><input id="invite-password" name="password" type="password" autocomplete="new-password" required minlength="10" aria-describedby="invite-password-help"><button type="button" class="pb-input__btn" data-reveal aria-label="Show password"><span class="pb-icon pb-icon--eye"></span></button></span><span class="pb-field__help" id="invite-password-help">At least 10 characters.</span></div>
+  <button type="submit" class="pb-btn pb-btn--primary pb-btn--block">Create account</button>
+  {{if .Data.SSO}}<a class="pb-btn pb-btn--block" data-sso-start href="/invite/{{.Data.Token}}/sso"><span class="pb-icon pb-icon--shield" aria-hidden="true"></span>Continue with {{.Data.SSOName}}</a>{{end}}
+</form>{{end}}
