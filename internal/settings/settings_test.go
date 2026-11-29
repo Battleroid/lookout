@@ -81,4 +81,12 @@ func TestSettingsMFAGate(t *testing.T) {
 			t.Errorf("gated settings shows %q", no)
 		}
 	}
+	// One notice, and no nav grid: with no nav its content would land in the
+	// grid's narrow first column.
+	if n := strings.Count(page, "data-mfa-gate") + strings.Count(page, "data-mfa-required"); n != 1 {
+		t.Errorf("%d set-up notices in the gated view, want 1", n)
+	}
+	if strings.Contains(page, `class="pb-settings"`) {
+		t.Error("the gated view is wrapped in the .pb-settings grid")
+	}
 }

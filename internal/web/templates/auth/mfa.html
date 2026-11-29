@@ -1,7 +1,7 @@
 {{/* The second step of a password sign-in (internal/accounts/mfalogin.go).
      The code forms post to /login/2fa (totp.go); the passkey button is
      js/webauthn.js (data-webauthn="mfa"). */}}
-{{define "content"}}{{$d := .Data}}<div data-mfa-step>
+{{define "content"}}{{$d := .Data}}
   <h1 class="pb-auth__title">Two-factor authentication</h1>
   {{with $d.Username}}<p class="pb-auth__sub">Signing in as <b>{{.}}</b>.</p>{{end}}
   {{with $d.Error}}<div class="pb-notice" data-status="down" role="alert"><span class="pb-icon pb-icon--status-down" aria-hidden="true"></span><p class="pb-notice__title">{{.}}</p></div>{{end}}
@@ -33,5 +33,4 @@
 
   {{if not (or $d.TOTP $d.Passkeys $d.RecoveryLeft)}}<div class="pb-notice" data-status="warn" role="status"><span class="pb-icon pb-icon--status-warn" aria-hidden="true"></span><p class="pb-notice__title">No way to finish signing in.</p><p class="pb-notice__body">Ask an admin to reset two-factor authentication for your account (<code>lookout admin reset-mfa</code>).</p></div>{{end}}
   <p class="pb-auth__foot"><a class="pb-link pb-link--quiet" href="/login">Cancel</a></p>
-</div>
 {{if $d.Passkeys}}<script type="module" src="{{asset "js/webauthn.js"}}"></script>{{end}}{{end}}
