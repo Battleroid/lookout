@@ -1,6 +1,97 @@
 {{define "content"}}<header class="pb-pagehead">
   {{template "crumbs" .Data.Crumbs}}
-  <h1 class="pb-pagehead__title">{{.Data.Name}}</h1>
+  <h1 class="pb-pagehead__title">{{.Data.Stack.Name}}</h1>
+{{if .Data.Stack.Description}}  <p class="pb-pagehead__desc">{{.Data.Stack.Description}}</p>
+{{end}}  <div class="pb-pagehead__actions">{{template "health.badge" .Data.Stack.Health}}{{if .Data.ReadmeURL}} <a class="pb-link" href="{{.Data.ReadmeURL}}" target="_blank" rel="noopener noreferrer">README</a>{{end}}</div>
 </header>
 {{template "sources.notice" .Data.Down}}
+{{range .Data.Notices}}<div class="pb-notice" data-status="warn" role="status"><span class="pb-icon pb-icon--status-warn" aria-hidden="true"></span><p class="pb-notice__title">{{.Title}}</p><p class="pb-notice__body">{{.Body}}</p></div>
+{{end}}
+<div class="pb-tabs" role="tablist" aria-label="Stack sections" data-tab-hash>
+  <button type="button" class="pb-tab" role="tab" id="tab-overview" aria-selected="true" aria-controls="panel-overview">Overview</button>
+  <button type="button" class="pb-tab" role="tab" id="tab-containers" aria-selected="false" aria-controls="panel-containers" tabindex="-1">Containers <span class="pb-count">{{len .Data.Containers}}</span></button>
+  <button type="button" class="pb-tab" role="tab" id="tab-networks" aria-selected="false" aria-controls="panel-networks" tabindex="-1">Networks</button>
+  <button type="button" class="pb-tab" role="tab" id="tab-storage" aria-selected="false" aria-controls="panel-storage" tabindex="-1">Storage</button>
+</div>
+
+<div class="pb-tabpanel" role="tabpanel" id="panel-overview" aria-labelledby="tab-overview">
+  <div class="pb-tiles">
+{{range $t := .Data.Tiles}}    <div class="pb-tile">
+      <div class="pb-tile__label">{{.Label}}</div>
+      <div class="pb-tile__value">{{if .Text}}{{.Text}}{{else}}{{num .Series}}{{end}}</div>
+      {{with $line := spark .Series 240 48}}<svg class="pb-tile__bg" viewBox="0 0 240 48" preserveAspectRatio="none" aria-hidden="true"><path class="pb-tile__area" d="{{sparkArea $t.Series 240 48}}"/><path d="{{$line}}"/></svg>{{end}}
+    </div>
+{{end}}  </div>
+{{if .Data.Routes}}  <div class="pb-tablewrap">
+    <div class="pb-tablescroll" data-stack>
+      <table class="pb-table pb-table--compact">
+        <thead><tr><th>Host</th><th>Path</th><th>Upstream</th><th>Exposure</th><th>Source</th><th>Probe</th><th class="pb-num">Req/s</th></tr></thead>
+        <tbody>
+{{range .Data.Routes}}          <tr>
+            <td class="pb-table__name"><a class="pb-link" href="https://{{.FQDN}}{{.Path}}" target="_blank" rel="noopener noreferrer">{{.FQDN}}</a></td>
+            <td class="pb-mono">{{.Path}}</td>
+            <td class="pb-mono">{{if .Target}}{{.Target}}{{else}}—{{end}}</td>
+            <td>{{template "exposure.pill" .Exposure}}</td>
+            <td><span class="pb-pill">{{if .Source}}{{.Source}}{{else}}unknown{{end}}</span>{{if not .Verified}} <span class="pb-badge" data-status="warn"><span class="pb-icon"></span>unverified</span>{{end}}</td>
+            <td>{{template "probe.badge" .Probe}}</td>
+            <td class="pb-num">{{num .ReqRate}}</td>
+          </tr>
+{{end}}        </tbody>
+      </table>
+    </div>
+  </div>
+{{else}}  <div class="pb-card">
+    <div class="pb-empty pb-empty--compact">
+      <h3 class="pb-empty__title">No routes</h3>
+      <p class="pb-empty__body">No routes. Nothing in the Caddyfile or the manifest points here.</p>
+    </div>
+  </div>
+{{end}}</div>
+
+<div class="pb-tabpanel" role="tabpanel" id="panel-containers" aria-labelledby="tab-containers" hidden>
+{{if .Data.Containers}}  <div class="pb-tablewrap">
+    <div class="pb-tablescroll" data-stack>
+      <table class="pb-table pb-table--compact">
+        <thead><tr><th>Name</th><th>Service</th><th>Image</th><th>State</th><th>Uptime</th><th class="pb-num">Restarts</th><th>CPU</th><th>Memory</th></tr></thead>
+        <tbody>
+{{range .Data.Containers}}          <tr>
+            <td class="pb-table__name"><a class="pb-link" href="/stacks/{{$.Data.Stack.Name}}/c/{{.Name}}">{{.Name}}</a></td>
+            <td>{{if .Service}}{{.Service}}{{else}}—{{end}}</td>
+            <td class="pb-mono"><span class="pb-midtrunc pb-midtrunc--mono" data-midtrunc data-keep="24" title="{{.Image}}">{{.Image}}</span></td>
+            <td>{{template "state.badge" .Container}}</td>
+            <td>{{if eq .State "running"}}{{template "reltime" .StartedAt}}{{else}}—{{end}}</td>
+            <td class="pb-num">{{.RestartCount}}{{if gt .RecentRestarts 0}} <span class="pb-mono">(+{{.RecentRestarts}} 24h)</span>{{end}}</td>
+            <td>{{template "spark.metric" (dict "Value" (cores .CPU) "Series" .CPU)}}</td>
+            <td>{{template "spark.metric" (dict "Value" (bytes .Mem) "Series" .Mem)}} <span class="pb-mono">{{if .MemLimit}}of {{bytes .MemLimit}}{{if .MemPct}} ({{num .MemPct}}%){{end}}{{else}}no limit{{end}}</span></td>
+          </tr>
+{{end}}        </tbody>
+      </table>
+    </div>
+  </div>
+{{else}}  <div class="pb-card">
+    <div class="pb-empty">
+      <span class="pb-empty__icon"><span class="pb-icon pb-icon--server" aria-hidden="true"></span></span>
+      <h3 class="pb-empty__title">No containers</h3>
+      <p class="pb-empty__body">This stack is declared in a manifest but nothing is running.</p>
+    </div>
+  </div>
+{{end}}</div>
+
+<div class="pb-tabpanel" role="tabpanel" id="panel-networks" aria-labelledby="tab-networks" hidden>
+  <div class="pb-card">
+    <div class="pb-empty pb-empty--compact">
+      <h3 class="pb-empty__title">Networks</h3>
+      <p class="pb-empty__body">Network details are not shown yet.</p>
+    </div>
+  </div>
+</div>
+
+<div class="pb-tabpanel" role="tabpanel" id="panel-storage" aria-labelledby="tab-storage" hidden>
+  <div class="pb-card">
+    <div class="pb-empty pb-empty--compact">
+      <h3 class="pb-empty__title">Storage</h3>
+      <p class="pb-empty__body">Storage details are not shown yet.</p>
+    </div>
+  </div>
+</div>
 {{end}}

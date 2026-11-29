@@ -84,12 +84,7 @@ func HostView(s inventory.Snapshot, r readings.Readings) HostPage {
 		Down:    downSources(s),
 		BuiltAt: s.BuiltAt,
 	}
-	switch {
-	case r.Disabled:
-		hp.Notices = []Notice{{Title: "Metrics are not configured", Body: "Set LOOKOUT_PROMETHEUS_URL to see usage and history."}}
-	case len(r.Problems) > 0:
-		hp.Notices = []Notice{{Title: "Metrics unavailable", Body: strings.Join(r.Problems, "; ")}}
-	}
+	hp.Notices = metricsNotices(r)
 	for _, p := range r.Host.Pools {
 		hp.Pools = append(hp.Pools, poolRow(p))
 	}
@@ -108,6 +103,18 @@ func HostView(s inventory.Snapshot, r readings.Readings) HostPage {
 		hp.Stacks = append(hp.Stacks, stackRow(u, r))
 	}
 	return hp
+}
+
+// metricsNotices is the one notice for missing metrics: not configured, or
+// every problem the readings hit, joined.
+func metricsNotices(r readings.Readings) []Notice {
+	switch {
+	case r.Disabled:
+		return []Notice{{Title: "Metrics are not configured", Body: "Set LOOKOUT_PROMETHEUS_URL to see usage and history."}}
+	case len(r.Problems) > 0:
+		return []Notice{{Title: "Metrics unavailable", Body: strings.Join(r.Problems, "; ")}}
+	}
+	return nil
 }
 
 func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
@@ -144,19 +151,28 @@ func severityRank(s string) int {
 // firing lists the alerts that are active and neither silenced nor inhibited,
 // from the host and every stack: by severity, then oldest first.
 func firing(s inventory.Snapshot) []AlertRow {
-	var out []AlertRow
-	add := func(stack string, as []inventory.Alert) {
-		for _, a := range as {
-			if a.State != "active" || len(a.SilencedBy) > 0 || len(a.InhibitedBy) > 0 {
-				continue
-			}
-			out = append(out, AlertRow{Name: a.Name, Severity: a.Severity, Stack: stack, Summary: a.Annotations["summary"], StartsAt: a.StartsAt})
-		}
-	}
-	add("", s.HostAlerts)
+	out := firingOf("", s.HostAlerts)
 	for _, st := range s.Stacks {
-		add(st.Name, st.Alerts)
+		out = append(out, firingOf(st.Name, st.Alerts)...)
 	}
+	sortAlerts(out)
+	return out
+}
+
+// firingOf lists the firing alerts among as, unsorted, tagged with stack.
+func firingOf(stack string, as []inventory.Alert) []AlertRow {
+	var out []AlertRow
+	for _, a := range as {
+		if a.State != "active" || len(a.SilencedBy) > 0 || len(a.InhibitedBy) > 0 {
+			continue
+		}
+		out = append(out, AlertRow{Name: a.Name, Severity: a.Severity, Stack: stack, Summary: a.Annotations["summary"], StartsAt: a.StartsAt})
+	}
+	return out
+}
+
+// sortAlerts orders by severity, then oldest first, then by name.
+func sortAlerts(out []AlertRow) {
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := out[i], out[j]
 		if ra, rb := severityRank(a.Severity), severityRank(b.Severity); ra != rb {
@@ -170,7 +186,6 @@ func firing(s inventory.Snapshot) []AlertRow {
 		}
 		return a.Stack < b.Stack
 	})
-	return out
 }
 
 func stackRow(st inventory.Stack, r readings.Readings) StackRow {

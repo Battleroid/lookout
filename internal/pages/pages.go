@@ -74,13 +74,13 @@ func (p *Pages) stack(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	st, found := snap.Stack(name)
+	sp, found := StackView(snap, p.d.Readings.Read(r.Context()), name)
 	if !found {
 		p.d.Errors.NotFound(w, r)
 		return
 	}
-	p.d.Render.Page(w, r, http.StatusOK, "pages/stack", web.View{Title: st.Name, Path: r.URL.Path, Data: stackView{
-		Name: st.Name, Crumbs: stackCrumbs(st.Name, ""), Down: downSources(snap),
+	p.d.Render.Page(w, r, http.StatusOK, "pages/stack", web.View{Title: name, Path: r.URL.Path, Data: stackView{
+		StackPage: sp, Crumbs: stackCrumbs(name, ""), Down: downSources(snap),
 	}})
 }
 
