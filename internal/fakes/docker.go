@@ -1,6 +1,7 @@
 package fakes
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"net/http"
 	"sort"
@@ -72,7 +73,7 @@ func (w *World) listContainers(rw http.ResponseWriter) {
 	for _, c := range w.containers {
 		status := "Up 2 hours"
 		if !c.running() {
-			status = "Exited (137) 1 minute ago"
+			status = "Exited (" + strconv.Itoa(c.exitCode()) + ") 1 minute ago"
 		}
 		out = append(out, map[string]any{
 			"Id": c.id(), "Names": []string{"/" + c.name}, "Image": c.image,
@@ -97,11 +98,7 @@ func (w *World) inspect(rw http.ResponseWriter, r *http.Request, id string) {
 		http.NotFound(rw, r)
 		return
 	}
-	exit := 0
-	if !c.running() {
-		exit = 137
-	}
-	state := map[string]any{"Status": c.state, "Running": c.running(), "ExitCode": exit, "StartedAt": created.Add(time.Hour).Format(time.RFC3339Nano)}
+	state := map[string]any{"Status": c.state, "Running": c.running(), "ExitCode": c.exitCode(), "StartedAt": created.Add(time.Hour).Format(time.RFC3339Nano)}
 	if c.health != "" {
 		streak := 0
 		if c.health == "unhealthy" {
@@ -159,11 +156,22 @@ func (w *World) networkDoc(name string, withContainers bool) map[string]any {
 	doc := map[string]any{
 		"Id": hexID("network:" + name), "Name": name, "Driver": "bridge", "Scope": "local",
 		"Internal": false, "Labels": map[string]string{"com.docker.compose.network": name},
+		"IPAM": map[string]any{"Driver": "default", "Config": []map[string]string{{"Subnet": subnet(name), "Gateway": gateway(name)}}},
 	}
 	if withContainers {
 		doc["Containers"] = members
 	}
 	return doc
+}
+
+// subnet is a stable private /24 per network name, in 172.20.0.0/16.
+func subnet(name string) string { return "172.20." + strconv.Itoa(netOctet(name)) + ".0/24" }
+
+func gateway(name string) string { return "172.20." + strconv.Itoa(netOctet(name)) + ".1" }
+
+func netOctet(name string) int {
+	h := sha256.Sum256([]byte("subnet:" + name))
+	return int(h[0])
 }
 
 func (w *World) listNetworks(rw http.ResponseWriter) {

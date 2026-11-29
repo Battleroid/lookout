@@ -29,15 +29,15 @@ func TestBuildGroupsStacks(t *testing.T) {
 		t.Fatalf("stacks %v, want %v", got, want)
 	}
 	shop := stackOf(t, s, "shop")
-	if shop.Source != SourceBoth || shop.Health != HealthOK || len(shop.Containers) != 3 ||
-		!slices.Equal(shop.Services, []string{"api", "db", "web"}) || shop.Description != "Synthetic shop stack" {
+	if shop.Source != SourceBoth || shop.Health != HealthOK || len(shop.Containers) != 4 ||
+		!slices.Equal(shop.Services, []string{"api", "db", "migrate", "web"}) || shop.Description != "Synthetic shop stack" {
 		t.Fatalf("shop %+v", shop)
 	}
 	nets := map[string]NetworkRef{}
 	for _, n := range shop.Networks {
 		nets[n.Name] = n
 	}
-	if !nets["proxy"].Shared || nets["shop_default"].Shared || !slices.Equal(nets["shop_default"].Containers, []string{"shop-api", "shop-db", "shop-web"}) {
+	if !nets["proxy"].Shared || nets["shop_default"].Shared || !slices.Equal(nets["shop_default"].Containers, []string{"shop-api", "shop-db", "shop-migrate", "shop-web"}) {
 		t.Fatalf("shop networks %+v", shop.Networks)
 	}
 	if wiki := stackOf(t, s, "wiki"); wiki.Source != SourceDocker || wiki.Health != HealthDegraded {
@@ -80,6 +80,7 @@ func TestBuildStopAndAddStack(t *testing.T) {
 
 func TestHealth(t *testing.T) {
 	c := func(state, health string) Container { return Container{State: state, Health: health} }
+	exited := func(code int) Container { return Container{State: "exited", ExitCode: code} }
 	for _, tc := range []struct {
 		name string
 		st   Stack
@@ -88,7 +89,8 @@ func TestHealth(t *testing.T) {
 		{"empty", Stack{}, HealthEmpty},
 		{"all running", Stack{Containers: []Container{c("running", "healthy"), c("running", "")}}, HealthOK},
 		{"none running", Stack{Containers: []Container{c("exited", ""), c("created", "")}}, HealthDown},
-		{"one exited", Stack{Containers: []Container{c("running", ""), c("exited", "")}}, HealthDegraded},
+		{"one exited non-zero", Stack{Containers: []Container{c("running", ""), exited(1)}}, HealthDegraded},
+		{"one exited 0", Stack{Containers: []Container{c("running", ""), exited(0)}}, HealthOK},
 		{"unhealthy", Stack{Containers: []Container{c("running", "unhealthy")}}, HealthDegraded},
 		{"target down", Stack{Containers: []Container{c("running", "")}, Targets: []MetricTarget{{Health: "down"}}}, HealthDegraded},
 		{"target up", Stack{Containers: []Container{c("running", "")}, Targets: []MetricTarget{{Health: "up"}}}, HealthOK},

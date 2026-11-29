@@ -89,7 +89,7 @@ func TestRecovers(t *testing.T) {
 	r.docker.down.Store(false)
 	eventually(t, 15*time.Second, "docker recovered", func() bool {
 		s := i.Snapshot()
-		return sourceOf(s, NameDocker).State == StateOK && len(stackOf(t, s, "shop").Containers) == 3
+		return sourceOf(s, NameDocker).State == StateOK && len(stackOf(t, s, "shop").Containers) == 4
 	})
 
 	// The stream drops; an event is missed while it is down.
@@ -118,7 +118,7 @@ func TestInspectErrors(t *testing.T) {
 	ctx := context.Background()
 	i.refresh(ctx)
 	shop := stackOf(t, i.Snapshot(), "shop")
-	if len(shop.Containers) != 3 {
+	if len(shop.Containers) != 4 {
 		t.Fatalf("shop has %d containers", len(shop.Containers))
 	}
 	var dbID string
@@ -137,7 +137,7 @@ func TestInspectErrors(t *testing.T) {
 	}
 	shop = stackOf(t, s, "shop")
 	db, ok := containerOf(shop, "shop-db")
-	if !ok || len(shop.Containers) != 3 || db.State != "running" || db.Service != "db" || db.Image == "" || len(db.EnvKeys) != 0 {
+	if !ok || len(shop.Containers) != 4 || db.State != "running" || db.Service != "db" || db.Image == "" || len(db.EnvKeys) != 0 {
 		t.Fatalf("shop-db not kept from its list row: %+v", shop.Containers)
 	}
 	if api, _ := containerOf(shop, "shop-api"); len(api.EnvKeys) == 0 {
@@ -147,10 +147,10 @@ func TestInspectErrors(t *testing.T) {
 	r.docker.inspectID.Store("")
 	i.refresh(ctx)
 	s = i.Snapshot()
-	if st := sourceOf(s, NameDocker); st.State != StateOK || st.Detail != "6 containers not inspected" {
+	if st := sourceOf(s, NameDocker); st.State != StateOK || st.Detail != "7 containers not inspected" {
 		t.Fatalf("docker after every inspect 500: %+v", st)
 	}
-	if n := len(stackOf(t, s, "shop").Containers); n != 3 {
+	if n := len(stackOf(t, s, "shop").Containers); n != 4 {
 		t.Fatalf("shop has %d containers", n)
 	}
 
@@ -162,7 +162,7 @@ func TestInspectErrors(t *testing.T) {
 		t.Fatalf("docker after one inspect 404: %+v", st)
 	}
 	shop = stackOf(t, s, "shop")
-	if _, ok := containerOf(shop, "shop-db"); ok || len(shop.Containers) != 2 {
+	if _, ok := containerOf(shop, "shop-db"); ok || len(shop.Containers) != 3 {
 		t.Fatalf("removed container kept: %+v", shop.Containers)
 	}
 }
@@ -484,7 +484,7 @@ func TestEveryInspectNotFoundIsInconsistent(t *testing.T) {
 	if st := sourceOf(s, NameDocker); st.State != StateDown || st.Error != reasonInconsistent {
 		t.Fatalf("docker %+v", st)
 	}
-	if n := len(stackOf(t, s, "shop").Containers); n != 3 {
+	if n := len(stackOf(t, s, "shop").Containers); n != 4 {
 		t.Fatalf("last good containers dropped: %d", n)
 	}
 }

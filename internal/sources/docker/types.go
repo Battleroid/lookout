@@ -59,6 +59,7 @@ type Mount struct {
 type Container struct {
 	ID, Name, Image, ImageID, State, Health string
 	RestartCount                            int
+	ExitCode                                int // State.ExitCode; 0 while running
 	StartedAt, CreatedAt                    time.Time
 	Project, Service                        string
 	DependsOn                               []string
@@ -86,6 +87,7 @@ type Network struct {
 	Scope      string
 	Internal   bool
 	Labels     map[string]string
+	Subnets    []string // IPAM subnets that parse as CIDR
 	Containers []NetContainer
 }
 

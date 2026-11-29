@@ -2,17 +2,12 @@ package app
 
 import (
 	"net/http"
-	"regexp"
 	"slices"
 	"time"
 
 	"github.com/Battleroid/lookout/internal/inventory"
 	"github.com/Battleroid/lookout/internal/web"
 )
-
-// stackNameRE bounds a requested name. Compose sets no length limit on
-// project names; 255 is a sanity cap.
-var stackNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,254}$`)
 
 type stackSummary struct {
 	Name       string   `json:"name"`
@@ -75,12 +70,10 @@ func registerInventoryAPI(rt *web.Router, inv *inventory.Inventory) {
 	})})
 	rt.Handle(web.Route{Pattern: "GET /api/stacks/{name}", Access: web.AccessReader, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("name")
-		if stackNameRE.MatchString(name) {
-			for _, s := range inv.Snapshot().Stacks {
-				if s.Name == name {
-					web.JSON(w, http.StatusOK, s)
-					return
-				}
+		if inventory.ValidStackName(name) {
+			if s, ok := inv.Snapshot().Stack(name); ok {
+				web.JSON(w, http.StatusOK, s)
+				return
 			}
 		}
 		web.APIError(w, http.StatusNotFound, "not_found", "No such stack.")

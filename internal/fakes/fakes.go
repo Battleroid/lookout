@@ -61,7 +61,8 @@ type container struct {
 	dependsOn                     string
 	memLimit                      int64
 	restarts                      int
-	n                             int // creation order, for stable addresses
+	oneShot                       bool // exits 0 when done, instead of being killed (137)
+	n                             int  // creation order, for stable addresses
 }
 
 func (c *container) id() string { return hexID("container:" + c.name) }
@@ -86,6 +87,15 @@ func (c *container) labels() map[string]string {
 		l[k] = v
 	}
 	return l
+}
+
+// exitCode is what State.ExitCode reports: 0 while running or for a finished
+// one-shot, 137 for anything else that stopped.
+func (c *container) exitCode() int {
+	if c.running() || c.oneShot {
+		return 0
+	}
+	return 137
 }
 
 func (c *container) ip() string { return fmt.Sprintf("192.0.2.%d", 10+c.n) }
@@ -161,6 +171,12 @@ func New() *World {
 			ports: []port{{private: 3000}},
 		},
 	}
+	w.containers = append(w.containers, &container{
+		// A finished one-shot job: exited 0, so the stack stays healthy.
+		name: "shop-migrate", project: "shop", service: "migrate", image: "registry.example.com/shop/api:1.4.0",
+		state: "exited", oneShot: true, env: []string{"TZ=UTC"}, cmd: []string{"api", "migrate"},
+		nets: []attach{{"shop_default", []string{"shop-migrate", "migrate"}}},
+	})
 	for i, c := range w.containers {
 		c.n = i + 1
 	}

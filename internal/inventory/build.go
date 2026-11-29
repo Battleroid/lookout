@@ -133,9 +133,10 @@ func (b *builder) addContainers() {
 func toContainer(c docker.Container) Container {
 	out := Container{
 		ID: c.ID, Name: c.Name, Project: c.Project, Service: c.Service, Image: c.Image, ImageID: c.ImageID,
-		State: c.State, Health: c.Health, RestartCount: c.RestartCount, StartedAt: c.StartedAt, CreatedAt: c.CreatedAt,
+		State: c.State, Health: c.Health, RestartCount: c.RestartCount, ExitCode: c.ExitCode, StartedAt: c.StartedAt, CreatedAt: c.CreatedAt,
 		DependsOn: slices.Clone(c.DependsOn), EnvKeys: slices.Clone(c.EnvKeys),
 		MemLimit: c.MemLimit, NanoCPUs: c.NanoCPUs,
+		Labels: keptLabels(c.Labels),
 	}
 	for _, p := range c.Ports {
 		out.Ports = append(out.Ports, Port{Private: p.Private, Public: p.Public, Type: p.Type, IP: p.IP})
@@ -145,6 +146,20 @@ func toContainer(c docker.Container) Container {
 	}
 	for _, m := range c.Mounts {
 		out.Mounts = append(out.Mounts, Mount{Type: m.Type, Source: m.Source, Destination: m.Destination, RW: m.RW})
+	}
+	return out
+}
+
+// keptLabels copies the labels whose values the Docker client kept. The
+// client lists every key but hides the values of the others, and those keys
+// are not shown either.
+func keptLabels(in map[string]string) map[string]string {
+	out := map[string]string{}
+	for k, v := range in {
+		if v == docker.Hidden || !slices.ContainsFunc(docker.KeptLabelPrefixes(), func(p string) bool { return strings.HasPrefix(k, p) }) {
+			continue
+		}
+		out[k] = v
 	}
 	return out
 }
@@ -168,39 +183,52 @@ func (b *builder) addManifests() {
 }
 
 func (b *builder) addNetworks() {
-	type netInfo struct {
-		driver   string
-		internal bool
-	}
-	info := map[string]netInfo{}
+	info := map[string]docker.Network{}
 	for _, n := range b.in.networks {
-		info[n.Name] = netInfo{n.Driver, n.Internal}
+		info[n.Name] = n
 	}
 	projects := map[string]map[string]bool{} // network -> projects ("" for unmanaged)
+	members := map[string][]NetMember{}      // network -> every container on it
 	for _, c := range b.in.containers {
 		for _, n := range c.Networks {
 			if projects[n.Name] == nil {
 				projects[n.Name] = map[string]bool{}
 			}
 			projects[n.Name][c.Project] = true
+			members[n.Name] = append(members[n.Name], NetMember{Container: c.Name, Stack: c.Project, IP: n.IP})
 		}
+	}
+	for _, ms := range members {
+		slices.SortFunc(ms, func(a, c NetMember) int {
+			return cmp.Or(cmp.Compare(a.Stack, c.Stack), cmp.Compare(a.Container, c.Container))
+		})
+	}
+	add := func(refs []NetworkRef, c docker.Container) []NetworkRef {
+		for _, n := range c.Networks {
+			i := slices.IndexFunc(refs, func(r NetworkRef) bool { return r.Name == n.Name })
+			if i < 0 {
+				refs = append(refs, NetworkRef{
+					Name: n.Name, Driver: info[n.Name].Driver, Internal: info[n.Name].Internal,
+					Shared:  len(projects[n.Name]) > 1,
+					Subnets: slices.Clone(info[n.Name].Subnets), Members: slices.Clone(members[n.Name]),
+				})
+				i = len(refs) - 1
+			}
+			refs[i].Containers = append(refs[i].Containers, c.Name)
+		}
+		return refs
 	}
 	for _, c := range b.in.containers {
 		if c.Project == "" {
-			continue
+			b.snap.unmanagedNetworks = add(b.snap.unmanagedNetworks, c)
+		} else {
+			st := b.stacks[c.Project]
+			st.Networks = add(st.Networks, c)
 		}
-		st := b.stacks[c.Project]
-		for _, n := range c.Networks {
-			i := slices.IndexFunc(st.Networks, func(r NetworkRef) bool { return r.Name == n.Name })
-			if i < 0 {
-				st.Networks = append(st.Networks, NetworkRef{
-					Name: n.Name, Driver: info[n.Name].driver, Internal: info[n.Name].internal,
-					Shared: len(projects[n.Name]) > 1,
-				})
-				i = len(st.Networks) - 1
-			}
-			st.Networks[i].Containers = append(st.Networks[i].Containers, c.Name)
-		}
+	}
+	slices.SortFunc(b.snap.unmanagedNetworks, func(a, c NetworkRef) int { return cmp.Compare(a.Name, c.Name) })
+	for i := range b.snap.unmanagedNetworks {
+		slices.Sort(b.snap.unmanagedNetworks[i].Containers)
 	}
 }
 
@@ -219,10 +247,10 @@ func cleanPath(p string) string {
 func (b *builder) addMounts() {
 	usedData := map[string]map[string]bool{} // stack -> data mount paths seen on a container
 	for _, c := range b.in.containers {
-		if c.Project == "" {
-			continue
+		var st *Stack
+		if c.Project != "" {
+			st = b.stacks[c.Project]
 		}
-		st := b.stacks[c.Project]
 		m := b.in.manifests[c.Project]
 		for _, mt := range c.Mounts {
 			src := cleanPath(mt.Source)
@@ -243,9 +271,14 @@ func (b *builder) addMounts() {
 			if ref.Dataset != "" {
 				ref.UsedBytes = b.usage.used(ref.Dataset)
 			}
+			if st == nil {
+				b.snap.unmanagedMounts = append(b.snap.unmanagedMounts, ref)
+				continue
+			}
 			st.Mounts = append(st.Mounts, ref)
 		}
 	}
+	slices.SortFunc(b.snap.unmanagedMounts, cmpMount)
 	for name, m := range b.in.manifests {
 		st := b.stacks[name]
 		for _, d := range m.DataMounts {
@@ -623,7 +656,7 @@ func oneStack(recs []targetRec) string {
 }
 
 // health is: empty with no containers; down when none is running; degraded
-// when any is unhealthy, exited, restarting, dead or paused, or any of the
+// when any is unhealthy, exited non-zero, restarting, dead or paused, or any of the
 // stack's targets is down; ok otherwise.
 func health(st *Stack) string {
 	if len(st.Containers) == 0 {
@@ -635,7 +668,10 @@ func health(st *Stack) string {
 		switch c.State {
 		case "running":
 			running = true
-		case "exited", "restarting", "dead", "paused":
+		case "exited":
+			// A one-shot container that finished cleanly is not a fault.
+			degraded = degraded || c.ExitCode != 0
+		case "restarting", "dead", "paused":
 			degraded = true
 		}
 		if c.Health == "unhealthy" {
@@ -663,13 +699,15 @@ func sortStack(st *Stack) {
 	for i := range st.Networks {
 		slices.Sort(st.Networks[i].Containers)
 	}
-	slices.SortFunc(st.Mounts, func(a, c MountRef) int {
-		return cmp.Or(cmp.Compare(a.Container, c.Container), cmp.Compare(a.Destination, c.Destination), cmp.Compare(a.Source, c.Source))
-	})
+	slices.SortFunc(st.Mounts, cmpMount)
 	slices.SortFunc(st.Routes, cmpRoute)
 	slices.SortFunc(st.Volumes, func(a, c Volume) int { return cmp.Compare(a.Name, c.Name) })
 	slices.SortFunc(st.Targets, cmpTarget)
 	slices.SortFunc(st.Alerts, cmpAlert)
+}
+
+func cmpMount(a, c MountRef) int {
+	return cmp.Or(cmp.Compare(a.Container, c.Container), cmp.Compare(a.Destination, c.Destination), cmp.Compare(a.Source, c.Source))
 }
 
 func cmpRoute(a, c Route) int {

@@ -7,6 +7,7 @@ package inventory
 import (
 	"maps"
 	"reflect"
+	"regexp"
 	"slices"
 	"time"
 )
@@ -79,8 +80,11 @@ type Snapshot struct {
 	// unmanaged containers: everything that belongs to the host overview.
 	HostTargets []MetricTarget `json:"host_targets"`
 	// HostAlerts are alerts no rule placed in a stack.
-	HostAlerts []Alert   `json:"host_alerts"`
-	Unmatched  Unmatched `json:"unmatched"`
+	HostAlerts []Alert `json:"host_alerts"`
+	// unmanagedNetworks and unmanagedMounts back the _unmanaged pseudo-stack.
+	unmanagedNetworks []NetworkRef
+	unmanagedMounts   []MountRef
+	Unmatched         Unmatched `json:"unmatched"`
 	// ManifestProblems are the manifest files skipped as invalid.
 	ManifestProblems []ManifestProblem `json:"manifest_problems"`
 	// Caddyfile counts what the route source parsed.
@@ -173,8 +177,50 @@ type Stack struct {
 	Health      string         `json:"health"`
 }
 
-// Container is a redacted container: env key names only, no labels, no
-// command lines.
+// UnmanagedStack is the pseudo-stack name for containers without a compose
+// project. Compose project names cannot start with "_", so it never collides
+// with a real stack, and it is not a ValidStackName.
+const UnmanagedStack = "_unmanaged"
+
+// stackNameRE bounds a requested stack name. Compose sets no length limit on
+// project names; 255 is a sanity cap.
+var stackNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,254}$`)
+
+// ValidStackName reports whether name can be a compose project's stack name.
+func ValidStackName(name string) bool { return stackNameRE.MatchString(name) }
+
+// Stack returns a deep copy of the named stack. For UnmanagedStack it builds
+// a synthetic stack from the unmanaged containers, and reports false when
+// there are none.
+func (s Snapshot) Stack(name string) (Stack, bool) {
+	if name == UnmanagedStack {
+		if len(s.Unmanaged) == 0 {
+			return Stack{}, false
+		}
+		st := Stack{
+			Name: UnmanagedStack, Source: SourceDocker,
+			Containers: s.Unmanaged, Networks: s.unmanagedNetworks, Mounts: s.unmanagedMounts,
+		}
+		for _, c := range s.Unmanaged {
+			if c.Service != "" && !slices.Contains(st.Services, c.Service) {
+				st.Services = append(st.Services, c.Service)
+			}
+		}
+		st.Health = health(&st)
+		st = st.clone()
+		fillNil(reflect.ValueOf(&st).Elem())
+		return st, true
+	}
+	for _, st := range s.Stacks {
+		if st.Name == name {
+			return st.clone(), true
+		}
+	}
+	return Stack{}, false
+}
+
+// Container is a redacted container: env key names only, kept labels only,
+// no command lines.
 type Container struct {
 	ID           string      `json:"id"`
 	Name         string      `json:"name"`
@@ -185,6 +231,7 @@ type Container struct {
 	State        string      `json:"state"`
 	Health       string      `json:"health,omitempty"`
 	RestartCount int         `json:"restart_count"`
+	ExitCode     int         `json:"exit_code"`
 	StartedAt    time.Time   `json:"started_at"`
 	CreatedAt    time.Time   `json:"created_at"`
 	DependsOn    []string    `json:"depends_on"`
@@ -194,6 +241,9 @@ type Container struct {
 	Mounts       []Mount     `json:"mounts"`
 	MemLimit     int64       `json:"mem_limit"`
 	NanoCPUs     int64       `json:"nano_cpus"`
+	// Labels are the compose and OCI labels the Docker client kept; no other
+	// label is listed.
+	Labels map[string]string `json:"labels"`
 }
 
 // Port is a container port and, when published, its host side.
@@ -227,6 +277,17 @@ type NetworkRef struct {
 	// Shared is true when containers outside this stack are attached too.
 	Shared     bool     `json:"shared"`
 	Containers []string `json:"containers"` // this stack's containers on it
+	Subnets    []string `json:"subnets"`
+	// Members is every container on the network, across all stacks and the
+	// unmanaged ones, sorted by stack then container.
+	Members []NetMember `json:"members"`
+}
+
+// NetMember is one container on a network. Stack is "" when unmanaged.
+type NetMember struct {
+	Container string `json:"container"`
+	Stack     string `json:"stack"`
+	IP        string `json:"ip,omitempty"`
 }
 
 // MountRef is one container mount, or one manifest data mount, and the ZFS
@@ -339,6 +400,8 @@ func (s Snapshot) clone() Snapshot {
 		c.Exposures = slices.Clone(c.Exposures)
 		return c
 	})
+	out.unmanagedNetworks = cloneEach(s.unmanagedNetworks, NetworkRef.clone)
+	out.unmanagedMounts = cloneEach(s.unmanagedMounts, MountRef.clone)
 	out.ManifestProblems = slices.Clone(s.ManifestProblems)
 	out.Sources = slices.Clone(s.Sources)
 	return out
@@ -348,14 +411,8 @@ func (s Stack) clone() Stack {
 	out := s
 	out.Services = slices.Clone(s.Services)
 	out.Containers = cloneEach(s.Containers, Container.clone)
-	out.Networks = cloneEach(s.Networks, func(n NetworkRef) NetworkRef {
-		n.Containers = slices.Clone(n.Containers)
-		return n
-	})
-	out.Mounts = cloneEach(s.Mounts, func(m MountRef) MountRef {
-		m.UsedBytes = clonePtr(m.UsedBytes)
-		return m
-	})
+	out.Networks = cloneEach(s.Networks, NetworkRef.clone)
+	out.Mounts = cloneEach(s.Mounts, MountRef.clone)
 	out.Routes = slices.Clone(s.Routes)
 	out.Volumes = cloneEach(s.Volumes, func(v Volume) Volume {
 		v.UsedBytes = clonePtr(v.UsedBytes)
@@ -366,8 +423,21 @@ func (s Stack) clone() Stack {
 	return out
 }
 
+func (n NetworkRef) clone() NetworkRef {
+	n.Containers = slices.Clone(n.Containers)
+	n.Subnets = slices.Clone(n.Subnets)
+	n.Members = slices.Clone(n.Members)
+	return n
+}
+
+func (m MountRef) clone() MountRef {
+	m.UsedBytes = clonePtr(m.UsedBytes)
+	return m
+}
+
 func (c Container) clone() Container {
 	out := c
+	out.Labels = maps.Clone(c.Labels)
 	out.DependsOn = slices.Clone(c.DependsOn)
 	out.EnvKeys = slices.Clone(c.EnvKeys)
 	out.Ports = slices.Clone(c.Ports)

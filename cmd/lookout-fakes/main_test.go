@@ -71,7 +71,7 @@ func TestRunServesAndStopsCleanly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cs, err := dc.Containers(c); err != nil || len(cs) != 6 {
+	if cs, err := dc.Containers(c); err != nil || len(cs) != 7 {
 		t.Fatalf("containers %d %v", len(cs), err)
 	}
 	hc := httpx.New(5*time.Second, 16<<20)

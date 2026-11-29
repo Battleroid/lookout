@@ -58,14 +58,14 @@ func TestStacksAPI(t *testing.T) {
 		t.Fatalf("stacks = %+v", list)
 	}
 	for _, st := range list.Stacks {
-		if st.Name == "shop" && (st.Containers != 3 || st.Running != 3 || len(st.Exposures) == 0 || st.Routes == 0) {
+		if st.Name == "shop" && (st.Containers != 4 || st.Running != 3 || len(st.Exposures) == 0 || st.Routes == 0) {
 			t.Errorf("shop summary = %+v", st)
 		}
 	}
 	if code, body := get("/api/stacks/shop"); code != 200 || !strings.Contains(body, `"name":"shop"`) {
 		t.Errorf("shop: %d %s", code, body)
 	}
-	for _, p := range []string{"/api/stacks/nope", "/api/stacks/Shop", "/api/stacks/-x", "/api/stacks/" + strings.Repeat("a", 256)} {
+	for _, p := range []string{"/api/stacks/nope", "/api/stacks/Shop", "/api/stacks/-x", "/api/stacks/_unmanaged", "/api/stacks/" + strings.Repeat("a", 256)} {
 		if code, _ := get(p); code != 404 {
 			t.Errorf("%s: %d, want 404", p, code)
 		}

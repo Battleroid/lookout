@@ -1,6 +1,7 @@
 package docker
 
 import (
+	"net"
 	"regexp"
 	"sort"
 	"strconv"
@@ -81,6 +82,7 @@ type rawInspect struct {
 	RestartCount int
 	State        struct {
 		Status    string
+		ExitCode  int
 		StartedAt time.Time
 		Health    *struct{ Status string }
 	}
@@ -124,6 +126,7 @@ func redactInspect(raw rawInspect) Container {
 		ImageID:      raw.Image,
 		State:        raw.State.Status,
 		RestartCount: raw.RestartCount,
+		ExitCode:     raw.State.ExitCode,
 		StartedAt:    raw.State.StartedAt,
 		CreatedAt:    raw.Created,
 		Labels:       filterLabels(raw.Config.Labels),
@@ -205,12 +208,15 @@ func redactSummary(r rawSummary) ContainerSummary {
 }
 
 type rawNetwork struct {
-	ID         string
-	Name       string
-	Driver     string
-	Scope      string
-	Internal   bool
-	Labels     map[string]string
+	ID       string
+	Name     string
+	Driver   string
+	Scope    string
+	Internal bool
+	Labels   map[string]string
+	IPAM     struct {
+		Config []struct{ Subnet string }
+	}
 	Containers map[string]struct {
 		Name        string
 		IPv4Address string
@@ -219,6 +225,11 @@ type rawNetwork struct {
 
 func redactNetwork(r rawNetwork) Network {
 	n := Network{ID: r.ID, Name: r.Name, Driver: r.Driver, Scope: r.Scope, Internal: r.Internal, Labels: filterLabels(r.Labels)}
+	for _, cfg := range r.IPAM.Config {
+		if _, _, err := net.ParseCIDR(cfg.Subnet); err == nil {
+			n.Subnets = append(n.Subnets, cfg.Subnet)
+		}
+	}
 	for id, c := range r.Containers {
 		ip, _, _ := strings.Cut(c.IPv4Address, "/")
 		n.Containers = append(n.Containers, NetContainer{ID: id, Name: c.Name, IPv4: ip})
