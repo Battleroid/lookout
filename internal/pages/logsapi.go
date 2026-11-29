@@ -1,6 +1,7 @@
 package pages
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -22,6 +23,7 @@ const (
 	maxTails           = 32
 
 	tailStart        = 10 * time.Second // how far back a tail without Last-Event-ID starts
+	tailDelay        = 3 * time.Second  // each poll reads up to now-3s, so late-ingested lines aren't skipped
 	tailBackoffMax   = 10 * time.Second
 	tailWriteTimeout = 10 * time.Second // per write, so a client that stops reading can't pin a slot
 	tailRetry        = "retry: 3000\n\n"
@@ -205,8 +207,15 @@ func parseLastEventID(s string) int64 {
 }
 
 // logsTail answers GET /api/stacks/{name}/logs/tail: an event stream of new
-// lines, polled from Loki, until the client leaves or the lifetime ends.
-// EventSource then reconnects with Last-Event-ID, passing auth again.
+// lines, polled from Loki, until the client leaves, the lifetime ends or the
+// server shuts down. EventSource then reconnects with Last-Event-ID, passing
+// auth again.
+//
+// Each poll reads lines strictly after the newest one sent, up to now - 3s.
+// Loki makes each stream's lines queryable on its own schedule, so a line
+// from one container can appear after a newer line from another has been
+// sent; the 3s delay lets it arrive before the cursor passes it. Lines show
+// up about 3s late in exchange.
 func (p *Pages) logsTail(w http.ResponseWriter, r *http.Request) {
 	q, ok := p.logsQuery(w, r)
 	if !ok {
@@ -228,7 +237,17 @@ func (p *Pages) logsTail(w http.ResponseWriter, r *http.Request) {
 	if cursor <= 0 || cursor > start.UnixNano() { // absent, or a future id that would hide every line
 		cursor = start.Add(-tailStart).UnixNano()
 	}
+	ctx := r.Context()
+	if p.d.Shutdown != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		defer context.AfterFunc(p.d.Shutdown, cancel)()
+	}
 	rc := http.NewResponseController(w)
+	// net/http writes the stream's final chunk after the handler returns:
+	// bound it like any other send.
+	defer func() { _ = rc.SetWriteDeadline(time.Now().Add(tailWriteTimeout)) }()
 	// The server's WriteTimeout would cut the stream at 60s, so lift it; each
 	// send sets its own short deadline instead. The read deadline is lifted
 	// too, so it can never be what ends a stream (nothing reads the body).
@@ -245,7 +264,6 @@ func (p *Pages) logsTail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx := r.Context()
 	end := start.Add(o.life)
 	nextPoll, nextPing := start, start.Add(o.ping)
 	var backoff time.Duration
@@ -256,6 +274,7 @@ func (p *Pages) logsTail(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !now.Before(nextPoll) {
+			q.To = o.now().Add(-tailDelay)
 			lines, err := p.d.Logs.Since(ctx, q, cursor)
 			if ctx.Err() != nil {
 				return
@@ -308,6 +327,8 @@ func linesEvent(lines []logs.Line, cursor int64) (string, int64) {
 		// Since already returns lines after the cursor; this keeps ids
 		// increasing even if it ever clamps the cursor back. Lines sharing
 		// a timestamp all pass: each is compared with the batch's cursor.
+		// Since is strictly after, so if its line cap splits a group that
+		// shares one timestamp, the rest of that group is never sent.
 		if ns, err := strconv.ParseInt(l.NS, 10, 64); err == nil && ns > cursor {
 			fresh = append(fresh, l)
 			last = max(last, ns)

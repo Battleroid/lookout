@@ -34,6 +34,10 @@ type App struct {
 	invites  *invites.Service
 	queue    *mail.Queue // nil without SMTP
 	sources  *Sources
+	// streams is done once the server starts shutting down; open log tails
+	// end with it.
+	streams     context.Context
+	stopStreams context.CancelFunc
 }
 
 type options struct {
@@ -121,7 +125,8 @@ func New(cfg config.Config, log *slog.Logger, opts ...Option) (a *App, err error
 	if err != nil {
 		return nil, fmt.Errorf("LOOKOUT_GRAFANA_URL: %w", err)
 	}
-	pages.New(pages.Deps{Render: rd, Errors: errs, Inv: src.Inv, Readings: src.Readings, Grafana: links, Logs: src.Logs}).Register(rt)
+	streams, stopStreams := context.WithCancel(context.Background())
+	pages.New(pages.Deps{Render: rd, Errors: errs, Inv: src.Inv, Readings: src.Readings, Grafana: links, Logs: src.Logs, Shutdown: streams}).Register(rt)
 	registerInventoryAPI(rt, src.Inv)
 	rt.Handle(web.Route{Pattern: "GET /static/", Access: web.AccessPublic, Handler: assets.Handler()})
 	rt.Handle(web.Route{Pattern: "/", Access: web.AccessPublic, Handler: http.HandlerFunc(errs.NotFound)})
@@ -130,7 +135,7 @@ func New(cfg config.Config, log *slog.Logger, opts ...Option) (a *App, err error
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("ok\n"))
 	})
-	return &App{router: rt, internal: mux, db: d, accounts: acc, invites: inv, queue: q, sources: src}, nil
+	return &App{router: rt, internal: mux, db: d, accounts: acc, invites: inv, queue: q, sources: src, streams: streams, stopStreams: stopStreams}, nil
 }
 
 // Run does the app's background work until ctx ends: the accounts service
@@ -154,8 +159,16 @@ func (a *App) Run(ctx context.Context) {
 	wg.Wait()
 }
 
-// Close closes the database. Call it after Run has returned.
-func (a *App) Close() error { return a.db.Close() }
+// StopStreams ends the open log tails, so a graceful shutdown doesn't wait
+// for them. serve registers it with the app server's RegisterOnShutdown.
+func (a *App) StopStreams() { a.stopStreams() }
+
+// Close ends any log tails still open and closes the database. Call it after
+// Run has returned.
+func (a *App) Close() error {
+	a.stopStreams()
+	return a.db.Close()
+}
 
 // Accounts is the accounts service.
 func (a *App) Accounts() *accounts.Service { return a.accounts }

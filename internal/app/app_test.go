@@ -224,3 +224,14 @@ func TestStaticThroughApp(t *testing.T) {
 		t.Fatalf("static: %d", rec.Code)
 	}
 }
+
+func TestStopStreams(t *testing.T) {
+	a := newApp(t)
+	if a.streams.Err() != nil {
+		t.Fatal("streams stopped before shutdown")
+	}
+	a.StopStreams()
+	if a.streams.Err() == nil {
+		t.Fatal("StopStreams left the tails' context open")
+	}
+}

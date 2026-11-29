@@ -129,7 +129,9 @@ func (s *Service) Fetch(ctx context.Context, q Query) (FetchResult, error) {
 // afterNS, oldest first, up to q.To (now when zero). It ignores q.From and
 // q.Limit. The cursor comes from a client, so it is clamped: a missing (<= 0)
 // or future cursor starts 10s ago, and a stale one starts no earlier than 10
-// minutes ago.
+// minutes ago. A cursor at or after To returns no lines without asking Loki.
+// When the page outgrows the body cap it retries once with a quarter of the
+// limit, so a burst of huge lines still makes progress.
 func (s *Service) Since(ctx context.Context, q Query, afterNS int64) ([]Line, error) {
 	if s == nil {
 		return nil, ErrDisabled
@@ -148,13 +150,22 @@ func (s *Service) Since(ctx context.Context, q Query, afterNS int64) ([]Line, er
 	} else {
 		afterNS = max(afterNS, now.Add(-sinceMaxAge).UnixNano())
 	}
-	res, err := s.c.QueryRangeForward(ctx, logql, time.Unix(0, afterNS), end, MaxSince)
+	start := time.Unix(0, afterNS)
+	if !end.After(start) {
+		return nil, nil
+	}
+	limit := MaxSince
+	res, err := s.c.QueryRangeForward(ctx, logql, start, end, limit)
+	if errors.Is(err, httpx.ErrTooLarge) {
+		limit = MaxSince / 4
+		res, err = s.c.QueryRangeForward(ctx, logql, start, end, limit)
+	}
 	if err != nil {
 		return nil, err
 	}
 	lines := shape(res.Streams, afterNS)
-	if len(lines) > MaxSince {
-		lines = lines[:MaxSince]
+	if len(lines) > limit {
+		lines = lines[:limit] // keep the oldest: the next call continues from them
 	}
 	return lines, nil
 }

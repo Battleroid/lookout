@@ -434,3 +434,51 @@ func (s *alwaysLarge) QueryRange(context.Context, string, time.Time, time.Time, 
 	s.n++
 	return loki.QueryRangeResult{}, fmt.Errorf("loki: %w", httpx.ErrTooLarge)
 }
+
+// tooLargeFwd fails forward queries over 125 lines, like a page of huge raw
+// lines that outgrows the body cap.
+type tooLargeFwd struct {
+	stubLoki
+	limits []int
+	always bool
+}
+
+func (s *tooLargeFwd) QueryRangeForward(_ context.Context, _ string, start, _ time.Time, limit int) (loki.QueryRangeResult, error) {
+	s.limits = append(s.limits, limit)
+	if s.always || limit > MaxSince/4 {
+		return loki.QueryRangeResult{}, fmt.Errorf("loki: %w", httpx.ErrTooLarge)
+	}
+	var es []loki.Entry
+	for i := 1; i <= 200; i++ { // more than the reduced limit: the oldest are kept
+		es = append(es, entry(start.UnixNano()+int64(i), "l"+strconv.Itoa(i)))
+	}
+	return loki.QueryRangeResult{Streams: []loki.Stream{{Entries: es}}}, nil
+}
+
+func TestSinceRetriesTooLarge(t *testing.T) {
+	l := &tooLargeFwd{}
+	lines, err := New(l, func() time.Time { return t0 }).Since(context.Background(), Query{Stack: "shop"}, t0.Add(-5*time.Second).UnixNano())
+	if err != nil || len(l.limits) != 2 || l.limits[0] != 500 || l.limits[1] != 125 {
+		t.Fatalf("%v limits %v", err, l.limits)
+	}
+	if len(lines) != 125 || lines[0].Line != "l1" || lines[124].Line != "l125" {
+		t.Fatalf("%d lines, %q..%q", len(lines), lines[0].Line, lines[len(lines)-1].Line)
+	}
+	// Still too large after the retry: the sentinel comes back.
+	always := &tooLargeFwd{always: true}
+	if _, err := New(always, func() time.Time { return t0 }).Since(context.Background(), Query{Stack: "shop"}, 0); !errors.Is(err, httpx.ErrTooLarge) || len(always.limits) != 2 {
+		t.Fatalf("%v limits %v", err, always.limits)
+	}
+}
+
+func TestSinceEmptyRange(t *testing.T) {
+	l := &stubLoki{streams: []loki.Stream{{Entries: []loki.Entry{entry(t0.Add(-time.Second).UnixNano(), "x")}}}}
+	s := newSvc(l)
+	// A cursor at or after To leaves nothing to ask Loki for.
+	for _, to := range []time.Time{t0.Add(-3 * time.Second), t0.Add(-4 * time.Second)} {
+		lines, err := s.Since(context.Background(), Query{Stack: "shop", To: to}, t0.Add(-3*time.Second).UnixNano())
+		if err != nil || len(lines) != 0 || len(l.queries) != 0 {
+			t.Fatalf("to %v: %v %d lines, %d queries", to, err, len(lines), len(l.queries))
+		}
+	}
+}

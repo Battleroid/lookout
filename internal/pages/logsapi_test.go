@@ -28,14 +28,16 @@ import (
 
 var logsT0 = time.Date(2026, 11, 29, 8, 0, 0, 0, time.UTC)
 
-// fakeLoki serves fixed streams. It ignores the time range: logs.Service
-// drops lines at or before the tail cursor itself.
+// fakeLoki serves the lines added so far, up to the query's end (inclusive).
+// It ignores the start: logs.Service drops lines at or before the tail cursor
+// itself.
 type fakeLoki struct {
 	mu       sync.Mutex
 	streams  []loki.Stream
 	err      error
 	lastQ    string
 	lastLim  int
+	lastEnd  time.Time
 	polls    atomic.Int32 // QueryRangeForward calls: tail polls
 	fetches  atomic.Int32 // QueryRange calls
 	matrixes atomic.Int32
@@ -56,16 +58,22 @@ func (f *fakeLoki) setErr(err error) {
 	f.err = err
 }
 
-func (f *fakeLoki) result(q string, limit int) (loki.QueryRangeResult, error) {
+func (f *fakeLoki) result(q string, end time.Time, limit int) (loki.QueryRangeResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.lastQ, f.lastLim = q, limit
+	f.lastQ, f.lastLim, f.lastEnd = q, limit, end
 	if f.err != nil {
 		return loki.QueryRangeResult{}, f.err
 	}
-	out := make([]loki.Stream, len(f.streams))
-	for i, s := range f.streams {
-		out[i] = loki.Stream{Labels: s.Labels, Entries: append([]loki.Entry(nil), s.Entries...)}
+	out := make([]loki.Stream, 0, len(f.streams))
+	for _, s := range f.streams {
+		var es []loki.Entry
+		for _, e := range s.Entries {
+			if !e.Time.After(end) {
+				es = append(es, e)
+			}
+		}
+		out = append(out, loki.Stream{Labels: s.Labels, Entries: es})
 	}
 	return loki.QueryRangeResult{Streams: out}, nil
 }
@@ -77,14 +85,21 @@ func (f *fakeLoki) last() (string, int) {
 	return f.lastQ, f.lastLim
 }
 
-func (f *fakeLoki) QueryRange(_ context.Context, q string, _, _ time.Time, limit int) (loki.QueryRangeResult, error) {
-	f.fetches.Add(1)
-	return f.result(q, limit)
+// end is the most recent query's end.
+func (f *fakeLoki) end() time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.lastEnd
 }
 
-func (f *fakeLoki) QueryRangeForward(_ context.Context, q string, _, _ time.Time, limit int) (loki.QueryRangeResult, error) {
+func (f *fakeLoki) QueryRange(_ context.Context, q string, _, end time.Time, limit int) (loki.QueryRangeResult, error) {
+	f.fetches.Add(1)
+	return f.result(q, end, limit)
+}
+
+func (f *fakeLoki) QueryRangeForward(_ context.Context, q string, _, end time.Time, limit int) (loki.QueryRangeResult, error) {
 	f.polls.Add(1)
-	return f.result(q, limit)
+	return f.result(q, end, limit)
 }
 
 func (f *fakeLoki) QueryMatrix(context.Context, string, time.Time, time.Time, time.Duration) (loki.Matrix, error) {
@@ -180,10 +195,11 @@ func logsSnap() inventory.Snapshot {
 }
 
 type logsEnv struct {
-	h    http.Handler
-	p    *pages.Pages
-	loki *fakeLoki
-	clk  *fakeClock
+	h        http.Handler
+	p        *pages.Pages
+	loki     *fakeLoki
+	clk      *fakeClock
+	shutdown context.CancelFunc // ends open tails, as App.StopStreams does
 }
 
 // newLogsEnv builds the pages over a fake Loki and clock, with test timing:
@@ -208,7 +224,10 @@ func newLogsEnv(t *testing.T, enabled bool, links *grafana.Links) *logsEnv {
 	if enabled {
 		svc = logs.New(e.loki, e.clk.Now)
 	}
-	e.p = pages.New(pages.Deps{Render: rd, Errors: errs, Inv: snapInv{logsSnap()}, Grafana: links, Logs: svc})
+	shutdown, stop := context.WithCancel(context.Background())
+	t.Cleanup(stop)
+	e.shutdown = stop
+	e.p = pages.New(pages.Deps{Render: rd, Errors: errs, Inv: snapInv{logsSnap()}, Grafana: links, Logs: svc, Shutdown: shutdown})
 	e.p.SetTailTiming(2*time.Second, time.Hour, time.Hour, e.clk.Now, e.clk.After)
 	e.p.Register(rt)
 	e.h = rt
@@ -587,12 +606,15 @@ func TestTailStreams(t *testing.T) {
 	if q, lim := e.loki.last(); q != `{compose_project="shop",container=~"shop-api|shop-web"}` || lim != 500 {
 		t.Errorf("query %q limit %d", q, lim)
 	}
+	if end := e.loki.end(); !end.Equal(logsT0.Add(-3 * time.Second)) {
+		t.Errorf("end %v, want now-3s", end.Sub(logsT0))
+	}
 	if d := e.clk.waitArmed(t); d != 2*time.Second {
 		t.Fatalf("waits %v, want the 2s poll", d)
 	}
 
 	prev, _ := strconv.ParseInt(first[len(first)-1].NS, 10, 64)
-	e.loki.add("shop-api", logsT0.Add(time.Second), "c")
+	e.loki.add("shop-api", logsT0.Add(-2*time.Second), "c")
 	e.clk.Advance(2 * time.Second)
 	ls := decodeLines(t, nextEvent(t, tl.events))
 	if lineTexts(ls) != "c" {
@@ -613,9 +635,9 @@ func TestTailStreams(t *testing.T) {
 		t.Fatalf("polls %d -> %d", polls, e.loki.polls.Load())
 	}
 	// Lines sharing a timestamp all arrive.
-	e.loki.add("shop-web", logsT0.Add(4*time.Second), "d")
-	e.loki.add("shop-api", logsT0.Add(4*time.Second), "d2")
-	e.loki.add("shop-api", logsT0.Add(4500*time.Millisecond), "e")
+	e.loki.add("shop-web", logsT0.Add(2*time.Second), "d")
+	e.loki.add("shop-api", logsT0.Add(2*time.Second), "d2")
+	e.loki.add("shop-api", logsT0.Add(2500*time.Millisecond), "e")
 	e.clk.Advance(2 * time.Second)
 	ls = decodeLines(t, nextEvent(t, tl.events))
 	if lineTexts(ls) != "d,d2,e" {
@@ -643,8 +665,8 @@ func TestTailLastEventID(t *testing.T) {
 	waitActive(t, e.p, 0)
 
 	// The reconnect resumes after the last id: no duplicates.
-	e.loki.add("shop-api", logsT0.Add(-3*time.Second), "c")
-	e.loki.add("shop-web", logsT0.Add(-2*time.Second), "d")
+	e.loki.add("shop-api", logsT0.Add(-3500*time.Millisecond), "c")
+	e.loki.add("shop-web", logsT0.Add(-3200*time.Millisecond), "d")
 	tl = openTail(t, srv, "/api/stacks/shop/logs/tail", "", ev.ID)
 	tl.start(t)
 	if ls := decodeLines(t, nextEvent(t, tl.events)); lineTexts(ls) != "c,d" {
@@ -797,7 +819,7 @@ func TestTailLokiDown(t *testing.T) {
 	}
 	// Recovery: ok, then the lines, then the normal 2s poll.
 	e.loki.setErr(nil)
-	e.loki.add("shop-api", e.clk.Now().Add(-time.Second), "back")
+	e.loki.add("shop-api", e.clk.Now().Add(-4*time.Second), "back")
 	e.clk.Advance(10 * time.Second)
 	if ev := nextEvent(t, tl.events); ev.Event != "status" || ev.Data != `{"state":"ok","reason":""}` {
 		t.Fatalf("event %+v, want status ok", ev)
@@ -822,7 +844,7 @@ func TestTailOutlivesServerTimeouts(t *testing.T) {
 	tl.start(t)
 	e.clk.waitArmed(t)
 	time.Sleep(600 * time.Millisecond)
-	e.loki.add("shop-api", logsT0.Add(time.Second), "late")
+	e.loki.add("shop-api", logsT0.Add(-2*time.Second), "late")
 	e.clk.Advance(2 * time.Second)
 	if ls := decodeLines(t, nextEvent(t, tl.events)); lineTexts(ls) != "late" {
 		t.Fatalf("lines %q", lineTexts(ls))
@@ -850,4 +872,63 @@ func TestTailRejects(t *testing.T) {
 	if n := e.p.ActiveTails(); n != 0 || e.loki.polls.Load() != 0 {
 		t.Errorf("rejected tails hold %d slots, polled %d", n, e.loki.polls.Load())
 	}
+}
+
+// A line Loki makes queryable after a newer line from another container has
+// already been polled is still sent: the tail reads only up to now-3s.
+func TestTailLateLines(t *testing.T) {
+	e := newLogsEnv(t, true, nil)
+	srv := e.serve(t, nil)
+	e.loki.add("shop-web", logsT0.Add(-400*time.Millisecond), "newer") // on time
+	tl := openTail(t, srv, "/api/stacks/shop/logs/tail", "", "")
+	tl.start(t)
+	e.clk.waitArmed(t)
+	// shop-api's older line is ingested only after the first poll.
+	e.loki.add("shop-api", logsT0.Add(-800*time.Millisecond), "older")
+	e.clk.Advance(2 * time.Second) // reads to now-3s = T0-1s: neither yet
+	e.clk.waitArmed(t)
+	e.clk.Advance(2 * time.Second) // reads to T0+1s: both, oldest first
+	ls := decodeLines(t, nextEvent(t, tl.events))
+	if lineTexts(ls) != "older,newer" {
+		t.Fatalf("lines %q", lineTexts(ls))
+	}
+	prev, _ := strconv.ParseInt(ls[1].NS, 10, 64)
+	e.clk.waitArmed(t)
+	e.loki.add("shop-api", logsT0.Add(1500*time.Millisecond), "next")
+	e.clk.Advance(2 * time.Second) // reads to T0+3s
+	ls = decodeLines(t, nextEvent(t, tl.events))
+	if lineTexts(ls) != "next" {
+		t.Fatalf("lines %q, want only the new one", lineTexts(ls))
+	}
+	if id, _ := strconv.ParseInt(ls[0].NS, 10, 64); id <= prev {
+		t.Fatalf("id %d not after %d", id, prev)
+	}
+}
+
+// Server shutdown ends open tails at once, so Shutdown doesn't wait out its
+// deadline. serve registers App.StopStreams with RegisterOnShutdown, as here.
+func TestTailEndsOnShutdown(t *testing.T) {
+	e := newLogsEnv(t, true, nil)
+	srv := e.serve(t, func(s *http.Server) { s.RegisterOnShutdown(e.shutdown) })
+	tl := openTail(t, srv, "/api/stacks/shop/logs/tail", "", "")
+	tl.start(t)
+	e.clk.waitArmed(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	start := time.Now()
+	if err := srv.Config.Shutdown(ctx); err != nil {
+		t.Fatalf("shutdown: %v after %v", err, time.Since(start))
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("shutdown took %v", d)
+	}
+	select {
+	case _, ok := <-tl.events:
+		if ok {
+			t.Error("event after shutdown")
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("stream still open after shutdown")
+	}
+	waitActive(t, e.p, 0)
 }

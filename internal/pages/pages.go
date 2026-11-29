@@ -3,6 +3,7 @@
 package pages
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -28,6 +29,9 @@ type Deps struct {
 	Readings *readings.Reader // nil when Prometheus is not configured
 	Grafana  *grafana.Links   // nil when Grafana is not configured; links are then ""
 	Logs     *logs.Service    // nil when Loki is not configured
+	// Shutdown is done when the server starts shutting down; open log tails
+	// then end. nil: they end only with their request.
+	Shutdown context.Context
 }
 
 // Pages serves the pages.
