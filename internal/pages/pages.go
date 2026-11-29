@@ -50,10 +50,12 @@ const loadingRefresh = 5
 // containerNameRE bounds a requested container name.
 var containerNameRE = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,254}$`)
 
-// Register adds the pages' routes and the logs API, all for signed-in readers.
+// Register adds the pages' routes and the logs and metrics APIs, all for signed-in readers.
 func (p *Pages) Register(r *web.Router) {
 	r.Handle(web.Route{Pattern: "GET /api/stacks/{name}/logs", Access: web.AccessReader, Handler: http.HandlerFunc(p.logsFetch)})
 	r.Handle(web.Route{Pattern: "GET /api/stacks/{name}/logs/tail", Access: web.AccessReader, Handler: http.HandlerFunc(p.logsTail)})
+	r.Handle(web.Route{Pattern: "GET /api/stacks/{name}/metrics", Access: web.AccessReader, Handler: http.HandlerFunc(p.metricsStackFetch)})
+	r.Handle(web.Route{Pattern: "GET /api/stacks/{name}/c/{container}/metrics", Access: web.AccessReader, Handler: http.HandlerFunc(p.metricsContainerFetch)})
 	r.Handle(web.Route{Pattern: "GET /{$}", Access: web.AccessReader, Handler: http.HandlerFunc(p.host)})
 	r.Handle(web.Route{Pattern: "GET /stacks/{name}", Access: web.AccessReader, Handler: http.HandlerFunc(p.stack)})
 	r.Handle(web.Route{Pattern: "GET /stacks/{name}/c/{container}", Access: web.AccessReader, Handler: http.HandlerFunc(p.container)})

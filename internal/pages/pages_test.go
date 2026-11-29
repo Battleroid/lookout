@@ -76,7 +76,8 @@ func TestLoadingPage(t *testing.T) {
 func TestPagesRoutesDeclareReader(t *testing.T) {
 	rt := newRouter(t, inventory.Snapshot{}, false)
 	want := map[string]bool{"GET /{$}": true, "GET /stacks/{name}": true, "GET /stacks/{name}/c/{container}": true,
-		"GET /api/stacks/{name}/logs": true, "GET /api/stacks/{name}/logs/tail": true}
+		"GET /api/stacks/{name}/logs": true, "GET /api/stacks/{name}/logs/tail": true,
+		"GET /api/stacks/{name}/metrics": true, "GET /api/stacks/{name}/c/{container}/metrics": true}
 	for _, r := range rt.Routes() {
 		if want[r.Pattern] {
 			delete(want, r.Pattern)
