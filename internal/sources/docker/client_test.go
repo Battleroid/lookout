@@ -415,14 +415,14 @@ func TestGuardTransport(t *testing.T) {
 	spy := &reqSpy{}
 	g := &guard{host: "docker", next: spy}
 	for name, r := range bad {
-		if _, err := g.RoundTrip(r); !errors.Is(err, ErrForbiddenPath) {
+		if err := roundTrip(g, r); !errors.Is(err, ErrForbiddenPath) {
 			t.Errorf("%s: err = %v", name, err)
 		}
 	}
 	if spy.n != 0 {
 		t.Fatalf("guard let %d requests through", spy.n)
 	}
-	if _, err := g.RoundTrip(mk("GET", v+"/containers/json?all=1", nil)); err == nil || spy.n != 1 {
+	if err := roundTrip(g, mk("GET", v+"/containers/json?all=1", nil)); err == nil || spy.n != 1 {
 		t.Fatal("valid request not passed through")
 	}
 }
@@ -484,4 +484,12 @@ func TestRefuses101AndLargeContentLength(t *testing.T) {
 	if _, err := c.Version(context.Background()); !errors.Is(err, ErrTooLarge) {
 		t.Errorf("content-length precheck: %v", err)
 	}
+}
+
+func roundTrip(rt http.RoundTripper, r *http.Request) error {
+	resp, err := rt.RoundTrip(r)
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+	return err
 }
