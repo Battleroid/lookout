@@ -4,7 +4,7 @@ Lookout is configured entirely through environment variables.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `LOOKOUT_BASE_URL` | none (required) | Public origin, `scheme://host[:port]`, no path. Must be `https` unless the host is loopback (`localhost`, `127.0.0.1`, `[::1]`). The host must be a DNS name, an IPv4 address or a bracketed IPv6 address, with an optional numeric port. A trailing slash is stripped. |
+| `LOOKOUT_BASE_URL` | none (required) | Public origin, `scheme://host[:port]`, no path. Must be `https` unless the host is loopback (`localhost`, `127.0.0.1`, `[::1]`). The host must be a DNS name, an IPv4 address or a bracketed IPv6 address, with an optional numeric port. A trailing slash is stripped. Passkeys need a host name here, not an IP address (browsers refuse them on one): with an IP address, passkeys are unavailable and a warning is logged at startup. |
 | `LOOKOUT_LISTEN` | `:8080` | Address of the public HTTP listener. |
 | `LOOKOUT_INTERNAL_LISTEN` | `127.0.0.1:8081` | Address of the internal listener (health and metrics). It is loopback-only by default; set `:8081` to expose it to a metrics scraper on a private network. |
 | `LOOKOUT_DATA_DIR` | `/data` | Directory for persistent state. Lookout creates it with mode 0700; the database files (`lookout.db`, `-wal`, `-shm`) are 0600, and so is `setup-token`. |
@@ -16,21 +16,21 @@ Every secret accepts `X` or `X_FILE` (the file's contents, trimmed). Setting bot
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `LOOKOUT_SECRET_KEY` / `_FILE` | none (required) | At least 32 bytes of random data. Signs cookies and derives the TOTP, OIDC state and CSRF keys. Changing it signs everyone out and invalidates stored TOTP secrets. Generate one with `head -c 32 /dev/urandom \| base64`. |
+| `LOOKOUT_SECRET_KEY` / `_FILE` | none (required) | At least 32 bytes of random data. It does not sign sessions (they are random tokens stored hashed); it derives the CSRF, TOTP-seal and SSO-state keys. Rotating it invalidates every authenticator-app secret (users must enrol TOTP again) and any SSO sign-in in flight. It does not sign anyone out: to end sessions, disable or reset the account with `lookout admin`, or have users sign out. Generate one with `head -c 32 /dev/urandom \| base64`. |
 | `LOOKOUT_TRUSTED_PROXIES` | none | Comma-separated CIDRs or IPs of reverse proxies whose forwarded client address is trusted, e.g. `10.0.0.0/8, 172.16.0.1`. A `/0` entry trusts every client and logs a warning at start. |
-| `LOOKOUT_REQUIRE_MFA` | `all` | `off`, `admins` or `all`: who must have a second factor. It applies to password sign-ins only; passkey and SSO sign-ins count as strong. |
+| `LOOKOUT_REQUIRE_MFA` | `all` | `off`, `admins` or `all`: who must have a second factor. It applies to password sign-ins only; SSO sign-ins count as strong, and a passkey is a second factor for a password sign-in. |
 | `LOOKOUT_OIDC_ISSUER` | none | Issuer URL (`https`). Setting it enables SSO; the three variables below are then required or optional as noted. |
 | `LOOKOUT_OIDC_CLIENT_ID` | none | OIDC client id. Required with the issuer. |
 | `LOOKOUT_OIDC_CLIENT_SECRET` / `_FILE` | none | OIDC client secret. Required with the issuer. |
 | `LOOKOUT_OIDC_NAME` | `Gitea` | Label of the SSO button. |
-| `LOOKOUT_OIDC_ALLOWED_USERS` | none | Comma-separated entries that may sign in with SSO. **Prefer `sub:<id>` entries**, which match the provider's immutable subject (the `sub` claim) whatever the person is called. A plain entry matches `preferred_username` exactly as the provider sends it (case matters; `nickname` is never used), and a person can change that name or register an unclaimed one, so list only names that already exist, and turn off renames and open registration on the provider. A plain entry is also bound to the first subject that signs in or links with it (names compare without regard to case): a different subject presenting that name later is refused, including on sign-in of an already linked account that renames itself, and its sessions end. Bindings persist even after an unlink, a rename or the removal of the account, so if someone's Gitea account is recreated with a new subject, list them as `sub:<id>` instead. A listed entry gets a reader account on first sign-in. A linked account the list no longer allows is refused at its next sign-in and its sessions end. Someone who joined through an invite is linked like anyone else, so they must be listed to sign in again once the invite is used. SSO never creates the first account: finish setup first. |
+| `LOOKOUT_OIDC_ALLOWED_USERS` | none | Comma-separated entries that may sign in with SSO. **Prefer `sub:<id>` entries**, which match the provider's immutable subject (the `sub` claim) whatever the person is called. A plain entry matches `preferred_username` exactly as the provider sends it (case matters; `nickname` is never used), and a person can change that name or register an unclaimed one, so list only names that already exist, and turn off renames and open registration on the provider. A plain entry is also bound to the first subject that signs in or links with it (names compare without regard to case): a different subject presenting that name later is refused, including on sign-in of an already linked account that renames itself, and its sessions end. Bindings persist even after an unlink, a rename or the removal of the account, so if someone's Gitea account is recreated with a new subject, list them as `sub:<id>` instead. A listed entry gets a reader account on first sign-in. A linked account the list no longer allows is refused at its next sign-in and its sessions end. Invited users keep SSO access until an admin disables or removes them; listed users keep it while listed. An invite redeemed with SSO marks the identity, so delisting does not apply to it (a plain-name match is still bound to its first subject). SSO never creates the first account: finish setup first. |
 | `LOOKOUT_OIDC_ADMIN_SUBS` | none | Comma-separated OIDC `sub` values that are made `admin` on each SSO sign-in (audited, and the user is mailed). SSO never demotes anyone. Admin subs must also be allowed to sign in: list the same subject as `sub:<id>` in `LOOKOUT_OIDC_ALLOWED_USERS`. |
-| `LOOKOUT_SMTP_HOST` | none | SMTP server. Setting it enables mail: invites, password-reset links and notices (password changed, new sign-in, MFA changed, role changed, account removed, email changed, which goes to the old address), plus the admin test mail. Without it, an admin sees each invite link once in the UI and password reset is unavailable; `LOOKOUT_SMTP_FROM` is then required. |
+| `LOOKOUT_SMTP_HOST` | none | SMTP server. Setting it enables mail: invites, password-reset links and notices (password changed, new sign-in, MFA changed, role changed, account removed, email changed, which goes to the old address), plus the admin test mail. Without it, an admin sees each invite link once in the UI and password reset is unavailable; |
 | `LOOKOUT_SMTP_TLS` | `tls` | `tls` (implicit TLS), `starttls` or `none`. `none` is for a loopback host or a trusted relay only, and is rejected when a username or password is set on a non-loopback host. |
 | `LOOKOUT_SMTP_PORT` | `465` for `tls`, `587` for `starttls`, `25` for `none` | SMTP port. |
 | `LOOKOUT_SMTP_USERNAME` | none | SMTP login. |
 | `LOOKOUT_SMTP_PASSWORD` / `_FILE` | none | SMTP password. Needs a username. |
-| `LOOKOUT_SMTP_FROM` | none | Sender address, e.g. `Lookout <lookout@example.com>`. Required with the host. |
+| `LOOKOUT_SMTP_FROM` | none | Sender address, e.g. `Lookout <lookout@example.com>`. Required when `LOOKOUT_SMTP_HOST` is set. |
 
 Invalid configuration is reported all at once, each problem prefixed with its variable name.
 
@@ -38,6 +38,6 @@ Invalid configuration is reported all at once, each problem prefixed with its va
 
 - With no `LOOKOUT_SMTP_HOST`, nothing is sent. Invite links are shown to the admin once, and the forgot-password page says that reset is unavailable. Recovery then goes through `lookout admin reset-password`.
 - Mail is queued in memory and retried on temporary errors (3 attempts); a message still queued at shutdown gets 10 seconds to drain, so a hard kill can lose it.
-- Use `example.com` style values in your own notes; never commit `lookout.env`.
+- Never commit `lookout.env`.
 
 Later milestones add data sources.

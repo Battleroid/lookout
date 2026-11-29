@@ -29,7 +29,7 @@ First run:
 2. While there are no users, Lookout writes a setup token to `<data>/setup-token` (mode 0600; `/data/setup-token` in the container). The log only says where it was written, never the token. It is valid for 30 minutes and works once; a restart within that time keeps the same token, and a later restart replaces an expired one.
 3. Read it with `docker exec lookout cat /data/setup-token`, open `https://lookout.example.com/setup`, paste it and create the first admin. The file is deleted and `/setup` then answers 404.
 4. Sign in. With the default `LOOKOUT_REQUIRE_MFA=all` you are asked to set up a second factor (TOTP or a passkey) for password sign-ins.
-5. Invite other people from the admin pages. They arrive as `reader`. Without mail, the invite link is shown to you once.
+5. Invite other people from the admin pages. They arrive with the role chosen on the invite (reader by default). Without mail, the invite link is shown to you once.
 
 Recovery and bootstrap from the host (passwords are read from stdin only, never from arguments):
 
