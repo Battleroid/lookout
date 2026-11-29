@@ -1,0 +1,101 @@
+package app
+
+import (
+	"context"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/Battleroid/lookout/internal/config"
+	"github.com/Battleroid/lookout/internal/inventory"
+	"github.com/Battleroid/lookout/internal/sources/alertmanager"
+	"github.com/Battleroid/lookout/internal/sources/caddyfile"
+	"github.com/Battleroid/lookout/internal/sources/docker"
+	"github.com/Battleroid/lookout/internal/sources/httpx"
+	"github.com/Battleroid/lookout/internal/sources/manifest"
+	"github.com/Battleroid/lookout/internal/sources/prom"
+)
+
+const sourceTimeout = 5 * time.Second
+
+// Sources is the live inventory and the file pollers behind it. Building one
+// makes no network calls and reads no files: nothing happens until Prime or
+// Run.
+type Sources struct {
+	Inv       *inventory.Inventory
+	manifests *manifest.Poller
+	caddy     *caddyfile.Poller
+}
+
+// NewSources builds the clients and pollers cfg configures. Loki is validated
+// by config but unused until the logs milestone.
+func NewSources(cfg config.Config, log *slog.Logger) (*Sources, error) {
+	sc := cfg.Sources
+	s := &Sources{}
+	d := inventory.Deps{Log: log, ZFSPrefix: sc.ZFSMetricsPrefix}
+	if sc.DockerHost != "" {
+		c, err := docker.New(sc.DockerHost)
+		if err != nil {
+			return nil, err
+		}
+		d.Docker = c
+	}
+	if sc.Prometheus != "" {
+		d.Prom = prom.New(sc.Prometheus, httpx.New(sourceTimeout, 16<<20))
+	}
+	if sc.Alertmanager != "" {
+		d.AM = alertmanager.New(sc.Alertmanager, httpx.New(sourceTimeout, 2<<20))
+	}
+	if sc.ManifestDir != "" {
+		s.manifests = manifest.NewPoller(sc.ManifestDir)
+		d.Manifests = s.manifests
+	}
+	if sc.Caddyfile != "" {
+		s.caddy = caddyfile.NewPoller(sc.Caddyfile, sc.LANOnlySuffixes)
+		d.Caddy = s.caddy
+	}
+	s.Inv = inventory.New(d)
+	return s, nil
+}
+
+// Prime loads the manifest directory and the Caddyfile once, so the first
+// build sees them. Failures leave the sources empty; the inventory reports
+// them.
+func (s *Sources) Prime() {
+	if s.manifests != nil {
+		_ = s.manifests.Reload()
+	}
+	if s.caddy != nil {
+		_ = s.caddy.Reload()
+	}
+}
+
+// Run primes the pollers, then runs them and the inventory until ctx ends,
+// and returns once all have stopped.
+func (s *Sources) Run(ctx context.Context) {
+	s.Prime()
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	if s.manifests != nil {
+		wg.Go(func() { s.manifests.Run(ctx) })
+	}
+	if s.caddy != nil {
+		wg.Go(func() { s.caddy.Run(ctx) })
+	}
+	wg.Go(func() { s.Inv.Run(ctx) })
+}
+
+// DownSources lists the sources a snapshot reports down, in order. Empty
+// while the first build is pending.
+func DownSources(snap inventory.Snapshot) []inventory.SourceStatus {
+	var out []inventory.SourceStatus
+	if snap.BuiltAt.IsZero() {
+		return out
+	}
+	for _, st := range snap.Sources {
+		if st.State == inventory.StateDown {
+			out = append(out, st)
+		}
+	}
+	return out
+}

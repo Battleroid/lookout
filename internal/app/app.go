@@ -29,6 +29,7 @@ type App struct {
 	accounts *accounts.Service
 	invites  *invites.Service
 	queue    *mail.Queue // nil without SMTP
+	sources  *Sources
 }
 
 type options struct {
@@ -107,9 +108,15 @@ func New(cfg config.Config, log *slog.Logger, opts ...Option) (a *App, err error
 	admin.New(admin.Deps{Cfg: cfg, DB: d, Log: log, Render: rd, Errors: errs, Accounts: acc, Invites: inv, Mail: sender}).Register(rt)
 	settings.New(settings.Deps{Cfg: cfg, Log: log, Render: rd, Errors: errs, Accounts: acc}).Register(rt)
 	rt.SetAuthenticator(acc)
+	// Building the sources makes no network calls; Run starts them.
+	src, err := NewSources(cfg, log)
+	if err != nil {
+		return nil, err
+	}
 	rt.Handle(web.Route{Pattern: "GET /{$}", Access: web.AccessReader, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rd.Page(w, r, http.StatusOK, "home/index", web.View{Path: r.URL.Path})
+		rd.Page(w, r, http.StatusOK, "home/index", web.View{Path: r.URL.Path, Data: map[string]any{"Down": DownSources(src.Inv.Snapshot())}})
 	})})
+	registerInventoryAPI(rt, src.Inv)
 	rt.Handle(web.Route{Pattern: "GET /static/", Access: web.AccessPublic, Handler: assets.Handler()})
 	rt.Handle(web.Route{Pattern: "/", Access: web.AccessPublic, Handler: http.HandlerFunc(errs.NotFound)})
 
@@ -117,12 +124,12 @@ func New(cfg config.Config, log *slog.Logger, opts ...Option) (a *App, err error
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("ok\n"))
 	})
-	return &App{router: rt, internal: mux, db: d, accounts: acc, invites: inv, queue: q}, nil
+	return &App{router: rt, internal: mux, db: d, accounts: acc, invites: inv, queue: q, sources: src}, nil
 }
 
 // Run does the app's background work until ctx ends: the accounts service
-// (the setup token, session last-seen writes and the sweep) and the mail
-// queue, which spends up to ten seconds delivering what is left.
+// (the setup token, session last-seen writes and the sweep), the sources and
+// inventory, and the mail queue, which spends up to ten seconds delivering what is left.
 func (a *App) Run(ctx context.Context) {
 	// The queue is stopped only after the accounts service has returned, so
 	// mail that service sends while shutting down (a late reset notice) is
@@ -134,6 +141,8 @@ func (a *App) Run(ctx context.Context) {
 		wg.Add(1)
 		go func() { defer wg.Done(); a.queue.Run(qctx) }()
 	}
+	wg.Add(1)
+	go func() { defer wg.Done(); a.sources.Run(ctx) }()
 	a.accounts.Run(ctx)
 	stopQueue()
 	wg.Wait()

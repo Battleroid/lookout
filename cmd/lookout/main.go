@@ -28,6 +28,7 @@ const usage = `usage:
   lookout [serve]
   lookout healthcheck
   lookout version
+  lookout check-sources [--dump] [--timeout 30s]
   lookout admin create-user --username U --email E [--admin] [--keep-password] --password-stdin
   lookout admin reset-password --username U [--keep-password] --password-stdin
   lookout admin reset-mfa --username U
@@ -49,6 +50,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return 0
 	case "admin":
 		err = admin(ctx, args[1:], stdin, stdout, stderr, getenv)
+	case "check-sources":
+		err = checkSources(ctx, args[1:], stdout, stderr, getenv)
 	case "healthcheck":
 		err = healthcheck(getenv)
 	case "help", "-h", "--help":

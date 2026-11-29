@@ -2,6 +2,7 @@
   <h1 class="pb-pagehead__title">Lookout</h1>
   <p class="pb-pagehead__desc">Read-only observability for your Docker Compose stacks.</p>
 </header>
+{{with .Data}}{{with .Down}}<div class="pb-notice" data-status="down" role="status"><span class="pb-icon pb-icon--status-down" aria-hidden="true"></span><p class="pb-notice__title">Some sources are down.</p><p class="pb-notice__body">{{range $i, $s := .}}{{if $i}}; {{end}}{{$s.Name}}: {{$s.Error}}{{end}}</p></div>{{end}}{{end}}
 <div class="pb-card">
   <div class="pb-empty">
     <span class="pb-empty__icon"><span class="pb-icon pb-icon--server" aria-hidden="true"></span></span>

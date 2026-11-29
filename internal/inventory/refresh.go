@@ -243,6 +243,10 @@ func (i *Inventory) Run(ctx context.Context) {
 	}
 }
 
+// BuildOnce fetches every source and publishes one build, as Run does at
+// start, without subscribing to events or looping. check-sources uses it.
+func (i *Inventory) BuildOnce(ctx context.Context) { i.refresh(ctx) }
+
 // onEvent schedules a rebuild. A resumed stream can repeat an event; that
 // only coalesces. exec_* events are skipped: healthchecks emit them on every
 // probe and they change nothing the inventory shows.
