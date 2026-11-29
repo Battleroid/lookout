@@ -476,6 +476,10 @@ func TestMFARequiredAll(t *testing.T) {
 	if res, _ := e.s.Get(t, c, "/"); res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/settings#2fa" {
 		t.Fatalf("home during setup: %d %q", res.StatusCode, res.Header.Get("Location"))
 	}
+	// A page that is only reachable for a password change is held too.
+	if res, _ := e.s.Get(t, c, "/password"); res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/settings#2fa" {
+		t.Fatalf("/password with only MustEnrollMFA: %d %q", res.StatusCode, res.Header.Get("Location"))
+	}
 	// The setup API is open, other API calls are not.
 	if st, body := e.json(c, "GET", "/api/me/mfa", nil); st != http.StatusOK || !strings.Contains(body, `"required":true`) {
 		t.Fatalf("status during setup: %d %s", st, body)

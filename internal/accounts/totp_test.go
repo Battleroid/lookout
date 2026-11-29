@@ -60,25 +60,24 @@ func TestTOTPMatch(t *testing.T) {
 
 func TestTOTPURI(t *testing.T) {
 	secret := []byte("12345678901234567890")
-	uri := totpURI("my host & co", "ann.b", secret)
+	uri := totpURI("ann b", secret)
 	u, err := url.Parse(uri)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if u.Scheme != "otpauth" || u.Host != "totp" || u.Path != "/my host & co:ann.b" {
+	if u.Scheme != "otpauth" || u.Host != "totp" || u.Path != "/Lookout:ann b" {
 		t.Errorf("label: %s", uri)
 	}
 	if strings.Contains(uri, "+") {
 		t.Errorf("spaces must be %%20: %s", uri)
 	}
 	q := u.Query()
-	if q.Get("secret") != "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ" || q.Get("issuer") != "my host & co" {
+	if q.Get("secret") != "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ" || q.Get("issuer") != "Lookout" {
 		t.Errorf("query: %s", uri)
 	}
-	// The kit's QR code holds 213 bytes: a long host falls back to "lookout".
-	long := totpURI(strings.Repeat("h", 120)+".example.com", strings.Repeat("u", 32), secret)
-	if len(long) > totpQRMax || !strings.Contains(long, "issuer=lookout") {
-		t.Errorf("long host: %d bytes: %s", len(long), long)
+	// No host anywhere, and the longest username still fits the kit's QR code.
+	if long := totpURI(strings.Repeat("u", 32), secret); len(long) > totpQRMax || strings.Contains(strings.ToLower(long), "example") {
+		t.Errorf("long name: %d bytes: %s", len(long), long)
 	}
 }
 

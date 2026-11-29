@@ -207,7 +207,8 @@ func TestGateOrdering(t *testing.T) {
 		loc        string
 	}{
 		{"both on mfa route goes to password", "/mfa", both, 303, "/password"},
-		{"mfa-pending on password route", "/password", mfa, 200, ""},
+		{"mfa-pending on password route", "/password", mfa, 303, "/settings#2fa"},
+		{"both on password route", "/password", both, 200, ""},
 		{"mfa-pending on admin", "/admin", mfa, 303, "/settings#2fa"},
 		{"gated admin on admin (mfa)", "/admin", mfaAdmin, 303, "/settings#2fa"},
 		{"gated admin on admin (password)", "/admin", pwAdmin, 303, "/password"},

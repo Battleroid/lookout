@@ -99,8 +99,9 @@ func (s *Store) AllFactors(ctx context.Context) (map[string]Factors, error) {
 var errLastFactor = &ReauthError{Status: http.StatusConflict, Msg: "Two-factor authentication is required on this server: add another passkey or an authenticator app before removing this one."}
 
 // mayRemoveFactorTx checks, inside the removing transaction, that u keeps a
-// factor when the policy covers them. after is the factors once removed.
-func (s *Service) mayRemoveFactorTx(ctx context.Context, tx *sql.Tx, u User, after func(Factors) Factors) error {
+// factor when the policy covers them. The factor being removed is already
+// gone inside tx, so the factors read are the ones left.
+func (s *Service) mayRemoveFactorTx(ctx context.Context, tx *sql.Tx, u User) error {
 	if !s.policyCovers(u.Role) {
 		return nil
 	}
@@ -108,7 +109,7 @@ func (s *Service) mayRemoveFactorTx(ctx context.Context, tx *sql.Tx, u User, aft
 	if err != nil {
 		return err
 	}
-	if !after(f).Any() {
+	if !f.Any() {
 		return errLastFactor
 	}
 	return nil
@@ -212,11 +213,21 @@ func replaceRecoveryCodesTx(ctx context.Context, tx *sql.Tx, uid string, now tim
 	return codes, nil
 }
 
-// ReplaceRecoveryCodes makes a new set of recovery codes for uid.
+// ErrNoFactor: recovery codes stand in for a second factor, and uid has none.
+var ErrNoFactor = errors.New("accounts: no second factor")
+
+// ReplaceRecoveryCodes makes a new set of recovery codes for uid, which must
+// have a second factor (checked in the same transaction).
 func (s *Store) ReplaceRecoveryCodes(ctx context.Context, uid string, actor Actor) ([]string, error) {
 	var codes []string
 	err := s.db.Tx(ctx, func(tx *sql.Tx) error {
-		var err error
+		f, err := factorsQ(ctx, tx, uid)
+		if err != nil {
+			return err
+		}
+		if !f.Any() {
+			return ErrNoFactor
+		}
 		if codes, err = replaceRecoveryCodesTx(ctx, tx, uid, s.now()); err != nil {
 			return err
 		}
@@ -248,6 +259,62 @@ func (s *Store) UseRecoveryCode(ctx context.Context, uid, code string) (bool, er
 
 // errNoFactor is returned where a second factor was needed but none was given or it was wrong.
 var errNoFactor = errors.New("accounts: second factor missing or wrong")
+
+// errBadCode rolls back takeWithRecoveryCode: the code was not usable, and
+// the challenge stays (its attempt is already charged).
+var errBadCode = errors.New("accounts: recovery code not usable")
+
+// takeWithRecoveryCode takes this browser's mfa_login challenge, checks its
+// user is active and spends code, in one transaction. It reports false, with
+// the challenge intact, for a code that is malformed, unknown or used; a
+// disabled user is a *ReauthError and a missing one ErrNotFound.
+func (s *Service) takeWithRecoveryCode(ctx context.Context, w http.ResponseWriter, r *http.Request, code string) (*challenge, bool, error) {
+	raw := cookieValue(r, challengeCookie(ChallengeMFALogin))
+	if !validSecretShape(raw) {
+		return nil, false, ErrNoChallenge
+	}
+	n := normalizeRecovery(code)
+	if n == "" {
+		return nil, false, nil
+	}
+	var c *challenge
+	err := s.d.DB.Tx(ctx, func(tx *sql.Tx) error {
+		var err error
+		if c, err = takeChallengeTx(ctx, tx, raw, ChallengeMFALogin, s.store.now()); err != nil {
+			return err
+		}
+		_, status, err := userStateTx(ctx, tx, c.UserID)
+		if err != nil {
+			return err
+		}
+		if status != StatusActive {
+			return errDisabled
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE recovery_codes SET used_at = ? WHERE user_id = ? AND code_hash = ? AND used_at IS NULL`,
+			db.Millis(s.store.now()), c.UserID, recoveryHash(c.UserID, n))
+		if err != nil {
+			return err
+		}
+		if k, err := res.RowsAffected(); err != nil || k != 1 {
+			if err != nil {
+				return err
+			}
+			return errBadCode
+		}
+		return nil
+	})
+	switch {
+	case errors.Is(err, errBadCode):
+		return nil, false, nil
+	case err != nil:
+		if errors.Is(err, ErrNoChallenge) {
+			clearChallengeCookie(w, ChallengeMFALogin)
+		}
+		return nil, false, err
+	}
+	clearChallengeCookie(w, ChallengeMFALogin)
+	return c, true, nil
+}
 
 // useRecoveryCode marks code used for uid and, when it was good, tells the
 // user: a recovery code is the way in when the other factors are gone.

@@ -4,7 +4,8 @@ package accounts
 // needs ConfirmOwner (the password and, once the user has one, a second
 // factor); setup secrets wait in this browser's register challenge until a
 // code from them works; the challenge is taken before anything is stored, and
-// attempts are charged before codes are checked.
+// attempts are charged before codes are checked (a challenge at its attempt
+// limit is gone, and a replayed cookie opens nothing).
 
 import (
 	"context"
@@ -186,12 +187,11 @@ func (s *Service) totpBegin(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
-	host := s.d.Cfg.Host()
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	web.JSON(w, http.StatusOK, map[string]string{
 		"secret":  totpEncoding.EncodeToString(secret),
-		"uri":     totpURI(host, u.Username, secret),
-		"account": host + ":" + u.Username,
+		"uri":     totpURI(u.Username, secret),
+		"account": SiteName + ":" + u.Username,
 	})
 }
 
@@ -231,15 +231,17 @@ func (s *Service) totpConfirm(w http.ResponseWriter, r *http.Request) {
 		expired("The setup expired. Start again.")
 		return
 	}
+	// Charge the attempt before the code is checked, so a correct code can't
+	// follow the fifth wrong one.
+	if err := s.chargeAttempt(ctx, w, r, ChallengeRegister); errors.Is(err, ErrNoChallenge) {
+		expired("Too many wrong codes. Start again.")
+		return
+	} else if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
 	step, good := totpMatch(secret, in.Code, s.totpNow())
 	if !good {
-		if err := s.chargeAttempt(ctx, w, r, ChallengeRegister); errors.Is(err, ErrNoChallenge) {
-			expired("Too many wrong codes. Start again.")
-			return
-		} else if err != nil {
-			s.serverError(w, r, err)
-			return
-		}
 		s.apiError(w, r, http.StatusUnprocessableEntity, "That code didn't work. Check that the time on your device is right, then try the next code.")
 		return
 	}
@@ -314,7 +316,7 @@ func (s *Service) totpRemove(w http.ResponseWriter, r *http.Request) {
 		}
 		// The row is already gone inside this transaction, so the factors
 		// read now are the ones left; a refusal rolls the delete back.
-		if err := s.mayRemoveFactorTx(ctx, tx, u, func(f Factors) Factors { return f }); err != nil {
+		if err := s.mayRemoveFactorTx(ctx, tx, u); err != nil {
 			return err
 		}
 		if err := dropOrphanRecoveryTx(ctx, tx, u.ID); err != nil {
@@ -346,16 +348,11 @@ func (s *Service) recoveryNew(w http.ResponseWriter, r *http.Request) {
 		s.reauthFail(w, r, err)
 		return
 	}
-	f, err := s.store.Factors(ctx, u.ID)
-	if err != nil {
-		s.serverError(w, r, err)
-		return
-	}
-	if !f.Any() {
+	codes, err := s.store.ReplaceRecoveryCodes(ctx, u.ID, RequestActor(r))
+	if errors.Is(err, ErrNoFactor) {
 		s.apiError(w, r, http.StatusConflict, "Recovery codes need a passkey or an authenticator app first.")
 		return
 	}
-	codes, err := s.store.ReplaceRecoveryCodes(ctx, u.ID, RequestActor(r))
 	if err != nil {
 		s.serverError(w, r, err)
 		return

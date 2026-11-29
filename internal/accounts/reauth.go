@@ -13,7 +13,7 @@ import (
 )
 
 // ReauthWindow is how recent a sign-in must be to stand in for the current
-// password of an account that has none (SSO only).
+// password of an account that has none (SSO only) and no second factor.
 const ReauthWindow = 10 * time.Minute
 
 // Proof is what a confirm-it's-you request carries (JSON): the current
@@ -76,6 +76,10 @@ func (s *Service) confirmOwner(w http.ResponseWriter, r *http.Request, u User, p
 		return err
 	}
 	if !u.HasPassword() {
+		// A recent sign-in stands in for the password, never for a factor.
+		if f.Any() {
+			return s.confirmFactor(w, r, u, pr)
+		}
 		if s.recentAuth(r) {
 			return nil
 		}

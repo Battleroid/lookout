@@ -206,3 +206,17 @@ func factorsOf(t *testing.T, s *testutil.Server, uid string) accounts.Factors {
 	}
 	return f
 }
+
+// secretFrom is the base32 secret in a POST /api/me/mfa/totp answer, decoded.
+func secretFrom(t *testing.T, body string) []byte {
+	t.Helper()
+	var setup struct{ Secret string }
+	if err := json.Unmarshal([]byte(body), &setup); err != nil {
+		t.Fatal(err)
+	}
+	secret, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(setup.Secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return secret
+}

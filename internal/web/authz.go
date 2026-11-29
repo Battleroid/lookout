@@ -85,7 +85,7 @@ func (r *Router) serve(route Route, w http.ResponseWriter, req *http.Request) {
 		case p.MustChangePassword && !route.PasswordChange:
 			r.gate(w, req, "/password", "password_change_required", "Change your password first.")
 			return
-		case p.MustEnrollMFA && !route.MFASetup && !route.PasswordChange:
+		case p.MustEnrollMFA && !route.MFASetup && (!route.PasswordChange || !p.MustChangePassword):
 			r.gate(w, req, "/settings#2fa", "mfa_required", "Set up two-factor sign-in first.")
 			return
 		case route.Access == AccessAdmin && !p.IsAdmin():

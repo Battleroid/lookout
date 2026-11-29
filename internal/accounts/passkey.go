@@ -538,14 +538,17 @@ func (s *Service) mfaPasskeyFinish(w http.ResponseWriter, r *http.Request) {
 		passkeyError(w, r, http.StatusBadRequest, msgPasskeyFailed)
 		return
 	}
+	// Charge the attempt before the assertion is checked, so a correct one
+	// can't follow the fifth failure.
+	if cerr := s.chargeAttempt(ctx, w, r, ChallengeMFALogin); errors.Is(cerr, ErrNoChallenge) {
+		web.JSON(w, http.StatusUnauthorized, map[string]string{"error": "Too many attempts. Sign in again.", "redirect": "/login"})
+		return
+	} else if cerr != nil {
+		s.passkeyServerError(w, r, cerr)
+		return
+	}
 	if err := s.verifyMFAPasskey(ctx, r, c, body); err != nil {
-		if cerr := s.chargeAttempt(ctx, w, r, ChallengeMFALogin); errors.Is(cerr, ErrNoChallenge) {
-			web.JSON(w, http.StatusUnauthorized, map[string]string{"error": "Too many attempts. Sign in again.", "redirect": "/login"})
-			return
-		} else if cerr != nil {
-			s.passkeyServerError(w, r, cerr)
-			return
-		}
+		s.auditReq(ctx, r, "auth.login_failed", userTarget(c.UserID), map[string]any{"method": "passkey"})
 		msg := msgPasskeyFailed
 		if errors.Is(err, errPasskeyCopied) {
 			msg = msgPasskeyCopied
@@ -565,6 +568,8 @@ func (s *Service) mfaPasskeyFinish(w http.ResponseWriter, r *http.Request) {
 	next, err := s.finishMFA(w, r, taken, "passkey")
 	var re *ReauthError
 	switch {
+	case errors.Is(err, ErrNotFound):
+		expired() // the user was removed mid-step
 	case errors.As(err, &re):
 		passkeyError(w, r, re.Status, re.Msg)
 	case err != nil:
@@ -994,7 +999,7 @@ func (s *Service) passkeyRemove(w http.ResponseWriter, r *http.Request) {
 		}
 		// The row is already gone inside this transaction, so the factors
 		// read now are the ones left; a refusal rolls the delete back.
-		if err := s.mayRemoveFactorTx(ctx, tx, u, func(f Factors) Factors { return f }); err != nil {
+		if err := s.mayRemoveFactorTx(ctx, tx, u); err != nil {
 			return err
 		}
 		if err := dropOrphanRecoveryTx(ctx, tx, u.ID); err != nil {

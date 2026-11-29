@@ -5,8 +5,10 @@ package accounts
 // token in a cookie per kind (__Host-lookout_auth_<kind>, SameSite=Strict,
 // 5 minutes); the table holds its SHA-256. A challenge is taken with
 // DELETE ... RETURNING, so it works once, also when the attempt then fails.
-// Code attempts on a challenge are counted with a conditional UPDATE, so
-// parallel guesses can't exceed the limit.
+// Code attempts on a challenge are charged, before the code is checked, with
+// a conditional UPDATE, so parallel guesses can't exceed the limit. Once the
+// limit is reached the row is deleted, and peek and take refuse a row at the
+// limit in any case.
 
 import (
 	"context"
@@ -99,7 +101,7 @@ func (s *Service) peekChallenge(ctx context.Context, r *http.Request, kind strin
 		return nil, ErrNoChallenge
 	}
 	return scanChallenge(s.d.DB.R.QueryRowContext(ctx, `SELECT kind, coalesce(user_id, ''), data, next, attempts FROM auth_challenges
-		WHERE hash = ? AND kind = ? AND expires_at > ?`, hashSecret(raw), kind, db.Millis(s.store.now())))
+		WHERE hash = ? AND kind = ? AND expires_at > ? AND attempts < ?`, hashSecret(raw), kind, db.Millis(s.store.now()), challengeAttempts))
 }
 
 // takeChallenge removes and returns this browser's live challenge of kind,
@@ -113,11 +115,17 @@ func (s *Service) takeChallenge(ctx context.Context, w http.ResponseWriter, r *h
 	var c *challenge
 	err := s.d.DB.Tx(ctx, func(tx *sql.Tx) error {
 		var err error
-		c, err = scanChallenge(tx.QueryRowContext(ctx, `DELETE FROM auth_challenges WHERE hash = ? AND kind = ? AND expires_at > ?
-			RETURNING kind, coalesce(user_id, ''), data, next, attempts`, hashSecret(raw), kind, db.Millis(s.store.now())))
+		c, err = takeChallengeTx(ctx, tx, raw, kind, s.store.now())
 		return err
 	})
 	return c, err
+}
+
+// takeChallengeTx is takeChallenge's delete inside tx, for a caller that
+// must make another change in the same transaction (or not take at all).
+func takeChallengeTx(ctx context.Context, tx *sql.Tx, raw, kind string, now time.Time) (*challenge, error) {
+	return scanChallenge(tx.QueryRowContext(ctx, `DELETE FROM auth_challenges WHERE hash = ? AND kind = ? AND expires_at > ? AND attempts <= ?
+		RETURNING kind, coalesce(user_id, ''), data, next, attempts`, hashSecret(raw), kind, db.Millis(now), challengeAttempts))
 }
 
 // updateChallenge replaces the data of this browser's live challenge of kind
@@ -145,8 +153,8 @@ func (s *Service) updateChallenge(ctx context.Context, r *http.Request, kind str
 }
 
 // chargeAttempt counts one attempt on this browser's challenge of kind. It
-// returns ErrNoChallenge once the limit is reached (the challenge is then
-// removed) or when there is no live challenge.
+// returns ErrNoChallenge when the limit is already reached (the challenge is
+// then removed, and that removal commits) or when there is no live challenge.
 func (s *Service) chargeAttempt(ctx context.Context, w http.ResponseWriter, r *http.Request, kind string) error {
 	raw := cookieValue(r, challengeCookie(kind))
 	if !validSecretShape(raw) {
@@ -154,18 +162,20 @@ func (s *Service) chargeAttempt(ctx context.Context, w http.ResponseWriter, r *h
 	}
 	hash := hashSecret(raw)
 	var n int
+	gone := false
 	err := s.d.DB.Tx(ctx, func(tx *sql.Tx) error {
 		err := tx.QueryRowContext(ctx, `UPDATE auth_challenges SET attempts = attempts + 1
 			WHERE hash = ? AND kind = ? AND expires_at > ? AND attempts < ? RETURNING attempts`,
 			hash, kind, db.Millis(s.store.now()), challengeAttempts).Scan(&n)
 		if errors.Is(err, sql.ErrNoRows) {
-			_, _ = tx.ExecContext(ctx, `DELETE FROM auth_challenges WHERE hash = ?`, hash)
-			return ErrNoChallenge
+			gone = true // not an error: returning one would roll the delete back
+			_, err = tx.ExecContext(ctx, `DELETE FROM auth_challenges WHERE hash = ?`, hash)
 		}
 		return err
 	})
-	if errors.Is(err, ErrNoChallenge) {
+	if err == nil && gone {
 		clearChallengeCookie(w, kind)
+		return ErrNoChallenge
 	}
 	return err
 }

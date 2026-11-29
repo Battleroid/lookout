@@ -353,8 +353,13 @@ func guardLastAdminTx(ctx context.Context, tx *sql.Tx, uid, role, status string)
 	return nil
 }
 
+// revokeAllTx ends every session of uid and drops their sign-in challenges
+// (a second step or a ceremony in progress must not outlive the change).
 func revokeAllTx(ctx context.Context, tx *sql.Tx, uid string) error {
-	_, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ?`, uid)
+	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ?`, uid); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `DELETE FROM auth_challenges WHERE user_id = ?`, uid)
 	return err
 }
 

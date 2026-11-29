@@ -383,8 +383,8 @@ func TestPasskeySecondStepOwnCredentialsOnly(t *testing.T) {
 			t.Fatalf("failed passkey: %d", status)
 		}
 	}
-	if status, out := e.mfaPasskey(c, bobKey); status != http.StatusUnauthorized || out["redirect"] != "/login" {
-		t.Fatalf("after 5 failed passkeys: %d %v", status, out)
+	if status, body := e.ceremony(c, "/login/2fa/passkey/begin", nil); status != http.StatusUnauthorized || !strings.Contains(string(body), `"redirect":"/login"`) {
+		t.Fatalf("after 5 failed passkeys: %d %s", status, body)
 	}
 	// They spent nothing else: the password opens the step again, and Ann's
 	// own passkey finishes it.

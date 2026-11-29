@@ -88,19 +88,12 @@ func totpMatch(secret []byte, code string, now time.Time) (int64, bool) {
 const totpQRMax = 213
 
 // totpURI is the otpauth URI the setup QR code carries. The issuer is the
-// server's host, so two Lookout servers don't look alike in the app; a host
-// too long for the QR code falls back to "lookout". The algorithm, digits and
-// period are the defaults (SHA1, 6, 30) and so left out. Spaces are %20:
-// some apps don't read "+".
-func totpURI(host, username string, secret []byte) string {
+// site name only, never the server's host: apps that sync to a cloud would
+// otherwise receive it. The algorithm, digits and period are the defaults
+// (SHA1, 6, 30) and so left out. Spaces are %20: some apps don't read "+".
+func totpURI(username string, secret []byte) string {
 	esc := func(s string) string { return strings.ReplaceAll(url.QueryEscape(s), "+", "%20") }
-	build := func(issuer string) string {
-		return "otpauth://totp/" + esc(issuer) + ":" + esc(username) + "?secret=" + totpEncoding.EncodeToString(secret) + "&issuer=" + esc(issuer)
-	}
-	if u := build(host); len(u) <= totpQRMax {
-		return u
-	}
-	return build("lookout")
+	return "otpauth://totp/" + esc(SiteName) + ":" + esc(username) + "?secret=" + totpEncoding.EncodeToString(secret) + "&issuer=" + esc(SiteName)
 }
 
 // totpNow is the time codes are checked against.
@@ -203,11 +196,25 @@ func (s *Service) mfaCode(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
-	var good bool
+	var (
+		good  bool
+		taken *challenge
+	)
 	if kind == "totp" {
 		good, err = s.checkTOTP(ctx, c.UserID, code)
 	} else {
-		good, err = s.useRecoveryCode(ctx, c.UserID, code)
+		// Taking the challenge, the user check and spending the code are one
+		// transaction: a code is never used up by a sign-in that can't finish.
+		taken, good, err = s.takeWithRecoveryCode(ctx, w, r, code)
+	}
+	if errors.Is(err, ErrNoChallenge) || errors.Is(err, ErrNotFound) {
+		redirect(w, r, "/login")
+		return
+	}
+	var re *ReauthError
+	if errors.As(err, &re) {
+		s.loginForm(w, r, re.Status, "", c.Next, re.Msg)
+		return
 	}
 	if err != nil {
 		s.lim.mfa.Refund(key)
@@ -228,19 +235,25 @@ func (s *Service) mfaCode(w http.ResponseWriter, r *http.Request) {
 	}
 	s.lim.mfa.Reset(key)
 	s.lim.loginIP.Refund(addr)
-	// Single use: of parallel finishes, only one takes the challenge.
-	taken, err := s.takeChallenge(ctx, w, r, ChallengeMFALogin)
-	if errors.Is(err, ErrNoChallenge) {
-		redirect(w, r, "/login")
-		return
-	}
-	if err != nil {
-		s.serverError(w, r, err)
-		return
+	if kind == "totp" {
+		// Single use: of parallel finishes, only one takes the challenge.
+		taken, err = s.takeChallenge(ctx, w, r, ChallengeMFALogin)
+		if errors.Is(err, ErrNoChallenge) {
+			redirect(w, r, "/login")
+			return
+		}
+		if err != nil {
+			s.serverError(w, r, err)
+			return
+		}
+	} else {
+		s.notifyMFA(ctx, taken.UserID)
 	}
 	next, err := s.finishMFA(w, r, taken, kind)
-	var re *ReauthError
 	switch {
+	case errors.Is(err, ErrNotFound):
+		redirect(w, r, "/login")
+		return
 	case errors.As(err, &re):
 		s.loginForm(w, r, re.Status, "", taken.Next, re.Msg)
 		return
