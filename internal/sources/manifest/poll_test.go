@@ -75,3 +75,15 @@ func waitFor(t *testing.T, cond func() bool) {
 	}
 	t.Fatal("condition not met")
 }
+
+func TestPollerRecordsFingerprintWhenDirGone(t *testing.T) {
+	dir := t.TempDir()
+	p := NewPoller(dir)
+	_ = os.RemoveAll(dir)
+	if err := p.Reload(); err == nil {
+		t.Fatal("want error")
+	}
+	if p.fp != fingerprint(dir) {
+		t.Fatal("failed state not fingerprinted; Run would warn every tick")
+	}
+}

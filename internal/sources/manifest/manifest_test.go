@@ -1,6 +1,10 @@
 package manifest
 
 import (
+	"fmt"
+	"sync"
+	"syscall"
+	"time"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -108,7 +112,7 @@ func TestSecretKeysRejectedWithoutEcho(t *testing.T) {
 			t.Errorf("reason should say secret: %q", p.Reason)
 		}
 	}
-	if !strings.Contains(probs[0].Reason, "pools.Api_Key") || !strings.Contains(probs[1].Reason, "routes[0].password") {
+	if !strings.Contains(probs[0].Reason, "secret-like key at pools.<key>") || !strings.Contains(probs[1].Reason, "secret-like key at routes[0].<key>") {
 		t.Errorf("reasons should name field paths: %v", probs)
 	}
 }
@@ -171,6 +175,19 @@ var cases = []struct {
 	{"pools non-string", `{"version":1,"stack":"a","pools":{"fast":1}}`, false},
 	{"secret key", `{"version":1,"stack":"a","pools":{"api_key":"x"}}`, false},
 	{"secret key camel", `{"version":1,"stack":"a","pools":{"privateKey":"x"}}`, false},
+	{"case-variant stack key", `{"version":1,"Stack":"a"}`, false},
+	{"case-variant version key", `{"VERSION":1,"stack":"a"}`, false},
+	{"case-variant nested key", `{"version":1,"stack":"a","routes":[{"FQDN":"a.example.com","upstream":"a:1","exposure":"public"}]}`, false},
+	{"exposure uppercase", `{"version":1,"stack":"a","routes":[{"fqdn":"a.example.com","upstream":"a:1","exposure":"PUBLIC"}]}`, false},
+	{"unicode fqdn", `{"version":1,"stack":"a","routes":[{"fqdn":"sh\u00f6p.example.com","upstream":"a:1","exposure":"public"}]}`, false},
+	{"quota overflow", `{"version":1,"stack":"a","volumes":[{"name":"d","quota_bytes":99999999999999999999}]}`, false},
+	{"upstream signed port", `{"version":1,"stack":"a","routes":[{"fqdn":"a.example.com","upstream":"a:+80","exposure":"public"}]}`, false},
+	{"upstream long port", `{"version":1,"stack":"a","routes":[{"fqdn":"a.example.com","upstream":"a:000080","exposure":"public"}]}`, false},
+	{"upstream port zero", `{"version":1,"stack":"a","routes":[{"fqdn":"a.example.com","upstream":"a:0","exposure":"public"}]}`, false},
+	{"upstream non-ascii host", `{"version":1,"stack":"a","routes":[{"fqdn":"a.example.com","upstream":"h\u00f6st:80","exposure":"public"}]}`, false},
+	{"upstream control host", `{"version":1,"stack":"a","routes":[{"fqdn":"a.example.com","upstream":"h\u0001:80","exposure":"public"}]}`, false},
+	{"duplicate route", `{"version":1,"stack":"a","routes":[{"fqdn":"a.example.com","upstream":"a:1","exposure":"public"},{"fqdn":"A.example.com","path":"/","upstream":"a:2","exposure":"public"}]}`, false},
+	{"same fqdn different path", `{"version":1,"stack":"a","routes":[{"fqdn":"a.example.com","upstream":"a:1","exposure":"public"},{"fqdn":"a.example.com","path":"/x","upstream":"a:2","exposure":"public"}]}`, true},
 	{"unknown field", `{"version":1,"stack":"a","nope":1}`, false},
 }
 
@@ -281,4 +298,124 @@ func TestSchemaAgreesWithValidation(t *testing.T) {
 	if pools["propertyNames"].(map[string]any)["not"].(map[string]any)["pattern"] != pn {
 		t.Error("pools propertyNames must use the secret pattern")
 	}
+}
+
+func TestNoKeyEchoInReasons(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "a.json", `{"version":1,"stack":"a","pools":{"hunter2_password":"x"}}`)
+	write(t, dir, "b.json", `{"version":1,"stack":"b","hunter2_token":{"x":1}}`)
+	write(t, dir, "c.json", `{"version":1,"stack":"c","routes":[{"hunter2_secret":1}]}`)
+	write(t, dir, "d.json", `{"version":1,"stack":"d","hunter2":1}`)
+	_, probs, _ := Load(dir)
+	if len(probs) != 4 {
+		t.Fatalf("probs=%v", probs)
+	}
+	for _, p := range probs {
+		if strings.Contains(p.Reason, "hunter2") {
+			t.Errorf("echo: %q", p.Reason)
+		}
+	}
+}
+
+func TestNonRegularEntries(t *testing.T) {
+	dir := t.TempDir()
+	if err := syscall.Mkfifo(filepath.Join(dir, "fifo.json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "dir.json"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, "ok.json", `{"version":1,"stack":"ok"}`)
+	done := make(chan struct{})
+	var ms map[string]Manifest
+	var probs []Problem
+	go func() { ms, probs, _ = Load(dir); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Load hung on a FIFO")
+	}
+	if len(ms) != 1 || len(probs) != 2 {
+		t.Fatalf("ms=%v probs=%v", ms, probs)
+	}
+}
+
+func TestHardLinkRefused(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "a.json", `{"version":1,"stack":"a"}`)
+	if err := os.Link(filepath.Join(dir, "a.json"), filepath.Join(dir, "b.json")); err != nil {
+		t.Fatal(err)
+	}
+	ms, probs, _ := Load(dir)
+	if len(ms) != 0 || len(probs) != 2 {
+		t.Fatalf("ms=%v probs=%v", ms, probs)
+	}
+}
+
+func TestFileCountCap(t *testing.T) {
+	dir := t.TempDir()
+	for i := 0; i < maxFiles+5; i++ {
+		name := fmt.Sprintf("s%04d", i)
+		write(t, dir, name+".json", `{"version":1,"stack":"`+name+`"}`)
+	}
+	ms, probs, _ := Load(dir)
+	if len(ms) != maxFiles || len(probs) != 1 {
+		t.Fatalf("ms=%d probs=%v", len(ms), probs)
+	}
+}
+
+func TestCrossStackDuplicateRoute(t *testing.T) {
+	dir := t.TempDir()
+	r := `"routes":[{"fqdn":"x.example.com","upstream":"x:1","exposure":"public"}]`
+	write(t, dir, "a.json", `{"version":1,"stack":"a",`+r+`}`)
+	write(t, dir, "b.json", `{"version":1,"stack":"b",`+r+`}`)
+	ms, probs, _ := Load(dir)
+	if len(ms) != 2 || len(probs) != 1 || probs[0].File != "b.json" || !strings.Contains(probs[0].Reason, "a.json") {
+		t.Fatalf("ms=%v probs=%v", ms, probs)
+	}
+}
+
+func TestValidHostPortSchemaParity(t *testing.T) {
+	raw, _ := os.ReadFile("schema.json")
+	var s struct {
+		Defs map[string]struct {
+			Pattern string `json:"pattern"`
+		} `json:"$defs"`
+	}
+	if err := json.Unmarshal(raw, &s); err != nil {
+		t.Fatal(err)
+	}
+	re := regexp.MustCompile(s.Defs["hostport"].Pattern)
+	for _, v := range []string{"a:80", "a-b.c:1", "[2001:db8::1]:80", "a", "a:", ":80", "a:+80", "a:x", "h\u00f6st:80",
+		"a b:80", "a/b:80", "a:1:2", "a\\b:80", "a\x01:80", "[a]b:80"} {
+		if re.MatchString(v) != validHostPort(v) {
+			t.Errorf("schema and Go disagree on %q", v)
+		}
+	}
+}
+
+func TestPollerConcurrent(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "a.json", `{"version":1,"stack":"a","pools":{"k":"v"}}`)
+	p := NewPoller(dir)
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 50; j++ {
+				_ = p.Reload()
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 50; j++ {
+				ms, _ := p.Snapshot()
+				for _, m := range ms {
+					m.Pools["k"] = "x"
+				}
+			}
+		}()
+	}
+	wg.Wait()
 }

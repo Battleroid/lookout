@@ -31,16 +31,18 @@ func NewPoller(dir string) *Poller {
 	return &Poller{dir: dir, interval: PollInterval, ms: map[string]Manifest{}}
 }
 
-// Reload loads the directory now. On error the last good snapshot is kept.
+// Reload loads the directory now. On error the last good snapshot is kept and
+// the failed state is fingerprinted, so Run does not retry until it changes.
 func (p *Poller) Reload() error {
 	fp := fingerprint(p.dir)
 	ms, probs, err := Load(p.dir)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.fp = fp
 	if err != nil {
 		return err
 	}
-	p.mu.Lock()
-	p.ms, p.probs, p.fp = ms, probs, fp
-	p.mu.Unlock()
+	p.ms, p.probs = ms, probs
 	return nil
 }
 
@@ -67,8 +69,9 @@ func (p *Poller) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			fp := fingerprint(p.dir) // directory I/O outside the lock
 			p.mu.RLock()
-			same := fingerprint(p.dir) == p.fp
+			same := fp == p.fp
 			p.mu.RUnlock()
 			if same {
 				continue

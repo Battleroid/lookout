@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/url"
 	"os"
@@ -18,12 +19,14 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 const (
 	// Version is the only contract version understood.
 	Version      = 1
 	maxFileBytes = 256 << 10
+	maxFiles     = 1000
 )
 
 // Manifest is one stack's contract v1 document.
@@ -85,20 +88,32 @@ var (
 	secretKeyRe = regexp.MustCompile(`(?i)(passw(or)?d|secret|token|api_?key|private_?key|credential)`)
 )
 
-// Load reads every *.json file in dir. Valid manifests are keyed by stack name;
-// invalid files are skipped and reported. The error is non-nil only when dir
-// itself cannot be read.
+// Load reads every *.json file in dir (at most 1000, in name order). Valid
+// manifests are keyed by stack name; invalid files are skipped and reported.
+// A route (fqdn+path) claimed by two manifests is reported as a Problem on the
+// later file, but both manifests still load; the first by file name wins for
+// consumers. The error is non-nil only when dir itself cannot be read.
 func Load(dir string) (map[string]Manifest, []Problem, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil, nil, fmt.Errorf("manifest dir: %w", errors.Unwrap(err))
+		var pe *fs.PathError
+		if errors.As(err, &pe) {
+			return nil, nil, fmt.Errorf("manifest dir: %w", pe.Err)
+		}
+		return nil, nil, errors.New("manifest dir: cannot read")
 	}
 	out := map[string]Manifest{}
+	owner := map[string]string{} // route key -> file that first claimed it
 	var probs []Problem
+	n := 0
 	for _, e := range entries {
 		name := e.Name()
-		if e.IsDir() || !strings.HasSuffix(name, ".json") {
+		if !strings.HasSuffix(name, ".json") {
 			continue
+		}
+		if n++; n > maxFiles {
+			probs = append(probs, Problem{Reason: "more than 1000 manifest files; the rest are ignored"})
+			break
 		}
 		m, reason := loadFile(dir, name)
 		if reason != "" {
@@ -106,15 +121,28 @@ func Load(dir string) (map[string]Manifest, []Problem, error) {
 			continue
 		}
 		out[m.Stack] = m
+		for i, r := range m.Routes {
+			k := routeKey(r)
+			if o, ok := owner[k]; ok {
+				probs = append(probs, Problem{File: name, Reason: fmt.Sprintf("routes[%d] duplicates a route in %s", i, o)})
+				continue
+			}
+			owner[k] = name
+		}
 	}
 	return out, probs, nil
 }
 
+func routeKey(r Route) string {
+	p := r.Path
+	if p == "" {
+		p = "/"
+	}
+	return strings.ToLower(r.FQDN) + "\x00" + p
+}
+
 func loadFile(dir, name string) (Manifest, string) {
 	var zero Manifest
-	if name != filepath.Base(name) {
-		return zero, "path escapes manifest dir"
-	}
 	path := filepath.Join(dir, name)
 	fi, err := os.Lstat(path)
 	if err != nil {
@@ -126,14 +154,26 @@ func loadFile(dir, name string) (Manifest, string) {
 	if !fi.Mode().IsRegular() {
 		return zero, "not a regular file"
 	}
-	if fi.Size() > maxFileBytes {
-		return zero, "file exceeds 256 KiB"
-	}
-	f, err := openNoFollow(path)
+	// O_NONBLOCK so a file swapped for a FIFO after the Lstat cannot hang us;
+	// the fd is re-checked below.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscallNoFollow|syscall.O_NONBLOCK, 0) //nolint:gosec // dir joined with a ReadDir base name
 	if err != nil {
 		return zero, "cannot open file"
 	}
 	defer func() { _ = f.Close() }()
+	fi, err = f.Stat()
+	if err != nil {
+		return zero, "cannot stat file"
+	}
+	if !fi.Mode().IsRegular() {
+		return zero, "not a regular file"
+	}
+	if fi.Size() > maxFileBytes {
+		return zero, "file exceeds 256 KiB"
+	}
+	if hardLinked(fi) {
+		return zero, "hard-linked files are not allowed"
+	}
 	data, err := io.ReadAll(io.LimitReader(f, maxFileBytes+1))
 	if err != nil {
 		return zero, "cannot read file"
@@ -148,8 +188,13 @@ func loadFile(dir, name string) (Manifest, string) {
 	if err := json.Unmarshal(data, &generic); err != nil {
 		return zero, "invalid JSON"
 	}
-	if p := secretPath(generic, ""); p != "" {
-		return zero, "secret-like field " + p + " is not allowed"
+	if p := secretPath(generic, rootNode, ""); p != "" {
+		return zero, "secret-like key at " + p
+	}
+	// encoding/json matches field names case-insensitively; the contract is
+	// exact, so check key names ourselves.
+	if !exactKeys(generic, rootNode) {
+		return zero, "unknown field"
 	}
 
 	var m Manifest
@@ -174,12 +219,34 @@ func loadFile(dir, name string) (Manifest, string) {
 	return m, ""
 }
 
-func openNoFollow(path string) (*os.File, error) {
-	return os.OpenFile(path, os.O_RDONLY|syscallNoFollow, 0) //nolint:gosec // path is dir joined with a ReadDir base name, Lstat-checked
+// node describes the allowed keys of a JSON object level. free marks an
+// object whose keys are caller-chosen (pools); items is the element node of an
+// array.
+type node struct {
+	fields map[string]*node
+	items  *node
+	free   bool
 }
 
+var (
+	leaf     = &node{}
+	rootNode = &node{fields: map[string]*node{
+		"version": leaf, "stack": leaf, "description": leaf, "readme_url": leaf,
+		"routes": {items: &node{fields: map[string]*node{
+			"fqdn": leaf, "path": leaf, "upstream": leaf, "exposure": leaf, "static": leaf}}},
+		"volumes": {items: &node{fields: map[string]*node{
+			"name": leaf, "class": leaf, "dataset": leaf, "path": leaf, "quota_bytes": leaf, "snapshot": leaf}}},
+		"data_mounts": {items: &node{fields: map[string]*node{"path": leaf, "read_only": leaf, "note": leaf}}},
+		"metrics":     {items: &node{fields: map[string]*node{"job": leaf, "target": leaf}}},
+		"pools":       {free: true},
+	}}
+)
+
+const keyPlaceholder = "<key>"
+
 // secretPath returns the path of the first key matching the secret pattern.
-func secretPath(v any, prefix string) string {
+// Only struct field names appear in the path; any other key is "<key>".
+func secretPath(v any, n *node, prefix string) string {
 	switch t := v.(type) {
 	case map[string]any:
 		keys := make([]string, 0, len(t))
@@ -188,25 +255,61 @@ func secretPath(v any, prefix string) string {
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
-			p := k
+			var child *node
+			if n != nil && !n.free {
+				child = n.fields[k]
+			}
+			seg := keyPlaceholder
+			if child != nil {
+				seg = k
+			}
+			p := seg
 			if prefix != "" {
-				p = prefix + "." + k
+				p = prefix + "." + seg
 			}
 			if secretKeyRe.MatchString(k) {
 				return p
 			}
-			if r := secretPath(t[k], p); r != "" {
+			if r := secretPath(t[k], child, p); r != "" {
 				return r
 			}
 		}
 	case []any:
+		var item *node
+		if n != nil {
+			item = n.items
+		}
 		for i, e := range t {
-			if r := secretPath(e, fmt.Sprintf("%s[%d]", prefix, i)); r != "" {
+			if r := secretPath(e, item, fmt.Sprintf("%s[%d]", prefix, i)); r != "" {
 				return r
 			}
 		}
 	}
 	return ""
+}
+
+// exactKeys reports whether every object key is one the contract defines,
+// matched case-sensitively.
+func exactKeys(v any, n *node) bool {
+	switch t := v.(type) {
+	case map[string]any:
+		for k, val := range t {
+			if n == nil || n.free {
+				continue
+			}
+			child, ok := n.fields[k]
+			if !ok || !exactKeys(val, child) {
+				return false
+			}
+		}
+	case []any:
+		for _, e := range t {
+			if n != nil && !exactKeys(e, n.items) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func validate(m *Manifest, base string) string {
@@ -225,8 +328,13 @@ func validate(m *Manifest, base string) string {
 			return "readme_url must be an https URL"
 		}
 	}
+	seen := map[string]int{}
 	for i, r := range m.Routes {
 		f := fmt.Sprintf("routes[%d]", i)
+		if j, ok := seen[routeKey(r)]; ok {
+			return fmt.Sprintf("%s duplicates routes[%d]", f, j)
+		}
+		seen[routeKey(r)] = i
 		if !validFQDN(r.FQDN) {
 			return f + ".fqdn is not a valid DNS name"
 		}
@@ -299,11 +407,24 @@ func validFQDN(s string) bool {
 
 func validHostPort(s string) bool {
 	h, p, err := net.SplitHostPort(s)
-	if err != nil || h == "" || strings.ContainsAny(h, " \t/") {
+	if err != nil || h == "" {
 		return false
 	}
-	n, err := strconv.Atoi(p)
-	return err == nil && n >= 1 && n <= 65535
+	for i := 0; i < len(h); i++ {
+		if c := h[i]; c < 0x21 || c > 0x7e || c == '/' || c == '[' || c == ']' || c == '\\' {
+			return false
+		}
+	}
+	if len(p) < 1 || len(p) > 5 {
+		return false
+	}
+	for i := 0; i < len(p); i++ {
+		if p[i] < '0' || p[i] > '9' {
+			return false
+		}
+	}
+	n, _ := strconv.Atoi(p)
+	return n >= 1 && n <= 65535
 }
 
 func (m Manifest) clone() Manifest {
