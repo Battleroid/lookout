@@ -8,11 +8,13 @@ import (
 
 	"github.com/Battleroid/lookout/internal/config"
 	"github.com/Battleroid/lookout/internal/inventory"
+	"github.com/Battleroid/lookout/internal/logs"
 	"github.com/Battleroid/lookout/internal/readings"
 	"github.com/Battleroid/lookout/internal/sources/alertmanager"
 	"github.com/Battleroid/lookout/internal/sources/caddyfile"
 	"github.com/Battleroid/lookout/internal/sources/docker"
 	"github.com/Battleroid/lookout/internal/sources/httpx"
+	"github.com/Battleroid/lookout/internal/sources/loki"
 	"github.com/Battleroid/lookout/internal/sources/manifest"
 	"github.com/Battleroid/lookout/internal/sources/prom"
 )
@@ -25,12 +27,12 @@ const sourceTimeout = 5 * time.Second
 type Sources struct {
 	Inv       *inventory.Inventory
 	Readings  *readings.Reader // nil unless Prometheus is configured
+	Logs      *logs.Service    // nil unless Loki is configured
 	manifests *manifest.Poller
 	caddy     *caddyfile.Poller
 }
 
-// NewSources builds the clients and pollers cfg configures. Loki is validated
-// by config but unused until the logs milestone.
+// NewSources builds the clients and pollers cfg configures.
 func NewSources(cfg config.Config, log *slog.Logger) (*Sources, error) {
 	sc := cfg.Sources
 	s := &Sources{}
@@ -50,6 +52,11 @@ func NewSources(cfg config.Config, log *slog.Logger) (*Sources, error) {
 			return nil, err
 		}
 		s.Readings = r
+	}
+	if sc.Loki != "" {
+		// Lines are capped after the read, so the body cap must fit a full
+		// page of oversized lines.
+		s.Logs = logs.New(loki.New(sc.Loki, httpx.New(sourceTimeout, 16<<20)), time.Now)
 	}
 	if sc.Alertmanager != "" {
 		d.AM = alertmanager.New(sc.Alertmanager, httpx.New(sourceTimeout, 2<<20))

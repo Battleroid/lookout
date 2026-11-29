@@ -185,3 +185,57 @@ func TestQueryRangeWrongResultType(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
+
+func TestQueryMatrix(t *testing.T) {
+	var req http.Request
+	c := serve(t, 200, `{"status":"success","warnings":["w1"],"data":{"resultType":"matrix","result":[
+	  {"metric":{},"values":[[1700000000,"2"],[1700000060.5,"NaN"]]}]}}`, &req)
+	m, err := c.QueryMatrix(context.Background(), `sum(count_over_time({a="b"}[1m]))`, time.Unix(1700000000, 0), time.Unix(1700000060, 0), time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Series) != 1 || len(m.Warnings) != 1 || len(m.Series[0].Points) != 2 ||
+		m.Series[0].Points[0].V != 2 || m.Series[0].Points[0].T.Unix() != 1700000000 ||
+		m.Series[0].Points[1].T.UnixMilli() != 1700000060500 || m.Series[0].Points[1].V == m.Series[0].Points[1].V {
+		t.Fatalf("%+v", m)
+	}
+	if q := req.URL.Query(); q.Get("step") != "60" || q.Get("direction") != "" || req.URL.Path != "/loki/api/v1/query_range" {
+		t.Fatalf("%v", req.URL)
+	}
+}
+
+func TestQueryMatrixRejectsStreams(t *testing.T) {
+	c := serve(t, 200, `{"status":"success","data":{"resultType":"streams","result":[]}}`, nil)
+	if _, err := c.QueryMatrix(context.Background(), "x", time.Now(), time.Now(), time.Minute); err == nil || err.Error() != "loki: unexpected result type" {
+		t.Fatalf("%v", err)
+	}
+	c = serve(t, 200, `{"status":"success","data":{"resultType":"matrix","result":[{"metric":{},"values":[["x","1"]]}]}}`, nil)
+	if _, err := c.QueryMatrix(context.Background(), "x", time.Now(), time.Now(), time.Minute); err == nil {
+		t.Fatal("malformed sample accepted")
+	}
+}
+
+func TestQueryRangeForwardDirection(t *testing.T) {
+	var req http.Request
+	c := serve(t, 200, `{"status":"success","data":{"resultType":"streams","result":[]}}`, &req)
+	if _, err := c.QueryRangeForward(context.Background(), "{a=\"b\"}", time.Unix(1, 0), time.Unix(2, 0), 5); err != nil {
+		t.Fatal(err)
+	}
+	if req.URL.Query().Get("direction") != "forward" {
+		t.Fatalf("%v", req.URL)
+	}
+}
+
+func TestErrorSelector(t *testing.T) {
+	s, err := ErrorSelector(`a"b\`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ms := refParse(t, s)
+	if len(ms) != 2 || ms[0].value != `a"b\` || ms[1] != (matcher{"level", "=", "error"}) {
+		t.Fatalf("%s %+v", s, ms)
+	}
+	if _, err := ErrorSelector(""); err == nil {
+		t.Fatal("empty project accepted")
+	}
+}

@@ -504,3 +504,93 @@ func TestManifestAndCaddyfile(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestLokiTimeBasedLevelsAndHostile(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	base := time.Now().Truncate(time.Minute)
+	clock := base
+	r.w.now = func() time.Time { return clock }
+	sel, _ := loki.Selector("shop", nil)
+
+	count := func() (int, map[string]bool) {
+		res, err := r.lc.QueryRange(ctx, sel, clock.Add(-time.Hour), clock, 1000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n, levels := 0, map[string]bool{}
+		for _, s := range res.Streams {
+			n += len(s.Entries)
+			levels[s.Labels["level"]] = true
+		}
+		return n, levels
+	}
+	n1, levels := count()
+	for _, l := range []string{"info", "warn", "warning", "error"} {
+		if !levels[l] {
+			t.Errorf("no %s stream: %v", l, levels)
+		}
+	}
+	clock = clock.Add(2 * time.Minute)
+	if n2, _ := count(); n2 == 0 || n1 == 0 {
+		t.Fatalf("empty: %d %d", n1, n2)
+	}
+	// New lines appear as the clock advances: the newest entry moves forward.
+	newest := func() int64 {
+		res, err := r.lc.QueryRange(ctx, sel, clock.Add(-time.Hour), clock, 1)
+		if err != nil || len(res.Streams) != 1 {
+			t.Fatalf("%v %v", res, err)
+		}
+		return res.Streams[0].Entries[0].Time.UnixNano()
+	}
+	a := newest()
+	clock = clock.Add(30 * time.Second)
+	if b := newest(); b <= a {
+		t.Fatalf("clock advanced but newest %d <= %d", b, a)
+	}
+
+	// Level and line filters are honoured.
+	res, err := r.lc.QueryRange(ctx, `{compose_project="shop",level="error"} |= "timeout"`, clock.Add(-time.Hour), clock, 50)
+	if err != nil || len(res.Streams) == 0 {
+		t.Fatalf("%v %v", res, err)
+	}
+	for _, s := range res.Streams {
+		if s.Labels["level"] != "error" || !strings.Contains(s.Entries[0].Line, "timeout") {
+			t.Fatalf("%+v", s)
+		}
+	}
+
+	// The hostile content is planted: over two hours every kind appears.
+	clock = base.Add(30 * time.Minute)
+	res, err = r.lc.QueryRange(ctx, sel, clock.Add(-2*time.Hour), clock, 5000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var img, ansi, big, nul, label bool
+	for _, s := range res.Streams {
+		label = label || strings.Contains(s.Labels["unit"], `"><script>`)
+		for _, e := range s.Entries {
+			img = img || strings.Contains(e.Line, "<img src=x onerror=alert(1)>")
+			ansi = ansi || strings.Contains(e.Line, "\x1b[31m")
+			big = big || len(e.Line) >= 1<<20
+			nul = nul || strings.Contains(e.Line, "\x00")
+		}
+	}
+	if !img || !ansi || !big || !nul || !label {
+		t.Fatalf("hostile img=%v ansi=%v big=%v nul=%v label=%v", img, ansi, big, nul, label)
+	}
+
+	// The error-rate matrix counts error lines per minute.
+	m, err := r.lc.QueryMatrix(ctx, `sum(count_over_time({compose_project="shop",level="error"}[1m]))`, clock.Add(-time.Hour), clock, time.Minute)
+	if err != nil || len(m.Series) != 1 || len(m.Series[0].Points) < 30 {
+		t.Fatalf("%+v %v", m, err)
+	}
+	for _, p := range m.Series[0].Points {
+		if p.V < 1 {
+			t.Fatalf("point %+v", p)
+		}
+	}
+	if m, err := r.lc.QueryMatrix(ctx, `sum(count_over_time({compose_project="nope",level="error"}[1m]))`, clock.Add(-time.Hour), clock, time.Minute); err != nil || len(m.Series) != 0 {
+		t.Fatalf("%+v %v", m, err)
+	}
+}
