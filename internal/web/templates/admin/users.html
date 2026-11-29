@@ -37,6 +37,7 @@
   </div>
 </div>
 
+<section class="pb-stack pb-stack--xs" aria-labelledby="invites-h">
 <h2 id="invites-h">Pending invites</h2>
 {{if .Invites}}<div class="pb-tablewrap">
   <div class="pb-tablescroll" data-stack>
@@ -52,6 +53,7 @@
     </table>
   </div>
 </div>{{else}}<p class="pb-field__help" data-no-invites>No invites are waiting.</p>{{end}}
+</section>
 
 <dialog class="pb-dialog pb-dialog--sm" id="invite-dialog" aria-labelledby="invite-title">
 <form method="dialog" data-invite-form>

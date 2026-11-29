@@ -2,16 +2,16 @@
 
 | Path | Package | Version | Source | Integrity |
 |---|---|---|---|---|
-| `patchbay/` | Patchbay design kit: `patchbay.css`, `patchbay.mjs` (ES module; `pbInit` and the kit behaviours, imported by `js/app.js`), `pb-theme-boot.js` (blocking theme boot in `<head>`), `tokens.json`, `fonts/` (SIL OFL 1.1, `fonts/OFL.txt`), `LICENSE` (MIT). Icons are data URIs inside the CSS. Its docs for UI work are in `docs/dev/patchbay`. | `main`, commit `ba5b2605bcafd72aed8b12e47494a874af457ac4` | https://github.com/Battleroid/patchbay-ui-kit | per file below, checked by `TestVendoredPatchbayHashes` and `TestVendoredPatchbayDocs` |
+| `patchbay/` | Patchbay design kit: `patchbay.css`, `patchbay.mjs` (ES module; `pbInit` and the kit behaviours, imported by `js/app.js`), `pb-theme-boot.js` (blocking theme boot in `<head>`), `tokens.json`, `fonts/` (SIL OFL 1.1, `fonts/OFL.txt`), `LICENSE` (MIT). Icons are data URIs inside the CSS. Its docs for UI work are in `docs/dev/patchbay`. | `main`, commit `f5b22e93662c0d3fc8dc056ebbcf11106d326c13` | https://github.com/Battleroid/patchbay-ui-kit | per file below, checked by `TestVendoredPatchbayHashes` and `TestVendoredPatchbayDocs` |
 
 ## Patchbay files
 
-Copied byte for byte from the commit above (`git archive ba5b260 patchbay.css patchbay.mjs pb-theme-boot.js tokens.json LICENSE fonts`). Update a file and its line here together, or rerun `scripts/vendor-patchbay.sh`.
+Copied byte for byte from the commit above (`git archive f5b22e9 patchbay.css patchbay.mjs pb-theme-boot.js tokens.json LICENSE fonts`). Update a file and its line here together, or rerun `scripts/vendor-patchbay.sh`.
 
 | File | sha256 |
 |---|---|
-| `patchbay/patchbay.css` | `b2f62cafab0409799b073a08209b649cd8c91361fbe4f87ae242e94b82e5794c` |
-| `patchbay/patchbay.mjs` | `055b50af598f70aef234c0462a23acaee2117542f0bc30825ffed9bd63446aa4` |
+| `patchbay/patchbay.css` | `ccf50657e82484118fa4e3934b9df24357e9db8c79130e42fb5a82739f7fbc87` |
+| `patchbay/patchbay.mjs` | `879b1d6e7b1399f656f1ca16577f16445740286d301d749b427f9d4fd9831b84` |
 | `patchbay/pb-theme-boot.js` | `83521b2a6af88ff92fcefc07296804f24ba34a9ee767708e88697b30de8b5f9e` |
 | `patchbay/tokens.json` | `0044aded7aafe813e4557deb8c2ae61dc0bcc20f4a2c75a97333e4ff5a599747` |
 | `patchbay/LICENSE` | `82cf35057df8e0d5cf86be124cd2db163ca4613a5b1a4c6cbf603e2d5b6add3b` |
@@ -27,11 +27,11 @@ Copied byte for byte from the commit above (`git archive ba5b260 patchbay.css pa
 
 | File | sha256 |
 |---|---|
-| `docs/dev/patchbay/COMPONENT-GUIDE.md` | `33f3bf5af30acd11380e4e0395f980012065c493b8109c25a1ca75e0c274f1f4` |
+| `docs/dev/patchbay/COMPONENT-GUIDE.md` | `790a0df445360caf568dfbf5b6b790a72a809e27829b4043bd75c81329d2c39f` |
 | `docs/dev/patchbay/components/AlertEmail/README.md` | `62e9f175c68daa08c62c9a5f3b5fee344bc18e58d321d5da62eae3db9997f7c5` |
-| `docs/dev/patchbay/components/ApiTokens/README.md` | `695bc16608c7413a7fd2c2f93d65e38517a9cfbbae4e46a885be9f6dc267bb1a` |
+| `docs/dev/patchbay/components/ApiTokens/README.md` | `126f3aa8342bb4a50d5dd867f824970f2c50decd680e6f9b8037214c501c7d02` |
 | `docs/dev/patchbay/components/AppIcons/README.md` | `bfaf2992b9b5ec5578a6cf8d0026d182e957d591cdd25fb4b6623070423c1267` |
-| `docs/dev/patchbay/components/AppShell/README.md` | `7a9d92bff33d1610900babbc2cca2e95014ae9e08a103e5fbb40b0d1e1878d5f` |
+| `docs/dev/patchbay/components/AppShell/README.md` | `e9033af65678491523dc027aa4554a1030462bfce538dd914b1f284afc3b0d81` |
 | `docs/dev/patchbay/components/AutoSubmit/README.md` | `d5863429ae6dc16d0a6193bb337055910ce3df3ff1d69499001530b8e4fd1ad2` |
 | `docs/dev/patchbay/components/Avatar/README.md` | `9080c390ae10d7489464e393af58e0c81e6b2ebd31486653a4477332e87ca011` |
 | `docs/dev/patchbay/components/AvatarEditor/README.md` | `888c1633ca1e76abbb127869e90b1ba58ffe76c69f2a5585604e53552e700e62` |
@@ -64,7 +64,7 @@ Copied byte for byte from the commit above (`git archive ba5b260 patchbay.css pa
 | `docs/dev/patchbay/components/Density/README.md` | `2762139fb4387b07d950e7a3928e508401e42693c717fc09d5625bad93ea4790` |
 | `docs/dev/patchbay/components/DetailList/README.md` | `eed47c358c263c93a1cf9ff3f4ad2f2902135cc801c2e970f07e6d68eca02c52` |
 | `docs/dev/patchbay/components/Diagram/README.md` | `58549804f4507363b38d395482b754b70a795718ba2f445aa4b59149881b68da` |
-| `docs/dev/patchbay/components/Dialog/README.md` | `479672fcf81fbd4fa749c5674fc0263d4017d1fbe82119b9de9d54717c9b4cce` |
+| `docs/dev/patchbay/components/Dialog/README.md` | `85679ec7c251696650049c0188225c7f9bab1829fc00d072a84964fc81ccacc3` |
 | `docs/dev/patchbay/components/DiffViewer/README.md` | `3dab34e569491736ec4bdfa5ddfa77896347bfa7db1ce3bda416c7e4a2eafaf8` |
 | `docs/dev/patchbay/components/Disclosure/README.md` | `c1acac358bb72f62324c8df657e97001a44aee012ec4dc8b0d48b0ab44ae7a0b` |
 | `docs/dev/patchbay/components/DropZone/README.md` | `f8e94e86ab50c83795903edec60fd4cc01aae3ea859ea54c964299c731e532d5` |
@@ -72,7 +72,7 @@ Copied byte for byte from the commit above (`git archive ba5b260 patchbay.css pa
 | `docs/dev/patchbay/components/EmptyState/README.md` | `25036f667cd379dae34c79772455886aced29f6fbe7baf89cb95d1ee57de221d` |
 | `docs/dev/patchbay/components/ErrorSummary/README.md` | `fdf743df84f64a5f6fe5c8782c2e1be389ec03dcec0e7dbe94db11b49549c221` |
 | `docs/dev/patchbay/components/EventCalendar/README.md` | `56f094f4682f2d660a49836a6035b5d6240e70cfe1e5c3ebd46cdb1b6c500ad0` |
-| `docs/dev/patchbay/components/Fieldset/README.md` | `a7abfc27d254847f32b6ee89dea43cb10e227622193f99af8bf9324f90114228` |
+| `docs/dev/patchbay/components/Fieldset/README.md` | `4361136243923a9c15785e925c3d1061def34e6a7e9497757490bf2c003ed6bf` |
 | `docs/dev/patchbay/components/FileBrowser/README.md` | `8f333f1697aa24f4b7d3ae57c3c0c0e92f5592f73170972704396e7a486ffdd8` |
 | `docs/dev/patchbay/components/FilePreview/README.md` | `917e31c958798bacb23387144d5fc672a564987802b1c66e4a4018bf2a8a139d` |
 | `docs/dev/patchbay/components/Flow/README.md` | `29b933b9f14021bc42651b55eb8af1a01ec85091811a9756cae243f84f34690b` |
@@ -96,7 +96,7 @@ Copied byte for byte from the commit above (`git archive ba5b260 patchbay.css pa
 | `docs/dev/patchbay/components/MediaState/README.md` | `94d68d66d021ed03c9d4bcbd490bc262466202c72827843199a77a27611f9468` |
 | `docs/dev/patchbay/components/Menu/README.md` | `a317ad1d7ddb408e601a24957e8f57a1b5c26f33f31b4c1433a2087a9c9de19a` |
 | `docs/dev/patchbay/components/MobileNav/README.md` | `0a59b8ff12b11b7b0f2bc38e5e943f5e50484b0afbddc8e70cd8246af51b190b` |
-| `docs/dev/patchbay/components/Notice/README.md` | `0fd97124e224eddc915748b709cbe6474df6f9f126fc4c3434f70b2b2b9908cd` |
+| `docs/dev/patchbay/components/Notice/README.md` | `abb5b171fb4d0ab3f10570dcf50a590c2934aa5f27c74859e0a346fba5d688d7` |
 | `docs/dev/patchbay/components/Notifications/README.md` | `ab3cf02033a825cfc336d446af261a9daf14cc9729db0ef18535ac40526ea6ff` |
 | `docs/dev/patchbay/components/NotifySettings/README.md` | `40376f58c0bed8ac1b020f2fbd60b093e828f22931e511a50a4d6601f45cdbec` |
 | `docs/dev/patchbay/components/Pagination/README.md` | `ff78f8aaa694da820c749fcf95aac7711b0e2c376b8b1e68349311b7df838d32` |
@@ -126,6 +126,7 @@ Copied byte for byte from the commit above (`git archive ba5b260 patchbay.css pa
 | `docs/dev/patchbay/components/SkipLink/README.md` | `f427661129d3f9bcb983cd4a2529bbf63771149cb3b7172f5169f51938550ad2` |
 | `docs/dev/patchbay/components/Sortable/README.md` | `5afd0fd92f0ab29f384c94307ddd035dec02efb196552ef4c3c1230126f6881c` |
 | `docs/dev/patchbay/components/Sparkline/README.md` | `ac750f3f0d3b5d87fa32459ad5a106f782bd03b258a0ea816a3ef14579b17e6d` |
+| `docs/dev/patchbay/components/Stack/README.md` | `d36bf06d6ea208adbce3a2cc8f5055d49378ccaef9371165535ce6078ebc0657` |
 | `docs/dev/patchbay/components/StatTile/README.md` | `20b730d918c085d6a966a7e753ec3b04db8b05ed6d26af7205728a63f45e8a0a` |
 | `docs/dev/patchbay/components/StatusPage/README.md` | `4a32ac58b8128b1bbb231249690c156b3062f0010d4a44b4f1fcefaa04e55000` |
 | `docs/dev/patchbay/components/Steps/README.md` | `038a075b02838623fd7f94dfbdc971438e6088df5be68d55d9c730ed5dd5ea14` |

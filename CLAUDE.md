@@ -58,6 +58,9 @@ Run `make test && make lint` before committing.
 - **Use kit components for UI.** All UI comes from the Patchbay kit (https://github.com/Battleroid/patchbay-ui-kit). Before building or changing any UI:
   - Read the component guide (`docs/dev/patchbay/COMPONENT-GUIDE.md`) to pick the component that fits.
   - Read that component's `docs/dev/patchbay/components/<Name>/README.md`, and follow its markup, hooks and events exactly.
+  - Copy the markup from the kit clone's `components/<Name>/example.html` (examples are not vendored; the clone sits next to this repo).
+  - Space stacked components with `pb-stack` (the guide's "Space between components"): never margins, `<br>` or inline style.
+  - Don't add a stack inside a container that already spaces its children: `pb-shell__inner`, `pb-form`, `pb-fieldset`, `pb-dash`, `pb-layout__aside`, `pb-settings__main`, `pb-auth__card` and `pb-choices`. A `pb-card`, `pb-dialog__body`, `pb-notice__body`, a plain `section` or `div` and the main column of `pb-layout` don't space their children, so give them a stack when they hold more than one thing.
   - Don't hand-roll something the kit already has. If nothing fits, say so in the PR and keep any custom part small and built from kit tokens.
 - **Keep the kit current.** At the start of a plan or session that touches UI, compare the pin in `internal/web/static/vendor/VENDOR.md` with the kit's `main`:
   - Run `git -C ../patchbay-ui-kit fetch && git -C ../patchbay-ui-kit log -1 origin/main`. If there's no local clone, clone the repo above next to this one first.

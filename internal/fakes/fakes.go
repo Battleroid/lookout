@@ -61,7 +61,8 @@ type container struct {
 	dependsOn                     string
 	memLimit                      int64
 	restarts                      int
-	n                             int // creation order, for stable addresses
+	oneShot                       bool // exits 0 when done, instead of being killed (137)
+	n                             int  // creation order, for stable addresses
 }
 
 func (c *container) id() string { return hexID("container:" + c.name) }
@@ -86,6 +87,15 @@ func (c *container) labels() map[string]string {
 		l[k] = v
 	}
 	return l
+}
+
+// exitCode is what State.ExitCode reports: 0 while running or for a finished
+// one-shot, 137 for anything else that stopped.
+func (c *container) exitCode() int {
+	if c.running() || c.oneShot {
+		return 0
+	}
+	return 137
 }
 
 func (c *container) ip() string { return fmt.Sprintf("192.0.2.%d", 10+c.n) }
@@ -122,13 +132,18 @@ func New() *World {
 			name: "shop-api", project: "shop", service: "api", image: "registry.example.com/shop/api:1.4.0",
 			state: "running", health: "healthy", dependsOn: "db:service_started:false",
 			// Planted secrets: the client must never let these out.
-			env:         []string{"DB_PASSWORD=hunter2", "URL=postgres://u:hunter2@db", "TZ=UTC"},
-			cmd:         []string{"api", "--requirepass", "hunter2"},
-			healthTest:  []string{"CMD-SHELL", "curl -u u:hunter2 http://localhost:9000/healthz"},
-			extraLabels: map[string]string{"x.basicauth.users": "u:$2y$05$fakehash", "org.opencontainers.image.version": "1.4.0"},
-			nets:        []attach{{"proxy", []string{"shop-api", "api"}}, {"shop_default", []string{"shop-api", "api"}}},
-			mounts:      []mount{{"bind", "/srv/fast/appdata/shop/config", "/config", false}},
-			ports:       []port{{private: 9000}, {private: 9090}}, memLimit: 512 << 20, restarts: 1,
+			env:        []string{"DB_PASSWORD=hunter2", "URL=postgres://u:hunter2@db", "TZ=UTC"},
+			cmd:        []string{"api", "--requirepass", "hunter2"},
+			healthTest: []string{"CMD-SHELL", "curl -u u:hunter2 http://localhost:9000/healthz"},
+			extraLabels: map[string]string{ //nolint:gosec // G101: a planted fake credential the page tests prove never renders
+				"x.basicauth.users":                "u:$2y$05$fakehash",
+				"org.opencontainers.image.version": "1.4.0",
+				// A kept label, so its value renders: only its URL userinfo may not.
+				"org.opencontainers.image.source": "https://u:hunter2@git.example.com/shop/api",
+			},
+			nets:   []attach{{"proxy", []string{"shop-api", "api"}}, {"shop_default", []string{"shop-api", "api"}}},
+			mounts: []mount{{"bind", "/srv/fast/appdata/shop/config", "/config", false}},
+			ports:  []port{{private: 9000}, {private: 9090}}, memLimit: 512 << 20, restarts: 1,
 		},
 		{
 			name: "shop-db", project: "shop", service: "db", image: "postgres:16",
@@ -161,6 +176,12 @@ func New() *World {
 			ports: []port{{private: 3000}},
 		},
 	}
+	w.containers = append(w.containers, &container{
+		// A finished one-shot job: exited 0, so the stack stays healthy.
+		name: "shop-migrate", project: "shop", service: "migrate", image: "registry.example.com/shop/api:1.4.0",
+		state: "exited", oneShot: true, env: []string{"TZ=UTC"}, cmd: []string{"api", "migrate"},
+		nets: []attach{{"shop_default", []string{"shop-migrate", "migrate"}}},
+	})
 	for i, c := range w.containers {
 		c.n = i + 1
 	}

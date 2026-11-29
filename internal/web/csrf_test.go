@@ -164,7 +164,7 @@ func homeRouter(t *testing.T, p *auth.Principal) *Router {
 	r := NewRouter(discard(), "", false, RouterOptions{CSRF: NewCSRF(testSecret)})
 	r.SetAuthenticator(stubAuthn{p: p})
 	r.Handle(Route{Pattern: "GET /{$}", Access: AccessPublic, Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		rd.Page(w, req, 200, "home/index", View{Path: req.URL.Path})
+		rd.Page(w, req, 200, "pages/loading", View{Path: req.URL.Path})
 	})})
 	return r
 }

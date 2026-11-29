@@ -20,29 +20,31 @@ imports webauthn.js.
     <li><a href="#sessions">Sessions</a></li>
   </ul>
   <div class="pb-settings__main">
-    <section id="account" aria-labelledby="account-h">
+    <section class="pb-stack pb-stack--sm" id="account" aria-labelledby="account-h">
       <h2 id="account-h">Account</h2>
       <p>You sign in as <span class="pb-mono">{{.User.Username}}</span>. Usernames can't be changed.</p>
-      <form class="pb-fieldset" data-settings-email>
-        <div class="pb-fieldset__body pb-form">
-          <div class="pb-field"><label class="pb-field__label" for="set-email">Email address</label><span class="pb-input"><input id="set-email" name="email" type="email" required autocomplete="email" value="{{.User.Email}}"></span><p class="pb-field__help">Password-reset links and security notices go here. Changing it asks you to confirm it's you.</p></div>
-        </div>
-        <div class="pb-fieldset__foot"><span class="pb-foot__status" data-status-line></span><button type="submit" class="pb-btn pb-btn--primary">Change email</button></div>
-      </form>
-      {{if .User.HasPassword}}<form class="pb-form" data-settings-password>
-        <fieldset class="pb-fieldset">
-          <legend>Password</legend>
-          <p class="pb-fieldset__desc">Changing it signs you out everywhere else.</p>
-          <input type="text" name="username" value="{{.User.Username}}" autocomplete="username" hidden>
-          <div class="pb-field"><label class="pb-field__label" for="set-cur">Current password</label><span class="pb-input"><input id="set-cur" name="current" type="password" required autocomplete="current-password"></span></div>
-          <div class="pb-field"><label class="pb-field__label" for="set-new">New password</label><span class="pb-input"><input id="set-new" name="new" type="password" required minlength="10" autocomplete="new-password"><button type="button" class="pb-input__btn" data-reveal aria-label="Show password"><span class="pb-icon pb-icon--eye"></span></button></span><p class="pb-field__help">At least 10 characters.</p></div>
-          <div class="pb-fieldset__foot"><span class="pb-foot__status" data-status-line></span><button type="submit" class="pb-btn pb-btn--primary">Change password</button></div>
-        </fieldset>
-      </form>{{else}}<p class="pb-field__help" data-no-password>This account signs in with single sign-on and has no password.</p>{{end}}
+      <div class="pb-stack">
+        <form class="pb-fieldset" data-settings-email>
+          <div class="pb-fieldset__body pb-form">
+            <div class="pb-field"><label class="pb-field__label" for="set-email">Email address</label><span class="pb-input"><input id="set-email" name="email" type="email" required autocomplete="email" value="{{.User.Email}}"></span><p class="pb-field__help">Password-reset links and security notices go here. Changing it asks you to confirm it's you.</p></div>
+          </div>
+          <div class="pb-fieldset__foot"><span class="pb-foot__status" data-status-line></span><button type="submit" class="pb-btn pb-btn--primary">Change email</button></div>
+        </form>
+        {{if .User.HasPassword}}<form class="pb-form" data-settings-password>
+          <fieldset class="pb-fieldset">
+            <legend>Password</legend>
+            <p class="pb-fieldset__desc">Changing it signs you out everywhere else.</p>
+            <input type="text" name="username" value="{{.User.Username}}" autocomplete="username" hidden>
+            <div class="pb-field"><label class="pb-field__label" for="set-cur">Current password</label><span class="pb-input"><input id="set-cur" name="current" type="password" required autocomplete="current-password"></span></div>
+            <div class="pb-field"><label class="pb-field__label" for="set-new">New password</label><span class="pb-input"><input id="set-new" name="new" type="password" required minlength="10" autocomplete="new-password"><button type="button" class="pb-input__btn" data-reveal aria-label="Show password"><span class="pb-icon pb-icon--eye"></span></button></span><p class="pb-field__help">At least 10 characters.</p></div>
+            <div class="pb-fieldset__foot"><span class="pb-foot__status" data-status-line></span><button type="submit" class="pb-btn pb-btn--primary">Change password</button></div>
+          </fieldset>
+        </form>{{else}}<p class="pb-field__help" data-no-password>This account signs in with single sign-on and has no password.</p>{{end}}
+      </div>
     </section>
     {{template "settings.mfa" .}}
     {{if or .SSO.Enabled .SSO.Linked}}{{template "settings.sso" .}}{{end}}
-    <section id="sessions" aria-labelledby="sessions-h">
+    <section class="pb-stack pb-stack--sm" id="sessions" aria-labelledby="sessions-h">
       <h2 id="sessions-h">Sessions</h2>
       <p>Browsers signed in to your account. Idle sessions end after 7 days and every session after 30.</p>
       <div class="pb-tablewrap">
@@ -68,7 +70,7 @@ imports webauthn.js.
 <script type="module" src="{{asset "js/settings.js"}}"></script>{{end}}
 
 {{/* Single sign-on: link or unlink. */}}
-{{define "settings.sso"}}{{$sso := .SSO}}<section id="sso" aria-labelledby="sso-h" data-sso-state="{{if $sso.Linked}}linked{{else}}unlinked{{end}}">
+{{define "settings.sso"}}{{$sso := .SSO}}<section class="pb-stack pb-stack--sm" id="sso" aria-labelledby="sso-h" data-sso-state="{{if $sso.Linked}}linked{{else}}unlinked{{end}}">
   <h2 id="sso-h">Single sign-on</h2>
   <p>Sign in with {{$sso.Name}} as well as, or instead of, a password.</p>
   <ul class="pb-list">
@@ -80,7 +82,7 @@ imports webauthn.js.
   </ul>
 </section>{{end}}
 
-{{define "settings.mfa"}}{{$m := .MFA}}<section id="2fa" aria-labelledby="mfa-h" data-mfa data-mfa-enabled="{{if $m.Enabled}}true{{else}}false{{end}}">
+{{define "settings.mfa"}}{{$m := .MFA}}<section class="pb-stack pb-stack--sm" id="2fa" aria-labelledby="mfa-h" data-mfa data-mfa-enabled="{{if $m.Enabled}}true{{else}}false{{end}}">
   <h2 id="mfa-h">Two-factor authentication</h2>
   <p>After your password, signing in also asks for a code from an authenticator app or a passkey.{{if $m.Required}} This server requires it for your account.{{end}}</p>
   {{if and $m.TOTP (not $m.TOTPReadable)}}<div class="pb-notice" data-status="warn" role="status"><span class="pb-icon pb-icon--status-warn" aria-hidden="true"></span><p class="pb-notice__title">Set up your authenticator app again.</p><p class="pb-notice__body">This server's secret key changed, so codes from the app no longer work here. Until then, use a passkey or a recovery code.</p></div>{{end}}

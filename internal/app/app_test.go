@@ -65,7 +65,7 @@ func TestHomePage(t *testing.T) {
 		t.Fatalf("status %d", rec.Code)
 	}
 	body := rec.Body.String()
-	for _, want := range []string{`class="pb`, "Lookout", "Read-only observability", "/static/vendor/patchbay/patchbay.css?v=", "/static/js/app.js?v=", "pb-empty", "pb-themeswitch"} {
+	for _, want := range []string{`class="pb`, "Lookout", "Read-only observability", "/static/vendor/patchbay/patchbay.css?v=", "/static/js/app.js?v=", "pb-themeswitch"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("home page lacks %q", want)
 		}

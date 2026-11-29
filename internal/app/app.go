@@ -15,8 +15,10 @@ import (
 	"github.com/Battleroid/lookout/internal/admin"
 	"github.com/Battleroid/lookout/internal/config"
 	"github.com/Battleroid/lookout/internal/db"
+	"github.com/Battleroid/lookout/internal/inventory"
 	"github.com/Battleroid/lookout/internal/invites"
 	"github.com/Battleroid/lookout/internal/mail"
+	"github.com/Battleroid/lookout/internal/pages"
 	"github.com/Battleroid/lookout/internal/settings"
 	"github.com/Battleroid/lookout/internal/web"
 )
@@ -113,9 +115,7 @@ func New(cfg config.Config, log *slog.Logger, opts ...Option) (a *App, err error
 	if err != nil {
 		return nil, err
 	}
-	rt.Handle(web.Route{Pattern: "GET /{$}", Access: web.AccessReader, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rd.Page(w, r, http.StatusOK, "home/index", web.View{Path: r.URL.Path, Data: map[string]any{"Down": DownSources(src.Inv.Snapshot())}})
-	})})
+	pages.New(pages.Deps{Render: rd, Errors: errs, Inv: src.Inv, Readings: src.Readings}).Register(rt)
 	registerInventoryAPI(rt, src.Inv)
 	rt.Handle(web.Route{Pattern: "GET /static/", Access: web.AccessPublic, Handler: assets.Handler()})
 	rt.Handle(web.Route{Pattern: "/", Access: web.AccessPublic, Handler: http.HandlerFunc(errs.NotFound)})
@@ -159,6 +159,9 @@ func (a *App) Invites() *invites.Service { return a.invites }
 
 // DB is the app's database.
 func (a *App) DB() *db.DB { return a.db }
+
+// Inventory is the inventory the pages read (tests walk its snapshot).
+func (a *App) Inventory() *inventory.Inventory { return a.sources.Inv }
 
 // Handler is the app router.
 func (a *App) Handler() http.Handler { return a.router }

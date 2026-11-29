@@ -76,7 +76,7 @@ func TestDockerWorld(t *testing.T) {
 	for _, c := range cs {
 		projects[c.Project] = append(projects[c.Project], c.Names[0])
 	}
-	if len(projects["shop"]) != 3 || len(projects["wiki"]) != 1 || len(projects["edge"]) != 1 || len(projects[""]) != 1 {
+	if len(projects["shop"]) != 4 || len(projects["wiki"]) != 1 || len(projects["edge"]) != 1 || len(projects[""]) != 1 {
 		t.Fatalf("projects %v", projects)
 	}
 	c, err := r.dc.Inspect(ctx, r.idOf(t, "shop-api"))

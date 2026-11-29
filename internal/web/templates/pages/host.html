@@ -1,0 +1,99 @@
+{{define "content"}}<header class="pb-pagehead">
+  <h1 class="pb-pagehead__title">Host</h1>
+  <div class="pb-pagehead__actions"><span class="pb-mono">Updated {{template "reltime" .Data.BuiltAt}}</span></div>
+</header>
+{{template "sources.notice" .Data.Down}}
+{{range .Data.Notices}}{{template "notice" .}}
+{{end}}
+<h2 class="pb-sr">Health</h2>
+<div class="pb-dash">
+{{range $t := .Data.Tiles}}  <div class="pb-tile" data-span="4">
+    <div class="pb-tile__label">{{.Label}}</div>
+    <div class="pb-tile__value">{{if .Pct}}{{pct .Series}}{{else}}{{num .Series}}{{end}}{{if .Of}} <small>of {{bytes .Of}}</small>{{end}}</div>
+    {{with $line := spark .Series 240 48}}<svg class="pb-tile__bg" viewBox="0 0 240 48" preserveAspectRatio="none" aria-hidden="true"><path class="pb-tile__area" d="{{sparkArea $t.Series 240 48}}"/><path d="{{$line}}"/></svg>{{end}}
+  </div>
+{{end}}
+  <section class="pb-dash__panel" data-span="6">
+    <div class="pb-dash__head"><h3>Pools</h3></div>
+{{range .Data.Pools}}    <div class="pb-storage pb-storage--compact"{{if .HaveUsage}} data-storage{{end}}>
+      <div class="pb-storage__head">
+        <span class="pb-storage__name">{{.Name}}</span>
+        {{if not .HealthKnown}}<span class="pb-badge" data-status="unknown"><span class="pb-icon"></span>{{.Health}}</span>{{else if .Healthy}}<span class="pb-badge" data-status="ok"><span class="pb-icon"></span>{{.Health}}</span>{{else}}<span class="pb-badge" data-status="down"><span class="pb-icon"></span>{{.Health}}</span>{{end}}
+        <span class="pb-storage__total pb-mono">{{bytes .Allocated}} / {{bytes .Size}}</span>
+      </div>
+{{if .HaveUsage}}      <div class="pb-storage__bar pb-storage__bar--joined" role="img" aria-label="{{.Name}}: {{printf "%.0f" .UsedPct}}% used">
+        <span data-key="used" data-vars="--w:{{printf "%.1f" .UsedPct}}%;--c:var(--chart-1)"></span>
+        <i class="pb-storage__mark" data-vars="--at:80%"></i>
+        <i class="pb-storage__mark" data-status="down" data-vars="--at:95%"></i>
+      </div>
+{{end}}      <p class="pb-mono">{{if .HaveUsage}}{{printf "%.0f" .UsedPct}}% used{{else}}—{{end}} · scrubbed {{template "reltime" .LastScrub}}{{if gt .ScrubErrors 0}} · {{.ScrubErrors}} errors{{end}}</p>
+    </div>
+{{else}}    <p class="pb-mono">—</p>
+{{end}}  </section>
+  <section class="pb-dash__panel" data-span="6">
+    <div class="pb-dash__head"><h3>Disks and agents</h3></div>
+    <dl class="pb-dl">
+      <div><dt>SMART</dt><dd>{{if .Data.Disks.FailedDisks}}<span class="pb-status" data-status="down"><span class="pb-icon"></span>failed: <span class="pb-mono">{{range $i, $d := .Data.Disks.FailedDisks}}{{if $i}}, {{end}}{{$d}}{{end}}</span></span>{{if .Data.Disks.PassedCount}} · {{.Data.Disks.PassedCount}} passed{{end}}{{else if .Data.Disks.PassedCount}}<span class="pb-status" data-status="ok"><span class="pb-icon"></span>{{.Data.Disks.PassedCount}} passed</span>{{else}}—{{end}}</dd></div>
+{{range .Data.Agents}}      <div><dt>{{.Job}}</dt><dd><span class="pb-mono">{{.Instance}}</span> {{if eq .Health "up"}}<span class="pb-status" data-status="ok"><span class="pb-icon"></span>up</span>{{else if eq .Health "down"}}<span class="pb-status" data-status="down"><span class="pb-icon"></span>down</span>{{else}}<span class="pb-status" data-status="unknown"><span class="pb-icon"></span>unknown</span>{{end}}</dd></div>
+{{end}}    </dl>
+  </section>
+{{if .Data.Firing}}  <section class="pb-dash__panel" data-span="12">
+    <div class="pb-dash__head"><h3>Firing alerts</h3></div>
+    <div class="pb-tablescroll" data-stack>
+      <table class="pb-table pb-table--compact">
+        <thead><tr><th>Severity</th><th>Alert</th><th>Where</th><th>Started</th><th>Summary</th></tr></thead>
+        <tbody>
+{{range .Data.Firing}}          <tr>
+            <td>{{if eq .Severity "critical"}}<span class="pb-badge" data-status="down"><span class="pb-icon"></span>critical</span>{{else if eq .Severity "warning"}}<span class="pb-badge" data-status="warn"><span class="pb-icon"></span>warning</span>{{else}}<span class="pb-badge" data-status="info"><span class="pb-icon"></span>{{if .Severity}}{{.Severity}}{{else}}info{{end}}</span>{{end}}</td>
+            <td class="pb-table__name">{{.Name}}</td>
+            <td>{{if .Stack}}<a class="pb-link" href="/stacks/{{.Stack}}">{{.Stack}}</a>{{else}}host{{end}}</td>
+            <td>{{template "reltime" .StartsAt}}</td>
+            <td>{{.Summary}}</td>
+          </tr>
+{{end}}        </tbody>
+      </table>
+    </div>
+  </section>
+{{end}}</div>
+<h2 class="pb-sr">Stacks</h2>
+{{if .Data.Stacks}}<div class="pb-tablewrap">
+  <div class="pb-tablescroll" data-stack>
+    <table class="pb-table pb-table--compact">
+      <thead><tr>
+        <th aria-sort="none"><button type="button" class="pb-th-sort">Stack</button></th>
+        <th aria-sort="none"><button type="button" class="pb-th-sort">Health</button></th>
+        <th class="pb-num" aria-sort="none"><button type="button" class="pb-th-sort">Containers</button></th>
+        <th>Exposure</th>
+        <th class="pb-num" aria-sort="none"><button type="button" class="pb-th-sort">Routes</button></th>
+        <th aria-sort="none"><button type="button" class="pb-th-sort">CPU</button></th>
+        <th>Memory</th>
+      </tr></thead>
+      <tbody>
+{{range .Data.Stacks}}        <tr>
+          <td class="pb-table__name"><a class="pb-link" href="/stacks/{{.Name}}">{{.Name}}</a></td>
+          <td>{{template "health.badge" .Health}}</td>
+          <td class="pb-num">{{.Running}}/{{.Total}}</td>
+          <td>{{range .Exposures}}{{template "exposure.pill" .}} {{else}}—{{end}}</td>
+          <td class="pb-num">{{.Routes}}</td>
+          <td>{{template "spark.metric" (dict "Value" (cores .CPU) "Series" .CPU)}}</td>
+          <td>{{template "spark.metric" (dict "Value" (bytes .Mem) "Series" .Mem)}}</td>
+        </tr>
+{{end}}      </tbody>
+    </table>
+  </div>
+</div>
+{{else if .Data.DockerDown}}<div class="pb-card">
+  <div class="pb-empty">
+    <span class="pb-empty__icon"><span class="pb-icon pb-icon--server" aria-hidden="true"></span></span>
+    <h3 class="pb-empty__title">Docker is unreachable</h3>
+    <p class="pb-empty__body">Lookout can't list stacks until it reaches Docker. It keeps trying; reload this page in a few seconds.</p>
+  </div>
+</div>
+{{else}}<div class="pb-card">
+  <div class="pb-empty">
+    <span class="pb-empty__icon"><span class="pb-icon pb-icon--server" aria-hidden="true"></span></span>
+    <h3 class="pb-empty__title">No stacks yet</h3>
+    <p class="pb-empty__body">Start a Compose project and it appears here within a few seconds.</p>
+  </div>
+</div>
+{{end}}{{end}}

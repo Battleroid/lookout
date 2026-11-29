@@ -53,7 +53,7 @@ func TestCheckSources(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d\n%s%s", code, out, errs)
 	}
-	for _, want := range []string{"docker ok (6 containers)\n", "prometheus ok\n", "alertmanager ok\n", "manifests ok (1 loaded, 0 problems)\n", caddyOK, "loki disabled\n", "unmatched:"} {
+	for _, want := range []string{"docker ok (7 containers)\n", "prometheus ok\n", "alertmanager ok\n", "manifests ok (1 loaded, 0 problems)\n", caddyOK, "loki disabled\n", "unmatched:"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}

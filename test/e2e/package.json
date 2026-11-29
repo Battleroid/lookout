@@ -1,0 +1,13 @@
+{
+  "name": "lookout-e2e",
+  "private": true,
+  "description": "Playwright end-to-end tests for Lookout against lookout-fakes. Run with `make e2e-isolated`.",
+  "license": "MIT",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "@playwright/test": "1.65.1"
+  }
+}

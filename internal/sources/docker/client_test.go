@@ -529,3 +529,24 @@ func roundTrip(rt http.RoundTripper, r *http.Request) error {
 	}
 	return err
 }
+
+func TestRedactKeepsExitCode(t *testing.T) {
+	var raw rawInspect
+	if err := json.Unmarshal([]byte(`{"Id":"x","Name":"/shop-migrate","State":{"Status":"exited","ExitCode":3}}`), &raw); err != nil {
+		t.Fatal(err)
+	}
+	if c := redactInspect(raw); c.ExitCode != 3 || c.State != "exited" {
+		t.Fatalf("exit code lost: %+v", c)
+	}
+}
+
+func TestNetworkSubnets(t *testing.T) {
+	var raw rawNetwork
+	doc := `{"Id":"n","Name":"proxy","IPAM":{"Driver":"default","Config":[{"Subnet":"172.20.0.0/16","Gateway":"172.20.0.1"},{"Subnet":"x"},{}]}}`
+	if err := json.Unmarshal([]byte(doc), &raw); err != nil {
+		t.Fatal(err)
+	}
+	if got := redactNetwork(raw).Subnets; len(got) != 1 || got[0] != "172.20.0.0/16" {
+		t.Fatalf("Subnets = %v", got)
+	}
+}
