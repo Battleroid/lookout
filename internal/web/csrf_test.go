@@ -23,6 +23,8 @@ func csrfRouter(p *auth.Principal) (*Router, *CSRF) {
 	h := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
 	r.Handle(Route{Pattern: "POST /act", Access: AccessReader, Handler: h})
 	r.Handle(Route{Pattern: "POST /pub", Access: AccessPublic, Handler: h})
+	r.Handle(Route{Pattern: "/any", Access: AccessReader, Handler: h})
+	r.Handle(Route{Pattern: "POST /api/act", Access: AccessReader, Handler: h})
 	return r, c
 }
 
@@ -66,7 +68,6 @@ func TestCSRF(t *testing.T) {
 		t.Errorf("GET: %d", w.Code)
 	}
 	// An API refusal is JSON with code csrf.
-	r.Handle(Route{Pattern: "POST /api/act", Access: AccessReader, Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})})
 	w := post(r, "/api/act", nil, nil)
 	if w.Code != 403 || !strings.Contains(w.Body.String(), `"csrf"`) {
 		t.Errorf("api: %d %q", w.Code, w.Body.String())
@@ -109,6 +110,19 @@ func TestCrossOrigin(t *testing.T) {
 	hdr["Sec-Fetch-Site"] = "same-origin"
 	if got := post(r, "/act", hdr, nil).Code; got != 204 {
 		t.Fatalf("same-origin: %d", got)
+	}
+	tok := c.Token("sess1")
+	for name, h := range map[string]map[string]string{
+		"same-site":   {"Sec-Fetch-Site": "same-site", "X-CSRF-Token": tok},
+		"evil origin": {"Origin": "https://evil.example", "X-CSRF-Token": tok},
+	} {
+		w := post(r, "/act", h, nil)
+		if w.Code != 403 {
+			t.Errorf("%s: %d, want 403", name, w.Code)
+		}
+	}
+	if w := post(r, "/api/act", map[string]string{"Sec-Fetch-Site": "same-site", "X-CSRF-Token": tok}, nil); w.Code != 403 || !strings.Contains(w.Body.String(), `"cross_origin"`) {
+		t.Errorf("api same-site: %d %q", w.Code, w.Body.String())
 	}
 	if got := post(r, "/pub", map[string]string{"Sec-Fetch-Site": "cross-site"}, nil).Code; got != 403 {
 		t.Fatalf("session-less cross-site: %d", got)
@@ -198,7 +212,7 @@ func TestCSRFFieldOnlyFromUrlencoded(t *testing.T) {
 	if w.Code != 403 {
 		t.Fatalf("token in a non-form body: %d", w.Code)
 	}
-	if w := do(r, "TRACE", "/act", ""); w.Code == 204 {
-		t.Fatal("TRACE passed")
+	if w := do(r, "TRACE", "/any", ""); w.Code != 403 {
+		t.Fatalf("TRACE without a token: %d, want 403", w.Code)
 	}
 }
