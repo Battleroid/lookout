@@ -1,0 +1,29 @@
+// Small helpers the page scripts share.
+
+/** csrfToken is the signed-in session's token, from <meta name="csrf-token">; empty when signed out. */
+function csrfToken() {
+  const m = document.querySelector('meta[name="csrf-token"]');
+  return m ? m.content : '';
+}
+
+/** api sends a same-origin JSON request and returns the parsed answer (null for 204). It throws an Error whose message is the server's sentence. */
+export async function api(method, url, body) {
+  const headers = { Accept: 'application/json' };
+  const token = csrfToken();
+  if (token) headers['X-CSRF-Token'] = token;
+  const init = { method, credentials: 'same-origin', headers };
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    init.body = JSON.stringify(body);
+  }
+  let res;
+  try {
+    res = await fetch(url, init);
+  } catch {
+    throw new Error('The server could not be reached.');
+  }
+  if (res.status === 204) return null;
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `The server answered ${res.status}.`);
+  return data;
+}

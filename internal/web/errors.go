@@ -21,7 +21,7 @@ func (e *ErrorPages) Error(w http.ResponseWriter, r *http.Request, status int, c
 		http.Error(w, msg, status)
 		return
 	}
-	e.R.Page(w, status, "core/error", View{
+	e.R.Page(w, r, status, "core/error", View{
 		Title: http.StatusText(status),
 		Path:  r.URL.Path,
 		Data:  map[string]string{"Title": http.StatusText(status), "Message": msg},

@@ -1,7 +1,4 @@
-{{define "content"}}<div class="pb-card">
-  <div class="pb-empty">
-    <h3 class="pb-empty__title">{{.Data.Title}}</h3>
-    <p class="pb-empty__body">{{.Data.Message}} <a class="pb-link" href="/">Go to the stacks</a>.</p>
-  </div>
-</div>
+{{define "content"}}<h1 class="pb-auth__title">{{.Data.Title}}</h1>
+<p class="pb-auth__sub">{{.Data.Message}}</p>
+<p class="pb-auth__foot"><a class="pb-link" href="/">Go to the stacks</a></p>
 {{end}}

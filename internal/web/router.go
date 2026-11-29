@@ -4,6 +4,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/netip"
+
+	"github.com/Battleroid/lookout/internal/clientip"
 )
 
 // Access is who may use a route. Until sign-in exists (M2), routes declared
@@ -45,16 +48,35 @@ type Router struct {
 	// authn, when set, replaces authorize with the principal-aware decision.
 	authn  Authenticator
 	errors *ErrorPages
+	csrf   *CSRF
 	log    *slog.Logger
+}
+
+// RouterOptions configures NewRouter.
+type RouterOptions struct {
+	Trusted []netip.Prefix // proxies whose X-Forwarded-For is believed
+	CSRF    *CSRF          // checks session-bound requests; nil refuses them
 }
 
 // NewRouter creates a router that sends csp on every response, and
 // Strict-Transport-Security when hsts is set (an https origin). Order,
-// outermost first: security headers, request log, recover, static guard, mux. The request
-// log wraps recover so a panic is logged with its 500 status.
-func NewRouter(log *slog.Logger, csp string, hsts bool) *Router {
-	rt := &Router{mux: http.NewServeMux(), seen: map[string]bool{}, authorize: publicOnly, errors: &ErrorPages{}, log: log}
-	rt.handler = securityHeaders(csp, hsts, requestLog(log, recoverPanic(log, staticGuard(rt.mux))))
+// outermost first: security headers, client ip, request id, request log,
+// recover, static guard, cross-origin protection, mux. The request log wraps
+// recover so a panic is logged with its 500 status. The session-bound CSRF
+// check needs the principal, so it runs inside the mux, in serve.
+func NewRouter(log *slog.Logger, csp string, hsts bool, opts RouterOptions) *Router {
+	rt := &Router{mux: http.NewServeMux(), seen: map[string]bool{}, authorize: publicOnly, errors: &ErrorPages{}, csrf: opts.CSRF, log: log}
+	cop := http.NewCrossOriginProtection()
+	cop.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rt.fail(w, r, http.StatusForbidden, "cross_origin", "Cross-origin request refused.")
+	}))
+	h := cop.Handler(rt.mux)
+	h = staticGuard(h)
+	h = recoverPanic(log, h)
+	h = requestLog(log, h)
+	h = requestID(h)
+	h = clientip.Resolver{Trusted: opts.Trusted}.Middleware(h)
+	rt.handler = securityHeaders(csp, hsts, h)
 	return rt
 }
 

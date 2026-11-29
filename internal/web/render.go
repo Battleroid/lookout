@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/Battleroid/lookout/internal/auth"
 	"github.com/Battleroid/lookout/internal/version"
 )
 
@@ -21,6 +22,17 @@ type View struct {
 	Title string // <title> prefix; empty shows only the site name
 	Path  string // the request path, for aria-current in the navigation
 	Data  any
+}
+
+// pageData is what templates see: the View's fields plus the request's
+// principal (nil when signed out), its CSRF token, the site name, and whether
+// the page uses the centred auth layout.
+type pageData struct {
+	View
+	P    *auth.Principal
+	CSRF string
+	Site string
+	Auth bool
 }
 
 // Renderer executes page templates.
@@ -64,9 +76,11 @@ func NewRenderer(a *Assets, log *slog.Logger) (*Renderer, error) {
 	return rd, err
 }
 
-// Page renders a full page. A render failure (an unknown page or asset) is a
-// plain 500 and nothing partial is sent.
-func (rd *Renderer) Page(w http.ResponseWriter, status int, page string, v View) {
+// Page renders a full page, reading the principal and CSRF token from r. Pages
+// under auth/ and core/ use the centred auth layout; the rest use the AppShell.
+// A render failure (an unknown page or asset) is a plain 500 and nothing
+// partial is sent.
+func (rd *Renderer) Page(w http.ResponseWriter, r *http.Request, status int, page string, v View) {
 	t, ok := rd.pages[page]
 	if !ok {
 		rd.log.Error("render: unknown page", "page", page)
@@ -74,7 +88,14 @@ func (rd *Renderer) Page(w http.ResponseWriter, status int, page string, v View)
 		return
 	}
 	var buf bytes.Buffer
-	if err := t.ExecuteTemplate(&buf, "base", v); err != nil {
+	d := pageData{
+		View: v,
+		P:    auth.FromContext(r.Context()),
+		CSRF: csrfTokenFrom(r.Context()),
+		Site: "Lookout",
+		Auth: strings.HasPrefix(page, "auth/") || strings.HasPrefix(page, "core/"),
+	}
+	if err := t.ExecuteTemplate(&buf, "base", d); err != nil {
 		rd.log.Error("render failed", "page", page, "err", err)
 		http.Error(w, "render failed", http.StatusInternalServerError)
 		return

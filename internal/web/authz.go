@@ -69,7 +69,13 @@ func (r *Router) serve(route Route, w http.ResponseWriter, req *http.Request) {
 		p = nil
 	}
 	if p != nil {
-		req = req.WithContext(auth.WithPrincipal(req.Context(), p))
+		req = req.WithContext(withCSRFToken(auth.WithPrincipal(req.Context(), p), r.csrfToken(p)))
+		// Every route, public ones included: a session makes the request
+		// ambient authority, so an unsafe method must prove it came from a page.
+		if unsafeMethod(req.Method) && !r.csrfOK(p, req) {
+			r.fail(w, req, http.StatusForbidden, "csrf", "Your session could not be verified. Reload the page and try again.")
+			return
+		}
 	}
 	if route.Access != AccessPublic {
 		switch {
@@ -88,4 +94,17 @@ func (r *Router) serve(route Route, w http.ResponseWriter, req *http.Request) {
 		}
 	}
 	route.Handler.ServeHTTP(w, req)
+}
+
+func (r *Router) csrfToken(p *auth.Principal) string {
+	if r.csrf == nil {
+		return ""
+	}
+	return r.csrf.Token(p.SessionID)
+}
+
+// csrfOK reports whether the request carries the session's token. Without a
+// CSRF key configured nothing can be verified, so it fails closed.
+func (r *Router) csrfOK(p *auth.Principal, req *http.Request) bool {
+	return r.csrf != nil && r.csrf.Valid(p.SessionID, requestToken(req))
 }

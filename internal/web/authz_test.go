@@ -21,7 +21,10 @@ type stubAuthn struct {
 func (s stubAuthn) Authenticate(*http.Request) (*auth.Principal, error) { return s.p, s.err }
 
 func authzRouter(p *auth.Principal) *Router {
-	r := NewRouter(discard(), "", false)
+	r := NewRouter(discard(), "", false, RouterOptions{CSRF: NewCSRF(testSecret)})
+	if p != nil && p.SessionID == "" {
+		p.SessionID = "s"
+	}
 	r.SetAuthenticator(stubAuthn{p: p})
 	ok := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) { w.WriteHeader(200) })
 	for _, rt := range []Route{
@@ -45,6 +48,7 @@ func authzRouter(p *auth.Principal) *Router {
 
 func do(r http.Handler, method, target, body string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, target, strings.NewReader(body))
+	req.Header.Set("X-CSRF-Token", NewCSRF(testSecret).Token("s")) // the session authzRouter gives its principal
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	return w
@@ -173,7 +177,7 @@ func TestErrorPagesHTMLAndJSON(t *testing.T) {
 }
 
 func TestAuthenticateError(t *testing.T) {
-	r := NewRouter(discard(), "", false)
+	r := NewRouter(discard(), "", false, RouterOptions{})
 	r.SetAuthenticator(stubAuthn{err: errors.New("db down")})
 	ok := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if auth.FromContext(req.Context()) != nil {
@@ -216,7 +220,7 @@ func TestGateOrdering(t *testing.T) {
 }
 
 func TestBodyLimitsWithoutAuthenticator(t *testing.T) {
-	r := NewRouter(discard(), "", false)
+	r := NewRouter(discard(), "", false, RouterOptions{})
 	r.Handle(Route{Pattern: "POST /pub", Access: AccessPublic, Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		t.Error("handler ran")
 	})})
@@ -233,7 +237,7 @@ func TestBodyLimitsWithoutAuthenticator(t *testing.T) {
 }
 
 func TestNoAuthenticatorAPIForbiddenJSON(t *testing.T) {
-	r := NewRouter(discard(), "", false)
+	r := NewRouter(discard(), "", false, RouterOptions{})
 	r.Handle(Route{Pattern: "/api/x", Access: AccessReader, Handler: http.NotFoundHandler()})
 	w := do(r, "GET", "/api/x", "")
 	if w.Code != 403 || !strings.Contains(w.Body.String(), `"code":"forbidden"`) {
@@ -243,7 +247,7 @@ func TestNoAuthenticatorAPIForbiddenJSON(t *testing.T) {
 
 func TestTypedNilAuthenticator(t *testing.T) {
 	var p *typedNil
-	r := NewRouter(discard(), "", false)
+	r := NewRouter(discard(), "", false, RouterOptions{})
 	r.SetAuthenticator(p)
 	r.Handle(Route{Pattern: "/x", Access: AccessReader, Handler: http.NotFoundHandler()})
 	if w := do(r, "GET", "/x", ""); w.Code != 403 {
@@ -267,7 +271,7 @@ func (d *deadlineRW) SetReadDeadline(t time.Time) error {
 }
 
 func TestReadDeadlineClearedAfterBody(t *testing.T) {
-	r := NewRouter(discard(), "", false)
+	r := NewRouter(discard(), "", false, RouterOptions{})
 	w := &deadlineRW{ResponseRecorder: httptest.NewRecorder()}
 	r.Handle(Route{Pattern: "POST /pub", Access: AccessPublic, Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		_, _ = io.ReadAll(req.Body)

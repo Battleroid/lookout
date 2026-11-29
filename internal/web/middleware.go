@@ -40,7 +40,7 @@ func recoverPanic(log *slog.Logger, next http.Handler) http.Handler {
 				if err, ok := v.(error); ok && errors.Is(err, http.ErrAbortHandler) {
 					panic(v)
 				}
-				log.ErrorContext(r.Context(), "panic", "pattern", r.Pattern, "err", v, "stack", string(debug.Stack()))
+				log.ErrorContext(r.Context(), "panic", "request_id", RequestID(r.Context()), "pattern", r.Pattern, "err", v, "stack", string(debug.Stack()))
 				http.Error(w, "internal server error", http.StatusInternalServerError)
 			}
 		}()
@@ -64,6 +64,7 @@ func requestLog(log *slog.Logger, next http.Handler) http.Handler {
 			pattern = "unmatched"
 		}
 		log.LogAttrs(r.Context(), levelFor(sw.status), "request",
+			slog.String("request_id", RequestID(r.Context())),
 			slog.String("method", r.Method),
 			slog.String("pattern", pattern),
 			slog.Int("status", sw.status),

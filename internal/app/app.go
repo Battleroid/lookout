@@ -3,6 +3,7 @@
 package app
 
 import (
+	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -27,14 +28,24 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	rt := web.NewRouter(log, web.NewCSP(cfg.Origin()), strings.HasPrefix(cfg.Origin(), "https://"))
+	for _, p := range cfg.TrustedProxies {
+		if p.Bits() == 0 {
+			log.Warn("LOOKOUT_TRUSTED_PROXIES trusts every address; X-Forwarded-For can be spoofed", "prefix", p.String())
+			break
+		}
+	}
+	if len(cfg.SecretKey) < 32 {
+		return nil, errors.New("app: LOOKOUT_SECRET_KEY must be at least 32 bytes")
+	}
+	errs := &web.ErrorPages{R: rd}
+	rt := web.NewRouter(log, web.NewCSP(cfg.Origin()), strings.HasPrefix(cfg.Origin(), "https://"),
+		web.RouterOptions{Trusted: cfg.TrustedProxies, CSRF: web.NewCSRF(cfg.SecretKey)})
+	rt.SetErrorPages(errs)
 	rt.Handle(web.Route{Pattern: "GET /{$}", Access: web.AccessPublic, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rd.Page(w, http.StatusOK, "home/index", web.View{Path: r.URL.Path})
+		rd.Page(w, r, http.StatusOK, "home/index", web.View{Path: r.URL.Path})
 	})})
 	rt.Handle(web.Route{Pattern: "GET /static/", Access: web.AccessPublic, Handler: assets.Handler()})
-	rt.Handle(web.Route{Pattern: "/", Access: web.AccessPublic, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rd.Page(w, http.StatusNotFound, "core/notfound", web.View{Title: "Not found", Path: r.URL.Path})
-	})})
+	rt.Handle(web.Route{Pattern: "/", Access: web.AccessPublic, Handler: http.HandlerFunc(errs.NotFound)})
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
