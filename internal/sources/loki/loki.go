@@ -3,8 +3,8 @@ package loki
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
-	"fmt"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -61,35 +61,46 @@ var labelNameRE = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 
 func nanos(t time.Time) string { return strconv.FormatInt(t.UnixNano(), 10) }
 
+// QueryRangeResult is the result of a LogQL range query.
+type QueryRangeResult struct {
+	Streams []Stream
+	// Warnings are server-generated, not secret, and may be shown.
+	Warnings []string
+}
+
 // QueryRange runs a LogQL range query, newest entries first.
-func (c *Client) QueryRange(ctx context.Context, logql string, start, end time.Time, limit int) ([]Stream, error) {
-	data, _, err := httpx.GetEnvelope[struct {
-		ResultType string `json:"resultType"`
-		Result     []struct {
-			Stream map[string]string `json:"stream"`
-			Values [][2]string       `json:"values"`
-		} `json:"result"`
+func (c *Client) QueryRange(ctx context.Context, logql string, start, end time.Time, limit int) (QueryRangeResult, error) {
+	data, warn, err := httpx.GetEnvelope[struct {
+		ResultType string          `json:"resultType"`
+		Result     json.RawMessage `json:"result"`
 	}](ctx, c.hc, "loki", c.base+"/loki/api/v1/query_range?"+url.Values{
 		"query": {logql}, "start": {nanos(start)}, "end": {nanos(end)},
 		"limit": {strconv.Itoa(limit)}, "direction": {"backward"},
 	}.Encode())
 	if err != nil {
-		return nil, err
+		return QueryRangeResult{}, err
 	}
 	if data.ResultType != "streams" {
-		return nil, fmt.Errorf("loki: unexpected result type")
+		return QueryRangeResult{}, errors.New("loki: unexpected result type")
 	}
-	out := make([]Stream, 0, len(data.Result))
-	for _, r := range data.Result {
+	var res []struct {
+		Stream map[string]string `json:"stream"`
+		Values [][2]string       `json:"values"`
+	}
+	if err := json.Unmarshal(data.Result, &res); err != nil {
+		return QueryRangeResult{}, errors.New("loki: malformed result")
+	}
+	out := QueryRangeResult{Streams: make([]Stream, 0, len(res)), Warnings: warn}
+	for _, r := range res {
 		s := Stream{Labels: r.Stream, Entries: make([]Entry, 0, len(r.Values))}
 		for _, v := range r.Values {
 			ns, err := strconv.ParseInt(v[0], 10, 64)
 			if err != nil {
-				return nil, fmt.Errorf("loki: malformed entry timestamp")
+				return QueryRangeResult{}, errors.New("loki: malformed entry timestamp")
 			}
 			s.Entries = append(s.Entries, Entry{Time: time.Unix(0, ns).UTC(), Line: v[1]})
 		}
-		out = append(out, s)
+		out.Streams = append(out.Streams, s)
 	}
 	return out, nil
 }
@@ -99,6 +110,7 @@ func (c *Client) LabelValues(ctx context.Context, name string, start, end time.T
 	if !labelNameRE.MatchString(name) {
 		return nil, errors.New("loki: invalid label name")
 	}
+	// Warnings are not surfaced for label values.
 	v, _, err := httpx.GetEnvelope[[]string](ctx, c.hc, "loki",
 		c.base+"/loki/api/v1/label/"+name+"/values?"+url.Values{"start": {nanos(start)}, "end": {nanos(end)}}.Encode())
 	return v, err

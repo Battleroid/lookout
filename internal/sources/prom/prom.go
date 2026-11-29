@@ -171,6 +171,7 @@ func (c *Client) QueryRange(ctx context.Context, q string, start, end time.Time,
 
 // Targets lists the active scrape targets.
 func (c *Client) Targets(ctx context.Context) ([]Target, error) {
+	// Warnings are not surfaced for targets.
 	data, _, err := httpx.GetEnvelope[struct {
 		ActiveTargets []struct {
 			Labels     map[string]string `json:"labels"`
@@ -208,14 +209,15 @@ func hostPort(raw string) string {
 
 var (
 	urlRE      = regexp.MustCompile(`https?://[^\s"'<>]+`)
-	userinfoRE = regexp.MustCompile(`[^\s/"'@:]+:[^\s/"'@]*@`)
+	queryRE    = regexp.MustCompile(`\?\S*`)
+	userinfoRE = regexp.MustCompile(`[^\s/@]+@`)
 )
 
 const maxErrorRunes = 200
 
 // sanitizeError reduces every URL in a scrape error to host:port (scrape
 // errors embed the full URL with its query and credentials), removes any
-// remaining user:pass@ and caps the result.
+// remaining ?query and userinfo@ and caps the result.
 func sanitizeError(s string) string {
 	s = urlRE.ReplaceAllStringFunc(s, func(m string) string {
 		trimmed := strings.TrimRight(m, ".,:;)]")
@@ -226,6 +228,10 @@ func sanitizeError(s string) string {
 		}
 		return h + tail
 	})
+	// Blanket rules for forms the URL rewrite misses (scheme-less targets,
+	// quotes inside a query value): drop any ?query up to whitespace, then any
+	// userinfo@ token.
+	s = queryRE.ReplaceAllString(s, "")
 	s = userinfoRE.ReplaceAllString(s, "")
 	if r := []rune(s); len(r) > maxErrorRunes {
 		s = string(r[:maxErrorRunes])

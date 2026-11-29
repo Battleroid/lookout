@@ -127,13 +127,13 @@ func TestQueryRangeStreams(t *testing.T) {
 	var req http.Request
 	c := serve(t, 200, `{"status":"success","data":{"resultType":"streams","result":[
 	  {"stream":{"compose_project":"shop","container":"shop-api"},"values":[["1700000000123456789","GET /health 200"],["1700000000000000000","boot"]]}],
-	  "stats":{}}}`, &req)
+	  "stats":{}},"warnings":["w1"]}`, &req)
 	ss, err := c.QueryRange(context.Background(), `{compose_project="shop"} |= "a&b"`, time.Unix(1700000000, 0), time.Unix(1700003600, 0), 50)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ss) != 1 || ss[0].Labels["container"] != "shop-api" || len(ss[0].Entries) != 2 ||
-		ss[0].Entries[0].Line != "GET /health 200" || ss[0].Entries[0].Time.UnixNano() != 1700000000123456789 {
+	if len(ss.Streams) != 1 || len(ss.Warnings) != 1 || ss.Streams[0].Labels["container"] != "shop-api" || len(ss.Streams[0].Entries) != 2 ||
+		ss.Streams[0].Entries[0].Line != "GET /health 200" || ss.Streams[0].Entries[0].Time.UnixNano() != 1700000000123456789 {
 		t.Fatalf("%+v", ss)
 	}
 	q := req.URL.Query()
@@ -174,6 +174,14 @@ func TestStatusErrorHasNoErrorText(t *testing.T) {
 	c = serve(t, 400, `parse error near "hunter2"`, nil)
 	_, err = c.LabelValues(context.Background(), "x", time.Now(), time.Now())
 	if err == nil || strings.Contains(err.Error(), "hunter2") || !strings.Contains(err.Error(), "loki") {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestQueryRangeWrongResultType(t *testing.T) {
+	c := serve(t, 200, `{"status":"success","data":{"resultType":"matrix","result":[]}}`, nil)
+	_, err := c.QueryRange(context.Background(), "rate({a=\"b\"}[1m])", time.Now(), time.Now(), 10)
+	if err == nil || err.Error() != "loki: unexpected result type" {
 		t.Fatalf("%v", err)
 	}
 }
