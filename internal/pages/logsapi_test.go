@@ -612,11 +612,13 @@ func TestTailStreams(t *testing.T) {
 	if e.loki.polls.Load() != polls+1 {
 		t.Fatalf("polls %d -> %d", polls, e.loki.polls.Load())
 	}
+	// Lines sharing a timestamp all arrive.
 	e.loki.add("shop-web", logsT0.Add(4*time.Second), "d")
+	e.loki.add("shop-api", logsT0.Add(4*time.Second), "d2")
 	e.loki.add("shop-api", logsT0.Add(4500*time.Millisecond), "e")
 	e.clk.Advance(2 * time.Second)
 	ls = decodeLines(t, nextEvent(t, tl.events))
-	if lineTexts(ls) != "d,e" {
+	if lineTexts(ls) != "d,d2,e" {
 		t.Fatalf("third lines %q", lineTexts(ls))
 	}
 	if id, _ := strconv.ParseInt(ls[0].NS, 10, 64); id <= prev {
@@ -660,7 +662,8 @@ func TestTailLastEventID(t *testing.T) {
 	tl.close()
 
 	// Anything but 1 to 19 decimal digits is absent: the tail starts 10s ago.
-	for _, bad := range []string{"+" + older, "-" + older, older + "x", older[:5] + "_" + older[5:], "0x10", "1e9", "99999999999999999999", "1" + older} {
+	for _, bad := range []string{"+" + older, "-" + older, older + "x", older[:5] + "_" + older[5:], "0x10", "1e9", "99999999999999999999", "1" + older,
+		"9223372036854775807", strconv.FormatInt(logsT0.Add(time.Second).UnixNano(), 10)} {
 		waitActive(t, e.p, 0)
 		tl = openTail(t, srv, "/api/stacks/shop/logs/tail", "", bad)
 		tl.start(t)

@@ -225,7 +225,7 @@ func (p *Pages) logsTail(w http.ResponseWriter, r *http.Request) {
 	o := p.tail
 	start := o.now()
 	cursor := parseLastEventID(r.Header.Get("Last-Event-ID"))
-	if cursor <= 0 {
+	if cursor <= 0 || cursor > start.UnixNano() { // absent, or a future id that would hide every line
 		cursor = start.Add(-tailStart).UnixNano()
 	}
 	rc := http.NewResponseController(w)
@@ -306,10 +306,11 @@ func linesEvent(lines []logs.Line, cursor int64) (string, int64) {
 	last := cursor
 	for _, l := range lines {
 		// Since already returns lines after the cursor; this keeps ids
-		// increasing even if it ever clamps the cursor back.
-		if ns, err := strconv.ParseInt(l.NS, 10, 64); err == nil && ns > last {
+		// increasing even if it ever clamps the cursor back. Lines sharing
+		// a timestamp all pass: each is compared with the batch's cursor.
+		if ns, err := strconv.ParseInt(l.NS, 10, 64); err == nil && ns > cursor {
 			fresh = append(fresh, l)
-			last = ns
+			last = max(last, ns)
 		}
 	}
 	if len(fresh) == 0 {
@@ -327,7 +328,7 @@ func statusEvent(state, reason string) string {
 	return "event: status\ndata: " + string(data) + "\n\n"
 }
 
-// sseWriter writes and flushes event-stream chunks, each write bounded by its
+// sseWriter writes and flushes event-stream chunks, each send bounded by its
 // own deadline.
 type sseWriter struct {
 	w  io.Writer
@@ -343,5 +344,9 @@ func (s sseWriter) send(chunks ...string) bool {
 			return false
 		}
 	}
-	return s.rc.Flush() == nil
+	ok := s.rc.Flush() == nil
+	// Lifted again between sends, so a stale deadline can't break the next
+	// write or the stream's final chunk.
+	_ = s.rc.SetWriteDeadline(time.Time{})
+	return ok
 }
