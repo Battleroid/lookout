@@ -68,7 +68,14 @@ func TestChartQueriesConstant(t *testing.T) {
 			t.Errorf("grafana format %s must have exactly one %%s: %s", k, g)
 		}
 	}
-	if len(graf) != len(fetch) {
-		t.Errorf("fetch and grafana constants differ in number")
+	for k := range fetch {
+		if _, ok := graf[k]; !ok {
+			t.Errorf("fetch query %s has no Grafana format", k)
+		}
+	}
+	for k := range graf {
+		if _, ok := fetch[k]; !ok {
+			t.Errorf("Grafana format %s has no fetch query", k)
+		}
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -338,5 +339,131 @@ func TestChartCanceledCallerGetsError(t *testing.T) {
 	_, problems := newReader(t, f).ContainerCharts(ctx, inventory.Container{Name: "web"}, cw)
 	if len(problems) != 4 {
 		t.Fatalf("problems %v", problems)
+	}
+}
+
+// rangeBlockProm blocks every range query until release closes, counting how many
+// run at once.
+type rangeBlockProm struct {
+	*fakeProm
+	release   chan struct{}
+	cur, peak atomic.Int64
+	started   atomic.Int64
+}
+
+func (b *rangeBlockProm) QueryRange(ctx context.Context, q string, s, e time.Time, st time.Duration) (prom.Matrix, error) {
+	n := b.cur.Add(1)
+	defer b.cur.Add(-1)
+	for {
+		p := b.peak.Load()
+		if n <= p || b.peak.CompareAndSwap(p, n) {
+			break
+		}
+	}
+	b.started.Add(1)
+	select {
+	case <-b.release:
+	case <-ctx.Done():
+		return prom.Matrix{}, ctx.Err()
+	}
+	return b.fakeProm.QueryRange(ctx, q, s, e, st)
+}
+
+func TestChartFetchesAreBounded(t *testing.T) {
+	b := &rangeBlockProm{fakeProm: newFake(), release: make(chan struct{})}
+	r, err := New(b, "", fixed, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const callers = 20
+	var wg sync.WaitGroup
+	var bad atomic.Int64
+	for i := range callers {
+		w := Window{From: cw.From, To: cw.To.Add(time.Duration(i) * time.Minute), Step: time.Minute}
+		wg.Go(func() {
+			cs, problems := r.ContainerCharts(context.Background(), inventory.Container{Name: "web"}, w)
+			if len(cs)+len(problems) == 0 {
+				bad.Add(1)
+			}
+		})
+	}
+	// Wait until the detached fetches are saturated and the rest are running bound to their callers.
+	deadline := time.Now().Add(5 * time.Second)
+	for b.started.Load() < callers*6 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+		r.rmu.Lock()
+		n, d := len(r.ranges), r.detached
+		r.rmu.Unlock()
+		if n > rangeCacheMax || d > maxDetached {
+			t.Fatalf("entries %d detached %d", n, d)
+		}
+	}
+	r.rmu.Lock()
+	d := r.detached
+	r.rmu.Unlock()
+	if d != maxDetached {
+		t.Fatalf("detached %d, want %d", d, maxDetached)
+	}
+	close(b.release)
+	wg.Wait()
+	if bad.Load() != 0 {
+		t.Fatalf("%d callers got neither charts nor problems", bad.Load())
+	}
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		r.rmu.Lock()
+		d = r.detached
+		n := len(r.ranges)
+		r.rmu.Unlock()
+		if d == 0 && b.cur.Load() == 0 {
+			if n > rangeCacheMax {
+				t.Fatalf("%d entries", n)
+			}
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if b.cur.Load() != 0 || r.detached != 0 {
+		t.Fatalf("leak: running %d detached %d", b.cur.Load(), r.detached)
+	}
+}
+
+func TestChartFullCacheFallsBackToCallerContext(t *testing.T) {
+	b := &rangeBlockProm{fakeProm: newFake(), release: make(chan struct{})}
+	r, _ := New(b, "", fixed, nil)
+	for i := range maxDetached {
+		w := Window{From: cw.From, To: cw.To.Add(time.Duration(i) * time.Minute), Step: time.Minute}
+		go r.ContainerCharts(context.Background(), inventory.Container{Name: "web"}, w)
+	}
+	for b.started.Load() < maxDetached {
+		time.Sleep(time.Millisecond)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	w := Window{From: cw.From, To: cw.To.Add(time.Hour), Step: time.Minute}
+	_, problems := r.ContainerCharts(ctx, inventory.Container{Name: "web"}, w)
+	if len(problems) != 4 {
+		t.Fatalf("problems %v", problems)
+	}
+	r.rmu.Lock()
+	n := len(r.ranges)
+	r.rmu.Unlock()
+	if n > maxDetached {
+		t.Fatalf("uncached query was cached: %d entries", n)
+	}
+	close(b.release)
+}
+
+func TestChartPointsClamped(t *testing.T) {
+	f := newFake()
+	vals := make([]float64, 1000)
+	for i := range vals {
+		vals[i] = float64(i)
+	}
+	f.ranges[chartCPU] = []prom.Series{mser(vals, "name", "web")}
+	cs, _ := newReader(t, f).StackCharts(context.Background(), stack("web"), cw)
+	p := chartByID(t, cs, "cpu").Series[0].Points
+	if len(p) != 241 || p[len(p)-1][1] != 999 || p[0][1] != 759 {
+		t.Fatalf("%d points, first %v last %v", len(p), p[0], p[len(p)-1])
 	}
 }

@@ -16,6 +16,8 @@ import (
 const (
 	maxChartSeries = 4
 	rangeCacheMax  = 64
+	maxDetached    = 8   // detached range fetches in flight at once
+	maxPoints      = 241 // points a series may carry, whatever Prometheus returns
 	allProblem     = "metrics unavailable"
 )
 
@@ -281,6 +283,9 @@ func pointsOf(m map[int64]float64) [][2]float64 {
 		ts = append(ts, t)
 	}
 	sort.Slice(ts, func(i, j int) bool { return ts[i] < ts[j] })
+	if len(ts) > maxPoints {
+		ts = ts[len(ts)-maxPoints:] // drop the oldest
+	}
 	out := make([][2]float64, 0, len(ts))
 	for _, t := range ts {
 		if v := m[t]; finite(v) {
@@ -319,12 +324,18 @@ func (r *Reader) rangeCached(ctx context.Context, q string, w Window) (prom.Matr
 		e = nil
 	}
 	if e == nil {
-		e = &rangeEntry{done: make(chan struct{})}
 		if r.ranges == nil {
 			r.ranges = map[rangeKey]*rangeEntry{}
 		}
 		r.evictRanges()
+		if len(r.ranges) >= rangeCacheMax || r.detached >= maxDetached {
+			// No room to cache or detach: run bound to this caller, uncached.
+			r.rmu.Unlock()
+			return r.queryRange(ctx, q, from, to, w.Step)
+		}
+		e = &rangeEntry{done: make(chan struct{})}
 		r.ranges[key] = e
+		r.detached++
 		go r.fetchRange(context.WithoutCancel(ctx), e, q, from, to, w.Step)
 	}
 	r.rmu.Unlock()
@@ -373,15 +384,24 @@ func (r *Reader) evictRanges() {
 }
 
 func (r *Reader) fetchRange(parent context.Context, e *rangeEntry, q string, from, to time.Time, step time.Duration) {
+	e.mat, e.err = r.queryRange(parent, q, from, to, step)
+	e.at = r.now()
+	r.rmu.Lock()
+	r.detached--
+	r.rmu.Unlock()
+	close(e.done)
+}
+
+// queryRange runs one range query with the fetch timeout, turning a panic
+// into a failed call.
+func (r *Reader) queryRange(parent context.Context, q string, from, to time.Time, step time.Duration) (mat prom.Matrix, err error) {
 	ctx, cancel := context.WithTimeout(parent, fetchTimeout)
 	defer cancel()
 	defer func() {
 		if recover() != nil {
 			r.log.Error("readings query panicked", slog.String("group", chartQueryPanicLabel))
-			e.mat, e.err = prom.Matrix{}, errPanic
+			mat, err = prom.Matrix{}, errPanic
 		}
-		e.at = r.now()
-		close(e.done)
 	}()
-	e.mat, e.err = r.p.QueryRange(ctx, q, from, to, step)
+	return r.p.QueryRange(ctx, q, from, to, step)
 }

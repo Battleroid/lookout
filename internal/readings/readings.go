@@ -92,8 +92,9 @@ type Reader struct {
 	have    bool
 	flight  *flight
 
-	rmu    sync.Mutex // guards ranges, the chart range cache (charts.go)
-	ranges map[rangeKey]*rangeEntry
+	rmu      sync.Mutex // guards ranges, the chart range cache (charts.go)
+	ranges   map[rangeKey]*rangeEntry
+	detached int // in-flight detached range fetches
 }
 
 type flight struct {
