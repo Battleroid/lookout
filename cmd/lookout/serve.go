@@ -47,9 +47,11 @@ func serve(ctx context.Context, getenv func(string) string, stderr io.Writer, re
 	if err != nil {
 		return err
 	}
-	// Background work stops when serve returns; the database closes only
+	// Background work stops when serve returns, so after both servers have
+	// shut down: the signal in ctx must not stop it while requests are still
+	// being answered (they start background work). The database closes only
 	// after its final flush, so the order of these defers matters.
-	runCtx, stopRun := context.WithCancel(ctx)
+	runCtx, stopRun := context.WithCancel(context.WithoutCancel(ctx))
 	var runWG sync.WaitGroup
 	defer func() {
 		stopRun()

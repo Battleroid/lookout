@@ -51,8 +51,10 @@ type Service struct {
 	oidc     *oidcFlow // nil when SSO is not configured
 	invites  Invites   // noInvites until SetInvites
 
-	resetSem chan struct{} // bounds the background password-reset work
-	resetWG  sync.WaitGroup
+	resetMu      sync.Mutex     // guards resetClosing, the semaphore and resetWG.Add
+	resetSem     chan struct{}  // bounds the background password-reset work
+	resetWG      sync.WaitGroup // in-flight reset work
+	resetClosing bool           // Run is shutting down: no new reset work
 
 	setupMu sync.Mutex // serializes writes and removal of the setup token file
 
@@ -162,6 +164,9 @@ func (s *Service) Run(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
+			s.resetMu.Lock()
+			s.resetClosing = true
+			s.resetMu.Unlock()
 			s.resetWG.Wait() // reset mail still being made
 			if err := s.sessions.Flush(context.WithoutCancel(ctx)); err != nil {
 				s.d.Log.Warn("session flush", "err", err)

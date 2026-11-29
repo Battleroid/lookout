@@ -78,13 +78,21 @@ func (s *Service) forgotSubmit(w http.ResponseWriter, r *http.Request) {
 // at a time, and is dropped with a log line when they are busy. Run's
 // shutdown waits for it.
 func (s *Service) startReset(ctx context.Context, actor Actor, email string) {
+	s.resetMu.Lock()
+	if s.resetClosing {
+		s.resetMu.Unlock()
+		s.d.Log.WarnContext(ctx, "password reset work dropped: shutting down")
+		return
+	}
 	select {
 	case s.resetSem <- struct{}{}:
 	default:
+		s.resetMu.Unlock()
 		s.d.Log.WarnContext(ctx, "password reset work dropped: too many in flight")
 		return
 	}
 	s.resetWG.Add(1)
+	s.resetMu.Unlock()
 	bg, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second) // keeps the client address
 	go func() {
 		defer func() { cancel(); <-s.resetSem; s.resetWG.Done() }()

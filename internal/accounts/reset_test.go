@@ -435,3 +435,29 @@ func TestRevokeResetChallenges(t *testing.T) {
 		t.Errorf("link after the revoke: %d", res.StatusCode)
 	}
 }
+
+// Once Run is shutting down, a forgot request gets its answer and no work
+// starts: nothing is mailed, nothing panics.
+func TestForgotAfterRunStops(t *testing.T) {
+	f := &mail.Fake{}
+	logs := &testutil.LogBuffer{}
+	s := resetServer(t, testutil.WithMail(f), testutil.LogTo(logs))
+	createUser(t, s, "ann", "ann@example.com", auth.RoleReader)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); s.App.Accounts().Run(ctx) }()
+	cancel()
+	<-done
+
+	res, body := forgot(t, s, s.Client(), "ann@example.com")
+	if res.StatusCode != http.StatusOK || !strings.Contains(body, "a reset link is on its way") {
+		t.Fatalf("answer: %d", res.StatusCode)
+	}
+	if n := len(f.Sent()); n != 0 {
+		t.Errorf("%d mails after shutdown began", n)
+	}
+	if !strings.Contains(logs.String(), "password reset work dropped: shutting down") {
+		t.Error("the dropped work wasn't logged")
+	}
+}
