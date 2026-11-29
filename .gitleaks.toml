@@ -1,0 +1,12 @@
+# gitleaks: the default rules, plus one allowlist entry for a test fixture.
+# The Go tests use a fixed, obviously fake 32-byte LOOKOUT_SECRET_KEY,
+# "0123456789abcdef" twice, which the generic-api-key rule matches by name.
+# Allowing the exact value (not a path or commit) keeps working across squash
+# merges and still catches any real secret in the same files.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "fake test fixture key"
+regexTarget = "match"
+regexes = ['''0123456789abcdef0123456789abcdef''']
