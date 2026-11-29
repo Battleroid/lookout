@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -41,6 +42,8 @@ type fakeLoki struct {
 	polls    atomic.Int32 // QueryRangeForward calls: tail polls
 	fetches  atomic.Int32 // QueryRange calls
 	matrixes atomic.Int32
+	rate     float64 // the newest error-rate point QueryMatrix returns
+	matErr   error
 }
 
 func (f *fakeLoki) add(container string, at time.Time, line string) {
@@ -102,9 +105,15 @@ func (f *fakeLoki) QueryRangeForward(_ context.Context, q string, _, end time.Ti
 	return f.result(q, end, limit)
 }
 
-func (f *fakeLoki) QueryMatrix(context.Context, string, time.Time, time.Time, time.Duration) (loki.Matrix, error) {
+func (f *fakeLoki) QueryMatrix(_ context.Context, _ string, start, _ time.Time, _ time.Duration) (loki.Matrix, error) {
 	f.matrixes.Add(1)
-	return loki.Matrix{}, nil
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.matErr != nil {
+		return loki.Matrix{}, f.matErr
+	}
+	pt := loki.Point{T: start.Add(59 * time.Minute), V: f.rate}
+	return loki.Matrix{Series: []loki.MatrixSeries{{Points: []loki.Point{pt}}}}, nil
 }
 
 // fakeClock fires After channels only when the test advances it. Every After
@@ -931,4 +940,60 @@ func TestTailEndsOnShutdown(t *testing.T) {
 		t.Error("stream still open after shutdown")
 	}
 	waitActive(t, e.p, 0)
+}
+
+func TestStackLogsPanel(t *testing.T) {
+	e := newLogsEnv(t, true, nil)
+	body := apiGet(e.h, "/stacks/shop", "").Body.String()
+	for _, want := range []string{`id="panel-logs"`, `id="tab-logs"`, `data-logx`, `data-grafana-base=""`, `data-trange`, `data-logs-live`, `data-logs-notice`, `js/logs.js`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("page lacks %q", want)
+		}
+	}
+	if strings.Contains(body, "Open in Grafana") {
+		t.Errorf("grafana link without Grafana")
+	}
+	if i, j := strings.Index(body, `id="tab-containers"`), strings.Index(body, `id="tab-logs"`); i > j || j > strings.Index(body, `id="tab-networks"`) {
+		t.Errorf("tab order wrong")
+	}
+
+	links, err := grafana.New("https://grafana.example.com/g")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body = apiGet(newLogsEnv(t, true, links).h, "/stacks/shop", "").Body.String()
+	for _, want := range []string{`data-grafana-base="https://grafana.example.com/g"`, "Open in Grafana Explore", `rel="noopener noreferrer"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("grafana page lacks %q", want)
+		}
+	}
+
+	body = apiGet(e.h, "/stacks/_unmanaged", "").Body.String()
+	if strings.Contains(body, "panel-logs") || strings.Contains(body, "Log errors") {
+		t.Errorf("_unmanaged has a Logs tab or tile")
+	}
+}
+
+func TestStackErrorRateTile(t *testing.T) {
+	tile := regexp.MustCompile(`(?s)Log errors / min</div>\s*<div class="pb-tile__value">([^<]*)</div>`)
+	value := func(e *logsEnv) string {
+		m := tile.FindStringSubmatch(apiGet(e.h, "/stacks/shop", "").Body.String())
+		if m == nil {
+			t.Fatal("no Log errors tile")
+		}
+		return m[1]
+	}
+	e := newLogsEnv(t, true, nil)
+	e.loki.rate = 7
+	if got := value(e); got != "7" {
+		t.Errorf("tile = %q, want 7", got)
+	}
+	d := newLogsEnv(t, true, nil)
+	d.loki.matErr = errors.New("loki: down")
+	if got := value(d); got != "—" {
+		t.Errorf("down tile = %q", got)
+	}
+	if got := value(newLogsEnv(t, false, nil)); got != "—" {
+		t.Errorf("unconfigured tile = %q", got)
+	}
 }

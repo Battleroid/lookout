@@ -13,6 +13,10 @@ type stackView struct {
 	StackPage
 	Crumbs []Crumb
 	Down   []DownSource
+	// Logs is whether the page has a Logs tab: every stack but _unmanaged.
+	Logs bool
+	// GrafanaBase is the Grafana base URL for the logs island, "" without Grafana.
+	GrafanaBase string
 }
 
 // containerView is the container template's data: the page and its frame.

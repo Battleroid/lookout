@@ -60,6 +60,15 @@ func New(base string) (*Links, error) {
 	return &Links{base: &c}, nil
 }
 
+// Base is the Grafana base URL, without a trailing slash, or "" when Grafana
+// is not configured.
+func (l *Links) Base() string {
+	if l == nil {
+		return ""
+	}
+	return l.base.String()
+}
+
 type pane struct {
 	Datasource string      `json:"datasource"`
 	Queries    []paneQuery `json:"queries"`

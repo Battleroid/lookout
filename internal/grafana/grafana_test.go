@@ -123,3 +123,17 @@ func TestBaseURL(t *testing.T) {
 		}
 	}
 }
+
+func TestBase(t *testing.T) {
+	var nilLinks *grafana.Links
+	if nilLinks.Base() != "" {
+		t.Errorf("nil Base = %q", nilLinks.Base())
+	}
+	l, err := grafana.New("https://grafana.example.com/g/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := l.Base(); got != "https://grafana.example.com/g" {
+		t.Errorf("Base = %q", got)
+	}
+}

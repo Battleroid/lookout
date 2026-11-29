@@ -268,9 +268,10 @@ func TestStackPagePromDown(t *testing.T) {
 		t.Fatalf("status %d", res.StatusCode)
 	}
 	shop, _ := s.App.Inventory().Snapshot().Stack("shop")
-	// The restarts and req/s tiles, and every container's CPU and memory.
-	if n := strings.Count(body, `<div class="pb-tile__value">—</div>`); n != 2 {
-		t.Errorf("%d dashed tiles, want 2", n)
+	// The restarts and req/s tiles and the log errors tile (Loki is not
+	// configured here), and every container's CPU and memory.
+	if n := strings.Count(body, `<div class="pb-tile__value">—</div>`); n != 3 {
+		t.Errorf("%d dashed tiles, want 3", n)
 	}
 	if n, want := strings.Count(body, `<span class="pb-metric__value">—</span>`), 2*len(shop.Containers); n != want {
 		t.Errorf("%d dashed container metrics, want %d", n, want)

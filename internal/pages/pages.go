@@ -103,9 +103,24 @@ func (p *Pages) stack(w http.ResponseWriter, r *http.Request) {
 			sp.Routes[i].ProbeURL = p.dash(grafana.DashBlackbox, url.Values{"var-target": {"https://" + sp.Routes[i].Host + "/"}})
 		}
 	}
+	hasLogs := name != inventory.UnmanagedStack
+	if hasLogs {
+		sp.Tiles = append(sp.Tiles, p.errorRateTile(r.Context(), name))
+	}
 	p.d.Render.Page(w, r, http.StatusOK, "pages/stack", web.View{Title: name, Path: r.URL.Path, Data: stackView{
 		StackPage: sp, Crumbs: stackCrumbs(name, ""), Down: downSources(snap, rd),
+		Logs: hasLogs, GrafanaBase: p.d.Grafana.Base(),
 	}})
+}
+
+// errorRateTile is the stack's "Log errors / min" tile. It shows a dash when
+// Loki is not configured or does not answer.
+func (p *Pages) errorRateTile(ctx context.Context, stack string) StackTile {
+	t := StackTile{Label: "Log errors / min", Text: "—"}
+	if ser, err := p.d.Logs.ErrorRate(ctx, stack, time.Now()); err == nil {
+		t.Text, t.Series = "", ser
+	}
+	return t
 }
 
 func (p *Pages) container(w http.ResponseWriter, r *http.Request) {

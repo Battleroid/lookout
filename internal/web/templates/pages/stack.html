@@ -10,7 +10,8 @@
 <div class="pb-tabs" role="tablist" aria-label="Stack sections" data-tab-hash>
   <button type="button" class="pb-tab" role="tab" id="tab-overview" aria-selected="true" aria-controls="panel-overview">Overview</button>
   <button type="button" class="pb-tab" role="tab" id="tab-containers" aria-selected="false" aria-controls="panel-containers" tabindex="-1">Containers <span class="pb-count">{{len .Data.Containers}}</span></button>
-  <button type="button" class="pb-tab" role="tab" id="tab-networks" aria-selected="false" aria-controls="panel-networks" tabindex="-1">Networks</button>
+{{if .Data.Logs}}  <button type="button" class="pb-tab" role="tab" id="tab-logs" aria-selected="false" aria-controls="panel-logs" tabindex="-1">Logs</button>
+{{end}}  <button type="button" class="pb-tab" role="tab" id="tab-networks" aria-selected="false" aria-controls="panel-networks" tabindex="-1">Networks</button>
   <button type="button" class="pb-tab" role="tab" id="tab-storage" aria-selected="false" aria-controls="panel-storage" tabindex="-1">Storage</button>
 </div>
 
@@ -77,6 +78,50 @@
   </div>
 {{end}}</div>
 
+{{if .Data.Logs}}<div class="pb-tabpanel pb-stack" role="tabpanel" id="panel-logs" aria-labelledby="tab-logs" data-logs data-stack-name="{{.Data.Stack.Name}}" data-grafana-base="{{.Data.GrafanaBase}}" hidden>
+  <div class="pb-toolbar">
+    <div class="pb-trange" data-trange data-from="now-1h" data-to="now">
+      <div class="pb-btngroup">
+        <button type="button" class="pb-btn pb-btn--icon" data-trange-back aria-label="Earlier" title="Earlier"><span class="pb-icon pb-icon--chevron-right pb-icon--flip"></span></button>
+        <button type="button" class="pb-btn" data-trange-open><span class="pb-icon pb-icon--clock"></span><span class="pb-trange__label">Last 1 hour</span><span class="pb-icon pb-icon--chevron-down"></span></button>
+        <button type="button" class="pb-btn pb-btn--icon" data-trange-fwd aria-label="Later" title="Later"><span class="pb-icon pb-icon--chevron-right"></span></button>
+        <button type="button" class="pb-btn pb-btn--icon" data-trange-zoom aria-label="Zoom out" title="Zoom out"><span class="pb-icon pb-icon--zoom-out"></span></button>
+      </div>
+      <div class="pb-popover pb-trange__pop" role="dialog" aria-label="Time range">
+        <div class="pb-trange__grid">
+          <div class="pb-trange__abs"><h3>absolute range</h3>
+            <div class="pb-field"><label class="pb-field__label" for="logs-range-from">From</label><span class="pb-input"><input data-tr-from spellcheck="false" id="logs-range-from"></span></div>
+            <div class="pb-field"><label class="pb-field__label" for="logs-range-to">To</label><span class="pb-input"><input data-tr-to spellcheck="false" id="logs-range-to"></span></div>
+            <span class="pb-field__help" data-tr-err aria-live="polite"></span>
+            <button type="button" class="pb-btn pb-btn--primary" data-tr-apply>Apply range</button>
+            <div><h3>recently used</h3><div class="pb-trange__recent"></div></div>
+          </div>
+          <div class="pb-trange__quick"><span class="pb-input pb-input--sm"><span class="pb-icon pb-icon--search"></span><input type="search" placeholder="Search ranges" aria-label="Search quick ranges"></span><ul></ul></div>
+        </div>
+      </div>
+    </div>
+    <label class="pb-choice"><span>Live</span><input type="checkbox" role="switch" class="pb-switch" data-logs-live></label>
+  </div>
+  <div data-logs-notice hidden></div>
+  <div class="pb-log pb-logx" data-logx data-tags="container,level" data-max="1000" data-vars="--log-h:360px">
+    <div class="pb-logx__query">
+      <div class="pb-logx__matchers"><span class="pb-logx__brace" aria-hidden="true">{</span><input class="pb-logx__add" placeholder='add label matcher: container="shop-api"' aria-label="Add label matcher" spellcheck="false"><span class="pb-logx__brace" aria-hidden="true">}</span></div>
+      <div class="pb-logx__linefilter">
+        <div class="pb-seg pb-seg--sm" role="radiogroup" aria-label="Line filter" data-logx-op><label title="contains"><input type="radio" name="lxop" value="|=" checked>|=</label><label title="does not contain"><input type="radio" name="lxop" value="!=">!=</label><label title="matches regex"><input type="radio" name="lxop" value="|~">|~</label><label title="does not match regex"><input type="radio" name="lxop" value="!~">!~</label></div>
+        <span class="pb-input pb-input--sm"><span class="pb-icon pb-icon--search"></span><input placeholder="line filter" aria-label="Line filter text" data-logx-line spellcheck="false"></span>
+        <button type="button" class="pb-btn pb-btn--sm" data-logx-labels aria-expanded="false"><span class="pb-icon pb-icon--filter"></span>Labels</button>
+      </div>
+    </div>
+    <div class="pb-logx__browser" hidden aria-label="Label browser"></div>
+    <div class="pb-logx__vol"><div class="pb-logx__bars" aria-hidden="true"></div><div class="pb-logx__volfoot"></div></div>
+    <div class="pb-logx__common"></div>
+    <div class="pb-log__body" role="log" aria-label="Matching log lines"></div>
+    <div class="pb-log__foot"><button type="button" class="pb-btn pb-btn--ghost pb-btn--sm" aria-pressed="false" data-logx-pause><span class="pb-icon pb-icon--pause"></span><span>Pause</span></button><span class="pb-log__live"><span>live</span></span><span data-log-count></span><span class="pb-logx__logql"><code></code></span><button type="button" class="pb-btn pb-btn--ghost pb-btn--sm" data-logx-copy><span class="pb-icon pb-icon--copy"></span><span>Copy LogQL</span></button></div>
+  </div>
+{{if .Data.GrafanaBase}}  <p><a class="pb-link" data-logs-grafana target="_blank" rel="noopener noreferrer" hidden>Open in Grafana Explore</a></p>
+{{end}}  <script type="module" src="{{asset "js/logs.js"}}"></script>
+</div>
+{{end}}
 <div class="pb-tabpanel pb-stack" role="tabpanel" id="panel-networks" aria-labelledby="tab-networks" hidden>
 {{range $n := .Data.Networks}}  <div class="pb-card pb-stack pb-stack--sm">
     <div class="pb-card__head">
