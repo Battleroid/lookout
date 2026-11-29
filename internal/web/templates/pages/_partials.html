@@ -18,8 +18,11 @@ scripts. Sparkline paths are plain strings in d="" (the "spark" func).
 {{/* spark.metric: (dict "Value" "1.5 GiB" "Series" $series). The sparkline is left out when the series has no line. */}}
 {{define "spark.metric"}}<span class="pb-metric pb-metric--sm"><span class="pb-metric__value">{{.Value}}</span>{{with spark .Series 64 20}}<svg class="pb-spark pb-spark--sm" width="64" height="20" viewBox="0 0 64 20" aria-hidden="true"><path d="{{.}}"/></svg>{{end}}</span>{{end}}
 
+{{/* notice: a pages.Notice, as a warning. */}}
+{{define "notice"}}<div class="pb-notice" data-status="warn" role="status"><span class="pb-icon pb-icon--status-warn" aria-hidden="true"></span><p class="pb-notice__title">{{.Title}}</p><p class="pb-notice__body">{{.Body}}</p></div>{{end}}
+
 {{/* sources.notice: the []inventory.SourceStatus that are down; nothing when empty. */}}
-{{define "sources.notice"}}{{if .}}<div class="pb-notice" data-status="down" role="alert"><span class="pb-icon pb-icon--status-down" aria-hidden="true"></span><p class="pb-notice__title">Some sources are down.</p><p class="pb-notice__body">{{range $i, $s := .}}{{if $i}}; {{end}}{{$s.Name}}: {{$s.Error}}{{end}}</p></div>{{end}}{{end}}
+{{define "sources.notice"}}{{if .}}<div class="pb-notice" data-status="down" role="alert"><span class="pb-icon pb-icon--status-down" aria-hidden="true"></span><p class="pb-notice__title">Some sources are down.</p><p class="pb-notice__body">{{range $i, $s := .}}{{if $i}}; {{end}}{{$s.Name}}: {{$s.Error}}{{if eq $s.Name "docker"}} (container data may be stale){{end}}{{end}}</p></div>{{end}}{{end}}
 
 {{/* crumbs: a []pages.Crumb; the last has no Href and is the current page. */}}
 {{define "crumbs"}}<nav class="pb-crumbs" aria-label="Breadcrumb"><ol>{{range .}}<li>{{if .Href}}<a href="{{.Href}}">{{.Label}}</a>{{else}}<span aria-current="page">{{.Label}}</span>{{end}}</li>{{end}}</ol></nav>{{end}}

@@ -3,7 +3,7 @@
   <div class="pb-pagehead__actions"><span class="pb-mono">Updated {{template "reltime" .Data.BuiltAt}}</span></div>
 </header>
 {{template "sources.notice" .Data.Down}}
-{{range .Data.Notices}}<div class="pb-notice" data-status="warn" role="status"><span class="pb-icon pb-icon--status-warn" aria-hidden="true"></span><p class="pb-notice__title">{{.Title}}</p><p class="pb-notice__body">{{.Body}}</p></div>
+{{range .Data.Notices}}{{template "notice" .}}
 {{end}}
 <div class="pb-dash">
 {{range $t := .Data.Tiles}}  <div class="pb-tile" data-span="4">
@@ -14,7 +14,7 @@
 {{end}}
   <section class="pb-dash__panel" data-span="6">
     <div class="pb-dash__head"><h3>Pools</h3></div>
-{{range .Data.Pools}}    <div class="pb-storage pb-storage--compact">
+{{range .Data.Pools}}    <div class="pb-storage pb-storage--compact" data-storage>
       <div class="pb-storage__head">
         <span class="pb-storage__name">{{.Name}}</span>
         {{if .Healthy}}<span class="pb-badge" data-status="ok"><span class="pb-icon"></span>{{.Health}}</span>{{else}}<span class="pb-badge" data-status="down"><span class="pb-icon"></span>{{.Health}}</span>{{end}}

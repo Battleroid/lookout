@@ -158,10 +158,10 @@ func TestStackViewDegraded(t *testing.T) {
 	if len(sp.Tiles[2].Series.Points) != 0 {
 		t.Errorf("requests series without readings: %v", sp.Tiles[2].Series.Points)
 	}
-	if len(sp.Notices) != 2 || !strings.Contains(sp.Notices[0].Body, "stale") || sp.Notices[1].Title != "Metrics unavailable" {
+	if len(sp.Notices) != 1 || sp.Notices[0].Title != "Metrics unavailable" {
 		t.Errorf("notices = %+v", sp.Notices)
 	}
-	if sp, _ = pages.StackView(snap, readings.Readings{Disabled: true}, "wiki"); len(sp.Notices) != 2 || !strings.Contains(sp.Notices[1].Title, "not configured") {
+	if sp, _ = pages.StackView(snap, readings.Readings{Disabled: true}, "wiki"); len(sp.Notices) != 1 || !strings.Contains(sp.Notices[0].Title, "not configured") {
 		t.Errorf("disabled notices = %+v", sp.Notices)
 	}
 }
@@ -317,5 +317,161 @@ func TestPagesEscapeText(t *testing.T) {
 	}
 	if body := get(rt, "/stacks/shop").Body.String(); strings.Count(body, "&lt;script&gt;") < 2 {
 		t.Errorf("stack page: description and alert not both shown escaped")
+	}
+}
+
+func TestRouteLink(t *testing.T) {
+	snap := inventory.Snapshot{BuiltAt: time.Now(), Stacks: []inventory.Stack{{Name: "shop", Routes: []inventory.Route{
+		{FQDN: "shop.example.com", Path: "@evil.example"},
+		{FQDN: "shop.example.com", Path: "/a@b"},
+		{FQDN: "shop.example.com", Path: "x"},
+		{FQDN: "*.example.com", Path: "/"},
+		{FQDN: "host:8443", Path: "/"},
+		{FQDN: "u@shop.example.com", Path: "/"},
+		{FQDN: "", Path: "/"},
+		{FQDN: "shop.example.com", Path: "/docs"},
+		{FQDN: "Shop.Example.com", Path: ""},
+	}}}}
+	sp, _ := pages.StackView(snap, readings.Readings{}, "shop")
+	want := []string{"", "", "", "", "", "", "", "https://shop.example.com/docs", "https://shop.example.com"}
+	for i, w := range want {
+		if sp.Routes[i].Link != w {
+			t.Errorf("route %d (%q %q): link %q, want %q", i, sp.Routes[i].FQDN, sp.Routes[i].Path, sp.Routes[i].Link, w)
+		}
+	}
+	body := get(newRouter(t, snap, true), "/stacks/shop").Body.String()
+	if strings.Contains(body, "evil.example\"") || strings.Contains(body, `href="https://*`) || strings.Contains(body, "host:8443\"") {
+		t.Errorf("unsafe route rendered as a link")
+	}
+}
+
+func storageSnap() inventory.Snapshot {
+	i64 := func(v int64) *int64 { return &v }
+	return inventory.Snapshot{BuiltAt: time.Now(), Stacks: []inventory.Stack{
+		{
+			Name:       "shop",
+			Containers: []inventory.Container{{Name: "shop-api", State: "running"}},
+			Networks: []inventory.NetworkRef{
+				{Name: "proxy", Driver: "bridge", Shared: true, Subnets: []string{"192.0.2.0/24"}, Members: []inventory.NetMember{
+					{Container: "shop-api", Stack: "shop", IP: "192.0.2.2"},
+					{Container: "wiki-web", Stack: "wiki", IP: "192.0.2.3"},
+					{Container: "loose-one", IP: "192.0.2.4"},
+				}},
+				{Name: "shop_default", Driver: "bridge", Internal: true, Members: []inventory.NetMember{{Container: "shop-api", Stack: "shop"}}},
+			},
+			Mounts: []inventory.MountRef{
+				{Container: "shop-api", Type: "bind", Source: "/srv/appdata/shop/db", Destination: "/var/lib/db", RW: true, Volume: "db", Dataset: "tank/appdata/shop/db", UsedBytes: i64(100)},
+				{Container: "shop-api", Type: "bind", Source: "/srv/appdata/shop/cfg", Destination: "/etc/shop", Dataset: "tank/appdata/shop/cfg", Inferred: true},
+				{Container: "shop-api", Type: "bind", Source: "/etc/localtime", Destination: "/etc/localtime"},
+				{Container: "shop-api", Type: "volume", Source: "shop_cache", Destination: "/cache", RW: true},
+				{Container: "shop-api", Type: "tmpfs", Destination: "/tmp", RW: true},
+				{Source: "/srv/data/media", DataMount: true, ReadOnly: true, Dataset: "tank/media"},
+			},
+			Volumes: []inventory.Volume{
+				{Name: "db", Dataset: "tank/appdata/shop/db", Path: "/srv/appdata/shop/db", QuotaBytes: 1000},
+				{Name: "spare", Path: "/srv/appdata/shop/spare"},
+				{Name: "ds-only", Dataset: "tank/appdata/shop/other"},
+			},
+		},
+		{Name: "wiki"},
+	}, Unmanaged: []inventory.Container{{Name: "loose-one", State: "running"}}}
+}
+
+func TestNetworkRows(t *testing.T) {
+	sp, _ := pages.StackView(storageSnap(), readings.Readings{}, "shop")
+	if len(sp.Networks) != 2 || sp.Networks[0].Name != "shop_default" || sp.Networks[1].Name != "proxy" {
+		t.Fatalf("networks = %+v", sp.Networks)
+	}
+	if len(sp.Networks[0].External) != 0 {
+		t.Errorf("own network external = %+v", sp.Networks[0].External)
+	}
+	ext := sp.Networks[1].External
+	if len(ext) != 2 || ext[0].Container != "wiki-web" || ext[1].Container != "loose-one" || ext[1].Stack != "" {
+		t.Errorf("external = %+v", ext)
+	}
+	if !sp.Networks[1].Own(inventory.NetMember{Container: "shop-api", Stack: "shop"}) || sp.Networks[1].Own(ext[1]) {
+		t.Errorf("Own is wrong")
+	}
+}
+
+func TestStorageRows(t *testing.T) {
+	r := readings.Readings{Datasets: map[string]readings.DatasetReading{
+		"tank/appdata/shop/db": {Used: fp(250), Quota: fp(500)},
+		"tank/media":           {Used: fp(math.NaN()), Quota: fp(0)},
+	}}
+	sp, _ := pages.StackView(storageSnap(), r, "shop")
+	if len(sp.Storage) != 6 {
+		t.Fatalf("storage = %d rows", len(sp.Storage))
+	}
+	db := sp.Storage[0]
+	if db.Kind != "dataset" || db.Quota == nil || *db.Quota != 500 || db.UsedPct == nil || *db.UsedPct != 50 || *db.Used != 250 {
+		t.Errorf("db (reading quota beats the manifest's 1000, reading used beats 100) = %+v", db)
+	}
+	// Without a reading the manifest quota and the mount's used bytes apply.
+	sp2, _ := pages.StackView(storageSnap(), readings.Readings{}, "shop")
+	if q, p := sp2.Storage[0].Quota, sp2.Storage[0].UsedPct; q == nil || *q != 1000 || p == nil || *p != 10 {
+		t.Errorf("manifest fallback: quota %v pct %v", q, p)
+	}
+	// Over quota clamps.
+	sp3, _ := pages.StackView(storageSnap(), readings.Readings{Datasets: map[string]readings.DatasetReading{"tank/appdata/shop/db": {Used: fp(900), Quota: fp(500)}}}, "shop")
+	if p := sp3.Storage[0].UsedPct; p == nil || *p != 100 {
+		t.Errorf("clamp: %v", p)
+	}
+	cfg := sp.Storage[1]
+	if cfg.Kind != "dataset" || cfg.Quota != nil || cfg.UsedPct != nil {
+		t.Errorf("no quota: %+v", cfg)
+	}
+	if k := sp.Storage[2].Kind; k != "bind" {
+		t.Errorf("bind kind = %q", k)
+	}
+	if v := sp.Storage[3]; v.Kind != "volume" || v.Dataset != "" || v.Quota != nil {
+		t.Errorf("volume = %+v", v)
+	}
+	if k := sp.Storage[4].Kind; k != "tmpfs" {
+		t.Errorf("tmpfs kind = %q", k)
+	}
+	if d := sp.Storage[5]; d.Kind != "data" || d.Quota != nil || d.Used != nil {
+		t.Errorf("data mount (zero quota, NaN used ignored) = %+v", d)
+	}
+	var names []string
+	for _, v := range sp.Volumes {
+		names = append(names, v.Name)
+	}
+	if strings.Join(names, ",") != "spare,ds-only" {
+		t.Errorf("unmounted volumes = %v", names)
+	}
+}
+
+func TestStackPageNetworksStorageRender(t *testing.T) {
+	snap := storageSnap()
+	snap.Sources = []inventory.SourceStatus{{Name: inventory.NameDocker, State: inventory.StateDown, Error: "unreachable"}}
+	body := get(newRouter(t, snap, true), "/stacks/shop").Body.String()
+	for _, want := range []string{
+		"192.0.2.0/24", `href="/stacks/wiki"`, "unmanaged", "this stack", "internal</span>", ">shared<",
+		`data-vars="--w:10.0%`, "inferred", "Declared volumes not mounted", "spare", `data-storage`,
+		"container data may be stale",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("page lacks %q", want)
+		}
+	}
+	if strings.Contains(body, "style=") {
+		t.Errorf("inline style in the page")
+	}
+	if strings.Contains(body, "Docker is unreachable") || strings.Count(body, "Some sources are down.") != 1 {
+		t.Errorf("docker down is not one notice")
+	}
+	// The /etc/localtime bind has no dataset and no usage: both cells are dashes.
+	var row string
+	for _, tr := range strings.Split(body, "<tr>") {
+		if strings.Contains(tr, "/etc/localtime") && strings.Contains(tr, "<td") {
+			row = tr
+		}
+	}
+	if row == "" || strings.Count(row, "—</td>") < 3 { // container is set; dataset, usage and snapshot are dashes
+		t.Errorf("bind row = %s", row)
+	}
+	if strings.Contains(row, "pb-storage") || strings.Contains(row, "inferred") {
+		t.Errorf("bind row has a bar or pill: %s", row)
 	}
 }

@@ -5,7 +5,7 @@
 {{end}}  <div class="pb-pagehead__actions">{{template "health.badge" .Data.Stack.Health}}{{if .Data.ReadmeURL}} <a class="pb-link" href="{{.Data.ReadmeURL}}" target="_blank" rel="noopener noreferrer">README</a>{{end}}</div>
 </header>
 {{template "sources.notice" .Data.Down}}
-{{range .Data.Notices}}<div class="pb-notice" data-status="warn" role="status"><span class="pb-icon pb-icon--status-warn" aria-hidden="true"></span><p class="pb-notice__title">{{.Title}}</p><p class="pb-notice__body">{{.Body}}</p></div>
+{{range .Data.Notices}}{{template "notice" .}}
 {{end}}
 <div class="pb-tabs" role="tablist" aria-label="Stack sections" data-tab-hash>
   <button type="button" class="pb-tab" role="tab" id="tab-overview" aria-selected="true" aria-controls="panel-overview">Overview</button>
@@ -28,7 +28,7 @@
         <thead><tr><th>Host</th><th>Path</th><th>Upstream</th><th>Exposure</th><th>Source</th><th>Probe</th><th class="pb-num">Req/s</th></tr></thead>
         <tbody>
 {{range .Data.Routes}}          <tr>
-            <td class="pb-table__name"><a class="pb-link" href="https://{{.FQDN}}{{.Path}}" target="_blank" rel="noopener noreferrer">{{.FQDN}}</a></td>
+            <td class="pb-table__name">{{if .Link}}<a class="pb-link" href="{{.Link}}" target="_blank" rel="noopener noreferrer">{{.FQDN}}</a>{{else}}<span class="pb-mono">{{.FQDN}}</span>{{end}}</td>
             <td class="pb-mono">{{.Path}}</td>
             <td class="pb-mono">{{if .Target}}{{.Target}}{{else}}—{{end}}</td>
             <td>{{template "exposure.pill" .Exposure}}</td>
@@ -78,20 +78,73 @@
 {{end}}</div>
 
 <div class="pb-tabpanel" role="tabpanel" id="panel-networks" aria-labelledby="tab-networks" hidden>
-  <div class="pb-card">
-    <div class="pb-empty pb-empty--compact">
-      <h3 class="pb-empty__title">Networks</h3>
-      <p class="pb-empty__body">Network details are not shown yet.</p>
+{{range $n := .Data.Networks}}  <div class="pb-card">
+    <div class="pb-card__head">
+      <h3 class="pb-card__title pb-mono">{{.Name}}</h3>
+      {{if .Internal}}<span class="pb-pill">internal</span>{{end}}{{if .Shared}} <span class="pb-badge" data-status="info"><span class="pb-icon"></span>shared</span>{{end}}
+    </div>
+    <dl class="pb-dl pb-dl--grid">
+      <div><dt>Driver</dt><dd class="pb-mono">{{if .Driver}}{{.Driver}}{{else}}—{{end}}</dd></div>
+      <div><dt>Subnets</dt><dd class="pb-mono">{{if .Subnets}}{{range $i, $sn := .Subnets}}{{if $i}}, {{end}}{{$sn}}{{end}}{{else}}—{{end}}</dd></div>
+    </dl>
+    <div class="pb-tablewrap">
+      <div class="pb-tablescroll" data-stack>
+        <table class="pb-table pb-table--compact">
+          <thead><tr><th>Container</th><th>Stack</th><th>IP</th></tr></thead>
+          <tbody>
+{{range .Members}}            <tr>
+              <td class="pb-table__name">{{.Container}}</td>
+              <td>{{if $n.Own .}}this stack{{else if .Stack}}<a class="pb-link" href="/stacks/{{.Stack}}">{{.Stack}}</a>{{else}}unmanaged{{end}}</td>
+              <td class="pb-mono">{{if .IP}}{{.IP}}{{else}}—{{end}}</td>
+            </tr>
+{{end}}          </tbody>
+        </table>
+      </div>
     </div>
   </div>
-</div>
+{{else}}  <div class="pb-card">
+    <div class="pb-empty pb-empty--compact">
+      <h3 class="pb-empty__title">No networks</h3>
+      <p class="pb-empty__body">No containers of this stack are attached to a network.</p>
+    </div>
+  </div>
+{{end}}</div>
 
 <div class="pb-tabpanel" role="tabpanel" id="panel-storage" aria-labelledby="tab-storage" hidden>
-  <div class="pb-card">
-    <div class="pb-empty pb-empty--compact">
-      <h3 class="pb-empty__title">Storage</h3>
-      <p class="pb-empty__body">Storage details are not shown yet.</p>
+{{if .Data.Storage}}  <div class="pb-tablewrap">
+    <div class="pb-tablescroll" data-stack>
+      <table class="pb-table pb-table--compact">
+        <thead><tr><th>Container</th><th>Destination</th><th>Source</th><th>Mode</th><th>Dataset</th><th>Usage</th><th>Snapshot</th></tr></thead>
+        <tbody>
+{{range .Data.Storage}}          <tr>
+            <td>{{if .Container}}{{.Container}}{{else}}—{{end}}</td>
+            <td class="pb-mono">{{if .Destination}}{{.Destination}}{{else}}—{{end}}</td>
+            <td class="pb-mono"><span class="pb-midtrunc pb-midtrunc--mono" data-midtrunc data-keep="24" title="{{.Source}}">{{.Source}}</span></td>
+            <td>{{if or .ReadOnly (not .RW)}}<span class="pb-pill">ro</span>{{else}}<span class="pb-pill">rw</span>{{end}}</td>
+            <td class="pb-mono">{{if .Dataset}}{{.Dataset}}{{if .Inferred}} <span class="pb-pill">inferred</span>{{end}}{{else}}—{{end}}</td>
+            <td>{{if and .Quota .UsedPct}}<div class="pb-storage pb-storage--compact" data-storage>
+              <div class="pb-storage__bar pb-storage__bar--joined" role="img" aria-label="{{num .UsedPct}}% of quota used">
+                <span data-key="used" data-vars="--w:{{.Width}}%;--c:var(--chart-1)"></span>
+              </div>
+              <p class="pb-mono">{{bytes .Used}} / {{bytes .Quota}}</p>
+            </div>{{else if .Quota}}<span class="pb-mono">— / {{bytes .Quota}}</span>{{else if .Used}}<span class="pb-mono">{{bytes .Used}} used</span>{{else}}—{{end}}</td>
+            <td>{{if .NewestSnapshot}}{{template "reltime" .NewestSnapshot}}{{else}}—{{end}}</td>
+          </tr>
+{{end}}        </tbody>
+      </table>
     </div>
   </div>
-</div>
+{{else}}  <div class="pb-card">
+    <div class="pb-empty pb-empty--compact">
+      <h3 class="pb-empty__title">No mounts</h3>
+      <p class="pb-empty__body">No containers of this stack mount storage.</p>
+    </div>
+  </div>
+{{end}}{{if .Data.Volumes}}  <div class="pb-card">
+    <div class="pb-card__head"><h3 class="pb-card__title">Declared volumes not mounted</h3></div>
+    <ul>
+{{range .Data.Volumes}}      <li><span class="pb-mono">{{.Name}}</span>{{if or .Path .Dataset}} <span class="pb-mono">{{if .Path}}{{.Path}}{{else}}{{.Dataset}}{{end}}</span>{{end}}</li>
+{{end}}    </ul>
+  </div>
+{{end}}</div>
 {{end}}

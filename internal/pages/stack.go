@@ -4,8 +4,11 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Battleroid/lookout/internal/inventory"
 	"github.com/Battleroid/lookout/internal/readings"
@@ -25,6 +28,21 @@ type RouteRow struct {
 	inventory.Route
 	ProbeUp *bool
 	ReqRate *float64
+	Link    string // https URL of the route, or "" when it is not safe to link
+}
+
+var plainHostRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`)
+
+// routeLink is the https URL for a route, or "" unless the host is a plain
+// lowercase hostname and the path is empty or starts with "/" and holds no
+// "@". Anything else could make the URL point at another host
+// (https://shop.example.com@evil.example).
+func routeLink(fqdn, path string) string {
+	host := strings.ToLower(fqdn)
+	if !plainHostRE.MatchString(host) || strings.Contains(path, "@") || (path != "" && path[0] != '/') {
+		return ""
+	}
+	return "https://" + host + path
 }
 
 // Probe is the word the probe badge takes: up, down or unknown.
@@ -72,6 +90,9 @@ type StackPage struct {
 	Tiles      []StackTile
 	Routes     []RouteRow
 	Containers []ContainerRow
+	Networks   []NetworkRow
+	Storage    []StorageRow
+	Volumes    []VolumeRow // manifest volumes no mount uses
 	Firing     []AlertRow
 	Problem    *inventory.ManifestProblem // the manifest file for this stack, when invalid
 	Notices    []Notice
@@ -117,7 +138,7 @@ func StackView(s inventory.Snapshot, r readings.Readings, name string) (StackPag
 	var reqs []readings.Series
 	seen := map[string]bool{}
 	for _, rt := range st.Routes {
-		row := RouteRow{Route: rt}
+		row := RouteRow{Route: rt, Link: routeLink(rt.FQDN, rt.Path)}
 		fqdn := strings.ToLower(rt.FQDN)
 		if hr, ok := r.Hosts[fqdn]; ok {
 			row.ProbeUp = hr.ProbeUp
@@ -148,11 +169,8 @@ func StackView(s inventory.Snapshot, r readings.Readings, name string) (StackPag
 	if sp.Problem != nil {
 		sp.Notices = append(sp.Notices, Notice{Title: "Manifest " + sp.Problem.File + " is invalid", Body: sp.Problem.Reason})
 	}
-	for _, d := range downSources(s) {
-		if d.Name == inventory.NameDocker {
-			sp.Notices = append(sp.Notices, Notice{Title: "Docker is unreachable", Body: "Container data may be stale."})
-		}
-	}
+	sp.Networks = networkRows(st)
+	sp.Storage, sp.Volumes = storageRows(st, r)
 	sp.Notices = append(sp.Notices, metricsNotices(r)...)
 	if n := len(sp.Firing); n > 0 {
 		names := make([]string, n)
@@ -176,4 +194,139 @@ func safeLink(raw string) string {
 		return ""
 	}
 	return raw
+}
+
+// NetworkRow is one network of the stack. External lists the members that
+// belong to other stacks or to none.
+type NetworkRow struct {
+	inventory.NetworkRef
+	External []inventory.NetMember
+	stack    string
+}
+
+// Own reports whether m is one of this stack's containers.
+func (n NetworkRow) Own(m inventory.NetMember) bool { return isOwnMember(n.stack, m) }
+
+func isOwnMember(stack string, m inventory.NetMember) bool {
+	if stack == inventory.UnmanagedStack {
+		return m.Stack == ""
+	}
+	return m.Stack == stack
+}
+
+// networkRows lists the stack's networks, its own first and then the shared
+// ones, each group by name.
+func networkRows(st inventory.Stack) []NetworkRow {
+	rows := make([]NetworkRow, 0, len(st.Networks))
+	for _, n := range st.Networks {
+		row := NetworkRow{NetworkRef: n, stack: st.Name}
+		for _, m := range n.Members {
+			if !isOwnMember(st.Name, m) {
+				row.External = append(row.External, m)
+			}
+		}
+		rows = append(rows, row)
+	}
+	sort.SliceStable(rows, func(i, j int) bool {
+		if rows[i].Shared != rows[j].Shared {
+			return !rows[i].Shared
+		}
+		return rows[i].Name < rows[j].Name
+	})
+	return rows
+}
+
+// StorageRow is one mount with its quota, usage and newest snapshot. Kind is
+// dataset, bind (no dataset), volume, tmpfs or data. UsedPct is nil unless
+// both Used and Quota are known.
+type StorageRow struct {
+	inventory.MountRef
+	Used           *float64
+	Quota          *float64
+	UsedPct        *float64
+	NewestSnapshot *time.Time
+	Kind           string
+}
+
+// Width is UsedPct as the number the bar's --w takes, or "" without one.
+func (r StorageRow) Width() string {
+	if r.UsedPct == nil {
+		return ""
+	}
+	return strconv.FormatFloat(*r.UsedPct, 'f', 1, 64)
+}
+
+// VolumeRow is a manifest volume that no mount of the stack uses.
+type VolumeRow struct{ inventory.Volume }
+
+func positive(v *float64) bool { return v != nil && finite(*v) && *v > 0 }
+
+func mountKind(m inventory.MountRef) string {
+	switch {
+	case m.DataMount:
+		return "data"
+	case m.Type == "tmpfs":
+		return "tmpfs"
+	case m.Type == "volume":
+		return "volume"
+	case m.Dataset != "":
+		return "dataset"
+	}
+	return "bind"
+}
+
+// storageRows builds the storage table and the list of manifest volumes
+// nothing mounts. A positive dataset quota wins over the manifest volume's.
+func storageRows(st inventory.Stack, r readings.Readings) ([]StorageRow, []VolumeRow) {
+	vols := map[string]inventory.Volume{}
+	for _, v := range st.Volumes {
+		vols[v.Name] = v
+	}
+	var rows []StorageRow
+	used := map[string]bool{}  // Source and Dataset values some mount has
+	named := map[string]bool{} // manifest volume names some mount carries
+	for _, m := range st.Mounts {
+		row := StorageRow{MountRef: m, Kind: mountKind(m)}
+		for _, k := range []string{m.Source, m.Dataset} {
+			if k != "" {
+				used[k] = true
+			}
+		}
+		named[m.Volume] = true
+		if m.UsedBytes != nil {
+			u := float64(*m.UsedBytes)
+			row.Used = &u
+		}
+		if m.Dataset != "" {
+			if d, ok := r.Datasets[m.Dataset]; ok {
+				if d.Used != nil && finite(*d.Used) {
+					row.Used = d.Used
+				}
+				if positive(d.Quota) {
+					row.Quota = d.Quota
+				}
+				row.NewestSnapshot = d.NewestSnapshot
+			}
+		}
+		if v, ok := vols[m.Volume]; ok && row.Quota == nil && v.QuotaBytes > 0 {
+			q := float64(v.QuotaBytes)
+			row.Quota = &q
+		}
+		if row.Quota != nil && row.Used != nil && finite(*row.Used) {
+			pct := math.Min(100, math.Max(0, *row.Used / *row.Quota * 100))
+			row.UsedPct = &pct
+		}
+		rows = append(rows, row)
+	}
+	var unmounted []VolumeRow
+	for _, v := range st.Volumes {
+		key := v.Path
+		if key == "" {
+			key = v.Dataset
+		}
+		if (key == "" || !used[key]) && !named[v.Name] {
+			unmounted = append(unmounted, VolumeRow{v})
+		}
+	}
+	return rows, unmounted
 }
