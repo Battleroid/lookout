@@ -143,6 +143,9 @@ func TestReadHostAndPools(t *testing.T) {
 	if tk.Size == nil || *tk.Size != 100 || tk.Fragmentation != nil {
 		t.Fatalf("tank %+v", tk)
 	}
+	if !rp.HealthKnown || !tk.HealthKnown {
+		t.Fatalf("health known %+v %+v", rp, tk)
+	}
 	if d := got.Host.Disks; len(d) != 2 || d[0].Device != "sda" || !d[0].Passed || d[1].Passed {
 		t.Fatalf("disks %+v", d)
 	}
@@ -151,6 +154,26 @@ func TestReadHostAndPools(t *testing.T) {
 	}
 	if ds := got.Datasets["tank/appdata/shop"]; ds.Used == nil || *ds.Used != 5 || ds.Quota != nil {
 		t.Fatalf("dataset %+v", ds)
+	}
+}
+
+// A pool with no zpool_healthy sample has no known health.
+func TestPoolHealthUnknownWithoutSample(t *testing.T) {
+	f := newFake()
+	q, _ := newQueries("")
+	f.vectors[q.poolSize] = append(f.vectors[q.poolSize], smp(10, "pool", "nosample"))
+	got := newReader(t, f).Read(context.Background())
+	var found bool
+	for _, p := range got.Host.Pools {
+		if p.Name == "nosample" {
+			found = true
+			if p.HealthKnown || p.Healthy {
+				t.Errorf("nosample = %+v, want unknown health", p)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("pools %+v", got.Host.Pools)
 	}
 }
 

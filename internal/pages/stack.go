@@ -251,20 +251,20 @@ type StorageRow struct {
 	NewestSnapshot *time.Time
 }
 
-// Mode is "ro" or "rw". A manifest data mount takes it from the manifest's
-// read_only alone (one no container uses has no Docker mode); any other mount
-// is ro unless Docker mounts it read-write.
+// Mode is "ro" or "rw". A manifest data mount no container uses has no Docker
+// mode, so it takes the manifest's read_only alone; any other mount is ro when
+// the manifest says read_only or Docker does not mount it read-write.
 func (r StorageRow) Mode() string {
-	if r.DataMount {
+	if r.DataMount && r.Container == "" {
 		if r.ReadOnly {
 			return "ro"
 		}
 		return "rw"
 	}
-	if r.RW {
-		return "rw"
+	if r.ReadOnly || !r.RW {
+		return "ro"
 	}
-	return "ro"
+	return "rw"
 }
 
 // Width is UsedPct as the number the bar's --w takes, or "" without one.

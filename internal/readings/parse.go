@@ -158,7 +158,7 @@ func buildPools(q map[string]prom.Vector) []Pool {
 			names[k] = true
 		}
 	}
-	healthy := map[string]bool{}
+	healthy := map[string]bool{} // only pools with a zpool_healthy sample
 	health := map[string]string{}
 	for _, s := range q["healthy"].Samples {
 		n := s.Metric["pool"]
@@ -171,8 +171,9 @@ func buildPools(q map[string]prom.Vector) []Pool {
 	}
 	pools := make([]Pool, 0, len(names))
 	for _, n := range sortedKeys(names) {
+		ok, known := healthy[n]
 		pools = append(pools, Pool{
-			Name: n, Health: health[n], Healthy: healthy[n],
+			Name: n, Health: health[n], Healthy: ok, HealthKnown: known,
 			Size: ptr(size, n), Allocated: ptr(alloc, n), Free: ptr(free, n),
 			Fragmentation: ptr(frag, n), LastScrubEnd: unixPtr(scrubEnd, n), ScrubErrors: ptr(scrubErr, n),
 		})

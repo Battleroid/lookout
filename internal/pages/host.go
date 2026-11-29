@@ -19,13 +19,15 @@ type Tile struct {
 	Of     *float64 // a total shown as "of <bytes>"
 }
 
-// PoolRow is one ZFS pool. Healthy alone sets the badge; Health is its text:
-// the pool's health label, or healthy or unhealthy without one. UsedPct is 0
-// to 100 and sets the bar's width; HaveUsage is false when the pool's size or
-// allocation is unknown, and the pool then has no bar.
+// PoolRow is one ZFS pool. Healthy alone sets the badge, unless HealthKnown is
+// false (no healthy sample), and then the badge is unknown. Health is its
+// text: the pool's health label, or healthy, unhealthy or unknown without one.
+// UsedPct is 0 to 100 and sets the bar's width; HaveUsage is false when the
+// pool's size or allocation is unknown, and the pool then has no bar.
 type PoolRow struct {
 	Name, Health    string
 	Healthy         bool
+	HealthKnown     bool
 	UsedPct         float64
 	HaveUsage       bool
 	Allocated, Size *float64
@@ -128,12 +130,15 @@ func metricsNotices(r readings.Readings) []Notice {
 func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
 
 func poolRow(p readings.Pool) PoolRow {
-	row := PoolRow{Name: p.Name, Health: strings.ToLower(p.Health), Healthy: p.Healthy, Allocated: p.Allocated, Size: p.Size}
-	if row.Health == "" {
+	row := PoolRow{Name: p.Name, Health: strings.ToLower(p.Health), Healthy: p.Healthy, HealthKnown: p.HealthKnown, Allocated: p.Allocated, Size: p.Size}
+	switch {
+	case !p.HealthKnown:
+		row.Health = "unknown"
+	case row.Health != "":
+	case p.Healthy:
+		row.Health = "healthy"
+	default:
 		row.Health = "unhealthy"
-		if p.Healthy {
-			row.Health = "healthy"
-		}
 	}
 	if p.Size != nil && p.Allocated != nil && finite(*p.Size) && finite(*p.Allocated) && *p.Size > 0 {
 		row.HaveUsage = true

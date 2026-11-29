@@ -48,6 +48,7 @@ type Host struct {
 type Pool struct {
 	Name, Health          string
 	Healthy               bool
+	HealthKnown           bool // a zpool_healthy sample exists; else Healthy means nothing
 	Size, Allocated, Free *float64
 	Fragmentation         *float64
 	LastScrubEnd          *time.Time

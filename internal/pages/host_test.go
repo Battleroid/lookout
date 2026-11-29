@@ -68,9 +68,9 @@ func TestHostView(t *testing.T) {
 		Host: readings.Host{
 			CPU: ser(0.1, 0.2), Mem: ser(0.5), Load1: ser(1), MemTotal: fp(16 << 30),
 			Pools: []readings.Pool{
-				{Name: "fast", Health: "ONLINE", Healthy: true, Size: fp(1000), Allocated: fp(250)},
-				{Name: "bad", Health: "DEGRADED", Size: fp(1000), Allocated: fp(1500), ScrubErrors: fp(2)},
-				{Name: "none", Health: "ONLINE", Healthy: true},
+				{Name: "fast", Health: "ONLINE", Healthy: true, HealthKnown: true, Size: fp(1000), Allocated: fp(250)},
+				{Name: "bad", Health: "DEGRADED", HealthKnown: true, Size: fp(1000), Allocated: fp(1500), ScrubErrors: fp(2)},
+				{Name: "none", Health: "ONLINE", Healthy: true, HealthKnown: true},
 			},
 			Disks: []readings.Disk{{Device: "sda", Passed: true}, {Device: "sdb"}, {Device: "sdc", Passed: true}},
 		},
@@ -175,16 +175,18 @@ func renderHost(t *testing.T, hp pages.HostPage) string {
 }
 
 // A pool's badge follows Healthy alone, with the health label as its text
-// when there is one. A pool with unknown usage draws no bar.
+// when there is one; without a healthy sample it is unknown. A pool with
+// unknown usage draws no bar.
 func TestHostPagePools(t *testing.T) {
 	r := readings.Readings{Host: readings.Host{Pools: []readings.Pool{
-		{Name: "fast", Health: "ONLINE", Healthy: true, Size: fp(1000), Allocated: fp(250)},
-		{Name: "nolabel", Healthy: true, Size: fp(1000), Allocated: fp(500)},
+		{Name: "fast", Health: "ONLINE", Healthy: true, HealthKnown: true, Size: fp(1000), Allocated: fp(250)},
+		{Name: "nolabel", Healthy: true, HealthKnown: true, Size: fp(1000), Allocated: fp(500)},
 		{Name: "nosample"},
-		{Name: "degraded", Health: "DEGRADED", Size: fp(1000), Allocated: fp(100)},
+		{Name: "degraded", Health: "DEGRADED", HealthKnown: true, Size: fp(1000), Allocated: fp(100)},
+		{Name: "unlabelled", HealthKnown: true},
 	}}}
 	hp := pages.HostView(inventory.Snapshot{BuiltAt: time.Now()}, r)
-	for i, want := range []string{"online", "healthy", "unhealthy", "degraded"} {
+	for i, want := range []string{"online", "healthy", "unknown", "degraded", "unhealthy"} {
 		if got := hp.Pools[i].Health; got != want {
 			t.Errorf("%s health text = %q, want %q", hp.Pools[i].Name, got, want)
 		}
@@ -198,7 +200,7 @@ func TestHostPagePools(t *testing.T) {
 		}
 		pools[name[1]] = part
 	}
-	for name, status := range map[string]string{"fast": "ok", "nolabel": "ok", "nosample": "down", "degraded": "down"} {
+	for name, status := range map[string]string{"fast": "ok", "nolabel": "ok", "nosample": "unknown", "degraded": "down", "unlabelled": "down"} {
 		if !strings.Contains(pools[name], `<span class="pb-badge" data-status="`+status+`">`) {
 			t.Errorf("%s: badge is not %s: %s", name, status, pools[name])
 		}

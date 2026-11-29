@@ -18,7 +18,7 @@
 {{range .Data.Pools}}    <div class="pb-storage pb-storage--compact"{{if .HaveUsage}} data-storage{{end}}>
       <div class="pb-storage__head">
         <span class="pb-storage__name">{{.Name}}</span>
-        {{if .Healthy}}<span class="pb-badge" data-status="ok"><span class="pb-icon"></span>{{.Health}}</span>{{else}}<span class="pb-badge" data-status="down"><span class="pb-icon"></span>{{.Health}}</span>{{end}}
+        {{if not .HealthKnown}}<span class="pb-badge" data-status="unknown"><span class="pb-icon"></span>{{.Health}}</span>{{else if .Healthy}}<span class="pb-badge" data-status="ok"><span class="pb-icon"></span>{{.Health}}</span>{{else}}<span class="pb-badge" data-status="down"><span class="pb-icon"></span>{{.Health}}</span>{{end}}
         <span class="pb-storage__total pb-mono">{{bytes .Allocated}} / {{bytes .Size}}</span>
       </div>
 {{if .HaveUsage}}      <div class="pb-storage__bar pb-storage__bar--joined" role="img" aria-label="{{.Name}}: {{printf "%.0f" .UsedPct}}% used">

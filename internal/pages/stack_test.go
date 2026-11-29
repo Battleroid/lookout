@@ -535,14 +535,22 @@ func TestStackPageNetworksStorageRender(t *testing.T) {
 	}
 }
 
-// A manifest data mount shows ro only when the manifest says read_only.
+// A manifest data mount no container uses shows ro only when the manifest
+// says read_only. One a container mounts is ro when either the manifest or
+// Docker says so.
 func TestDataMountMode(t *testing.T) {
 	snap := inventory.Snapshot{BuiltAt: time.Now(), Stacks: []inventory.Stack{{Name: "shop", Mounts: []inventory.MountRef{
 		{Source: "/srv/data/writable", DataMount: true},
 		{Source: "/srv/data/media", DataMount: true, ReadOnly: true},
+		{Container: "shop-api", Type: "bind", Source: "/srv/data/docker-ro", Destination: "/a", DataMount: true},
+		{Container: "shop-api", Type: "bind", Source: "/srv/data/manifest-ro", Destination: "/b", DataMount: true, ReadOnly: true, RW: true},
+		{Container: "shop-api", Type: "bind", Source: "/srv/data/both-rw", Destination: "/c", DataMount: true, RW: true},
 	}}}}
 	body := get(newRouter(t, snap, true), "/stacks/shop").Body.String()
-	for src, mode := range map[string]string{"/srv/data/writable": "rw", "/srv/data/media": "ro"} {
+	for src, mode := range map[string]string{
+		"/srv/data/writable": "rw", "/srv/data/media": "ro",
+		"/srv/data/docker-ro": "ro", "/srv/data/manifest-ro": "ro", "/srv/data/both-rw": "rw",
+	} {
 		var row string
 		for _, tr := range strings.Split(body, "<tr>") {
 			if strings.Contains(tr, `title="`+src+`"`) {
