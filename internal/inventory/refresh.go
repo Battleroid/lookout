@@ -1,0 +1,394 @@
+package inventory
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Battleroid/lookout/internal/sources/alertmanager"
+	"github.com/Battleroid/lookout/internal/sources/caddyfile"
+	"github.com/Battleroid/lookout/internal/sources/docker"
+	"github.com/Battleroid/lookout/internal/sources/httpx"
+	"github.com/Battleroid/lookout/internal/sources/manifest"
+	"github.com/Battleroid/lookout/internal/sources/prom"
+)
+
+// Default refresh timings.
+const (
+	DefaultDebounce = 2 * time.Second
+	DefaultResync   = 60 * time.Second
+)
+
+// DockerSource is the part of the Docker client the inventory uses.
+type DockerSource interface {
+	Containers(ctx context.Context) ([]docker.ContainerSummary, error)
+	Inspect(ctx context.Context, id string) (docker.Container, error)
+	Networks(ctx context.Context) ([]docker.Network, error)
+	Subscribe(ctx context.Context, since time.Time, onEvent func(docker.Event), onStatus func(connected bool))
+}
+
+// PromSource is the part of the Prometheus client the inventory uses.
+type PromSource interface {
+	Query(ctx context.Context, q string, at time.Time) (prom.Vector, error)
+	Targets(ctx context.Context) ([]prom.Target, error)
+}
+
+// AlertSource is the part of the Alertmanager client the inventory uses.
+type AlertSource interface {
+	Alerts(ctx context.Context) ([]alertmanager.Alert, error)
+}
+
+// ManifestSource is a manifest poller.
+type ManifestSource interface {
+	Snapshot() (map[string]manifest.Manifest, []manifest.Problem)
+}
+
+// RouteSource is a Caddyfile poller.
+type RouteSource interface {
+	Snapshot() ([]caddyfile.Route, caddyfile.Stats)
+}
+
+// Deps configures an Inventory. A nil source (including a typed nil pointer)
+// is disabled. The pollers behind Manifests and Caddy are run by the caller.
+type Deps struct {
+	Docker    DockerSource
+	Prom      PromSource
+	AM        AlertSource
+	Manifests ManifestSource
+	Caddy     RouteSource
+	ZFSPrefix string           // metric-name prefix of the ZFS textfile series
+	Clock     func() time.Time // nil: time.Now
+	Log       *slog.Logger     // nil: slog.Default()
+	Debounce  time.Duration    // 0: DefaultDebounce
+	Resync    time.Duration    // 0: DefaultResync
+}
+
+// Fixed source error reasons. Raw error text never reaches status or logs.
+const (
+	reasonTimeout     = "timeout"
+	reasonUnreachable = "unreachable"
+	reasonStatus      = "unexpected status"
+	reasonTooLarge    = "response too large"
+	reasonFailed      = "request failed"
+	reasonStream      = "events stream down"
+)
+
+const (
+	iDocker = iota
+	iProm
+	iAM
+	iManifests
+	iCaddy
+	nSources
+)
+
+var sourceNames = [nSources]string{NameDocker, NamePrometheus, NameAlertmanager, NameManifests, NameCaddyfile}
+
+// Inventory is the live, joined model. Run keeps it fresh; Snapshot reads it.
+type Inventory struct {
+	d            Deps
+	datasetQuery string // "" when the prefix is invalid
+	kick         chan struct{}
+	reconnected  chan struct{}
+
+	buildMu sync.Mutex // one build at a time
+	in      inputs     // last good data per source; guarded by buildMu
+
+	mu         sync.RWMutex
+	snap       Snapshot
+	status     [nSources]SourceStatus
+	dockerErr  string // last Docker API reason, "" when the last fetch worked
+	streamDown bool
+}
+
+// New returns an Inventory. Nothing is fetched until Run.
+func New(d Deps) *Inventory {
+	if isNil(d.Docker) {
+		d.Docker = nil
+	}
+	if isNil(d.Prom) {
+		d.Prom = nil
+	}
+	if isNil(d.AM) {
+		d.AM = nil
+	}
+	if isNil(d.Manifests) {
+		d.Manifests = nil
+	}
+	if isNil(d.Caddy) {
+		d.Caddy = nil
+	}
+	if d.Clock == nil {
+		d.Clock = time.Now
+	}
+	if d.Log == nil {
+		d.Log = slog.Default()
+	}
+	if d.Debounce <= 0 {
+		d.Debounce = DefaultDebounce
+	}
+	if d.Resync <= 0 {
+		d.Resync = DefaultResync
+	}
+	i := &Inventory{d: d, kick: make(chan struct{}, 1), reconnected: make(chan struct{}, 1)}
+	q, err := datasetUsedQuery(d.ZFSPrefix)
+	if err != nil {
+		d.Log.Warn("inventory: ZFS metrics prefix is invalid; dataset usage is off")
+	}
+	i.datasetQuery = q
+	now := d.Clock()
+	enabled := [nSources]bool{d.Docker != nil, d.Prom != nil, d.AM != nil, d.Manifests != nil, d.Caddy != nil}
+	for n := range nSources {
+		i.status[n] = SourceStatus{Name: sourceNames[n], State: StateDisabled, Since: now}
+		if enabled[n] {
+			i.status[n].State, i.status[n].Error = StateDown, reasonNotLoaded
+		}
+	}
+	return i
+}
+
+// isNil reports a nil interface or an interface holding a nil pointer.
+func isNil(v any) bool {
+	if v == nil {
+		return true
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan, reflect.Interface:
+		return rv.IsNil()
+	}
+	return false
+}
+
+// Snapshot returns a deep copy of the latest build with current source
+// states. It is safe to keep and modify.
+func (i *Inventory) Snapshot() Snapshot {
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	s := i.snap.clone()
+	s.Sources = slices.Clone(i.status[:])
+	return s
+}
+
+// Run builds once, subscribes to Docker events, and rebuilds after each
+// relevant event (debounced and coalesced), after the events stream
+// reconnects, and on every resync tick, until ctx is cancelled. It returns
+// once every goroutine it started has stopped.
+func (i *Inventory) Run(ctx context.Context) {
+	since := time.Now() // the daemon's clock, not the injected one
+	i.refresh(ctx)
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	if i.d.Docker != nil {
+		wg.Go(func() { i.d.Docker.Subscribe(ctx, since, i.onEvent, i.onStatus) })
+	}
+	resync := time.NewTicker(i.d.Resync)
+	defer resync.Stop()
+	var timer *time.Timer
+	var fire <-chan time.Time
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-resync.C:
+			i.refresh(ctx)
+		case <-i.reconnected:
+			i.refresh(ctx)
+		case <-i.kick:
+			// Armed by the first event; later ones coalesce into it, so a
+			// steady stream of events still rebuilds every debounce period.
+			if fire == nil {
+				timer = time.NewTimer(i.d.Debounce)
+				fire = timer.C
+			}
+		case <-fire:
+			fire = nil
+			i.refresh(ctx)
+		}
+	}
+}
+
+// onEvent schedules a rebuild. A resumed stream can repeat an event; that
+// only coalesces. exec_* events are skipped: healthchecks emit them on every
+// probe and they change nothing the inventory shows.
+func (i *Inventory) onEvent(e docker.Event) {
+	if strings.HasPrefix(e.Action, "exec_") {
+		return
+	}
+	signal(i.kick)
+}
+
+// onStatus tracks the events stream. A drop marks Docker down; a reconnect
+// rebuilds at once, since events were missed meanwhile.
+func (i *Inventory) onStatus(connected bool) {
+	i.mu.Lock()
+	wasDown := i.streamDown
+	i.streamDown = !connected
+	if !connected || i.status[iDocker].Error != reasonNotLoaded {
+		i.setDockerStatus() // a connect before the first build proves nothing yet
+	}
+	i.mu.Unlock()
+	if connected && wasDown {
+		signal(i.reconnected)
+	}
+}
+
+func signal(ch chan struct{}) {
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+// refresh fetches every source, keeps last good data for any that fail, and
+// publishes a new build. A cancelled ctx publishes nothing.
+func (i *Inventory) refresh(ctx context.Context) {
+	i.buildMu.Lock()
+	defer i.buildMu.Unlock()
+	now := i.d.Clock()
+	var reasons [nSources]string
+
+	if i.d.Docker != nil {
+		cs, ns, err := i.fetchDocker(ctx)
+		if err == nil {
+			i.in.containers, i.in.networks = cs, ns
+		}
+		reasons[iDocker] = reason(err)
+	}
+	if i.d.Prom != nil {
+		ts, ds, err := i.fetchProm(ctx, now)
+		if err == nil {
+			i.in.targets, i.in.datasets = ts, ds
+		}
+		reasons[iProm] = reason(err)
+	}
+	if i.d.AM != nil {
+		as, err := i.d.AM.Alerts(ctx)
+		if err == nil {
+			i.in.alerts = as
+		}
+		reasons[iAM] = reason(err)
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	if i.d.Manifests != nil {
+		i.in.manifests, _ = i.d.Manifests.Snapshot()
+	}
+	if i.d.Caddy != nil {
+		i.in.routes, _ = i.d.Caddy.Snapshot()
+	}
+	snap := build(i.in, now)
+
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.snap = snap
+	if i.d.Docker != nil {
+		i.dockerErr = reasons[iDocker]
+		i.setDockerStatus()
+	}
+	for _, n := range []int{iProm, iAM, iManifests, iCaddy} {
+		if i.status[n].State != StateDisabled {
+			i.setStatus(n, reasons[n])
+		}
+	}
+}
+
+func (i *Inventory) fetchDocker(ctx context.Context) ([]docker.Container, []docker.Network, error) {
+	list, err := i.d.Docker.Containers(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	cs := make([]docker.Container, 0, len(list))
+	for _, s := range list {
+		c, err := i.d.Docker.Inspect(ctx, s.ID)
+		switch {
+		case errors.Is(err, docker.ErrStatus):
+			continue // removed between list and inspect
+		case err != nil:
+			return nil, nil, err
+		}
+		cs = append(cs, c)
+	}
+	ns, err := i.d.Docker.Networks(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	return cs, ns, nil
+}
+
+func (i *Inventory) fetchProm(ctx context.Context, now time.Time) ([]prom.Target, []prom.Sample, error) {
+	ts, err := i.d.Prom.Targets(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	if i.datasetQuery == "" {
+		return ts, nil, nil
+	}
+	v, err := i.d.Prom.Query(ctx, i.datasetQuery, now)
+	if err != nil {
+		return nil, nil, err
+	}
+	return ts, v.Samples, nil
+}
+
+// reason maps an error to a fixed reason; "" for nil.
+func reason(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, docker.ErrTimeout), errors.Is(err, context.DeadlineExceeded):
+		return reasonTimeout
+	case errors.Is(err, docker.ErrConnect):
+		return reasonUnreachable
+	case errors.Is(err, docker.ErrStatus), errors.Is(err, httpx.ErrStatus):
+		return reasonStatus
+	case errors.Is(err, docker.ErrTooLarge), errors.Is(err, httpx.ErrTooLarge):
+		return reasonTooLarge
+	}
+	return reasonFailed
+}
+
+// setDockerStatus combines the API result and the events stream. i.mu must
+// be held.
+func (i *Inventory) setDockerStatus() {
+	r := i.dockerErr
+	if r == "" && i.streamDown {
+		r = reasonStream
+	}
+	i.setStatus(iDocker, r)
+}
+
+// setStatus records a source's reason ("" for ok). Since moves only when the
+// state changes, and only those changes are logged. i.mu must be held.
+func (i *Inventory) setStatus(n int, r string) {
+	st := &i.status[n]
+	state := StateOK
+	if r != "" {
+		state = StateDown
+	}
+	first := st.Error == reasonNotLoaded
+	if state != st.State {
+		st.State, st.Since = state, i.d.Clock()
+		switch {
+		case state == StateDown:
+			i.d.Log.Warn("inventory source down", "source", st.Name, "reason", r)
+		case !first:
+			i.d.Log.Info("inventory source recovered", "source", st.Name)
+		}
+	} else if first && state == StateDown {
+		st.Since = i.d.Clock() // down from the start: first failure is the real start
+		i.d.Log.Warn("inventory source down", "source", st.Name, "reason", r)
+	}
+	st.Error = r
+}
