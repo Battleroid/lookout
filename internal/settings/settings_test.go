@@ -35,13 +35,14 @@ func TestSettingsPageRenders(t *testing.T) {
 		t.Fatalf("status %d", res.StatusCode)
 	}
 	for _, want := range []string{`id="account"`, `id="2fa"`, `id="sso"`, `id="sessions"`, "data-mfa", "data-mfa-passkey-row", "ann-sso",
-		"data-session-row", "data-settings-email", "data-settings-password", `js/mfa.js?v=`, `js/settings.js?v=`, `id="mfa-proof"`} {
+		"data-session-row", "data-settings-email", "data-settings-password", `js/settings.js?v=`, `id="proof-dialog"`, "data-proof-passkey"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("settings page lacks %q", want)
 		}
 	}
-	if strings.Contains(page, "webauthn.js") {
-		t.Error("webauthn.js must load only through mfa.js")
+	if strings.Contains(page, "webauthn.js") || strings.Contains(page, "js/mfa.js") || strings.Count(page, `type="module" src="/static/js/`) != 2 {
+		// app.js and settings.js: one entry module for the page; mfa.js and webauthn.js come through its imports
+		t.Error("the settings page must load only settings.js (besides app.js)")
 	}
 	if strings.Contains(page, "<b>key</b>") {
 		t.Error("a passkey name was rendered as markup")
@@ -58,5 +59,26 @@ func TestSettingsSSOOnlyUser(t *testing.T) {
 	}
 	if strings.Contains(page, "data-settings-password") || !strings.Contains(page, "data-no-password") {
 		t.Error("the password form must be hidden for a user without a password")
+	}
+}
+
+// A session held for two-factor setup sees only that section and sign-out.
+func TestSettingsMFAGate(t *testing.T) {
+	s := testutil.NewServer(t, testutil.Env("REQUIRE_MFA", "all"))
+	u, err := s.App.Accounts().Store().CreateUser(context.Background(),
+		accounts.NewUser{Username: "ann", Password: "correct horse battery", Role: auth.RoleReader}, accounts.Actor{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, page := s.Get(t, s.SignIn(t, u.ID), "/settings")
+	for _, want := range []string{"data-mfa-gate", `id="2fa"`, "data-signout"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("gated settings lacks %q", want)
+		}
+	}
+	for _, no := range []string{`id="account"`, `id="sessions"`} {
+		if strings.Contains(page, no) {
+			t.Errorf("gated settings shows %q", no)
+		}
 	}
 }

@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/Battleroid/lookout/internal/auth"
+	"github.com/Battleroid/lookout/internal/clientip"
+	"github.com/Battleroid/lookout/internal/mail"
 	"github.com/Battleroid/lookout/internal/web"
 )
 
@@ -41,6 +43,11 @@ func (s *Service) emailChange(w http.ResponseWriter, r *http.Request) {
 	if !web.DecodeJSON(w, r, &in) {
 		return
 	}
+	before, err := s.store.UserByID(r.Context(), p.UserID)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
 	email, err := NormalizeEmail(strings.TrimSpace(in.Email))
 	if err != nil {
 		s.apiError(w, r, http.StatusUnprocessableEntity, "That email address doesn't look right.")
@@ -56,9 +63,24 @@ func (s *Service) emailChange(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.serverError(w, r, err)
 	default:
+		// The old address learns of it: whoever took the session may be
+		// redirecting the account's reset mail.
+		if before.Email != "" && !strings.EqualFold(before.Email, email) {
+			s.notify(r.Context(), before, "email_changed", mail.Data{IP: clientip.From(r.Context()).String(), Address: maskEmail(email)})
+		}
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+// maskEmail shows the first character and the domain: n***@example.com.
+func maskEmail(e string) string {
+	local, domain, ok := strings.Cut(e, "@")
+	if !ok || local == "" {
+		return "***"
+	}
+	r := []rune(local)
+	return string(r[:1]) + "***@" + domain
 }
 
 // sessionList handles GET /api/me/sessions: {"sessions":[...]}.
@@ -76,7 +98,7 @@ func (s *Service) sessionList(w http.ResponseWriter, r *http.Request) {
 // that isn't the caller's; 409 for the caller's own (that is signing out).
 func (s *Service) sessionRevoke(w http.ResponseWriter, r *http.Request) {
 	p := auth.FromContext(r.Context())
-	id := r.PathValue("id")
+	id := strings.ToLower(r.PathValue("id"))
 	if id == p.SessionID {
 		s.apiError(w, r, http.StatusConflict, "That is this browser's session. Sign out instead.")
 		return

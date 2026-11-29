@@ -17,7 +17,7 @@ var templateFS embed.FS
 // The message kinds. templates/<kind>.txt is the plain-text part with the
 // subject on its first line; templates/<kind>.html defines "band", "body" and
 // "footer" for layout.html.
-var kinds = []string{"invite", "password_reset", "password_changed", "new_signin", "mfa_changed", "role_changed", "account_removed", "test"}
+var kinds = []string{"invite", "password_reset", "password_changed", "new_signin", "mfa_changed", "role_changed", "account_removed", "email_changed", "test"}
 
 const (
 	maxField   = 200 // runes of any value placed into a message
@@ -48,6 +48,7 @@ type Data struct {
 	Method   string
 	Role     string
 	Expires  string
+	Address  string // an email address, already masked when it names a new one
 }
 
 // URL joins the configured base URL and a path ("/invite/x"). Links are
@@ -94,7 +95,7 @@ func Render(name string, data any) (Message, error) {
 	v := view{Data: Data{
 		SiteName: oneLine(d.SiteName, maxField), BaseURL: oneLine(d.BaseURL, 2048), Username: oneLine(d.Username, maxField),
 		Link: oneLine(d.Link, 2048), IP: oneLine(d.IP, maxField), When: oneLine(d.When, maxField),
-		Method: oneLine(d.Method, maxField), Role: oneLine(d.Role, maxField), Expires: oneLine(d.Expires, maxField),
+		Method: oneLine(d.Method, maxField), Role: oneLine(d.Role, maxField), Expires: oneLine(d.Expires, maxField), Address: oneLine(d.Address, maxField),
 	}}
 	if v.Link != "" {
 		base := strings.TrimRight(v.BaseURL, "/") + "/"

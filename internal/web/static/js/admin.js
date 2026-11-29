@@ -4,6 +4,7 @@
 // in the page's Notice. Server text is only ever set with textContent.
 import { pbConfirm, pbToast } from '/static/vendor/patchbay/patchbay.mjs';
 import { api } from './lib.js';
+import { ask } from './proof.js';
 
 const notice = document.querySelector('[data-admin-notice]');
 function showNotice(msg) {
@@ -110,7 +111,12 @@ inviteDlg?.querySelector('form').addEventListener('submit', async (e) => {
     if (res.link) {
       linkDlg.querySelector('[data-invite-link]').value = res.link;
       linkDlg.querySelector('[data-invite-link-who]').textContent = res.invite.email;
-      linkDlg.addEventListener('close', () => location.reload(), { once: true });
+      linkDlg.addEventListener('close', () => {
+        // The link is gone from the page before the reload, not only after it.
+        linkDlg.querySelector('[data-invite-link]').value = '';
+        linkDlg.querySelector('[data-invite-link-who]').textContent = '';
+        location.reload();
+      }, { once: true });
       linkDlg.showModal();
     } else {
       done('Invite sent', res.invite.email);
@@ -123,40 +129,15 @@ inviteDlg?.querySelector('form').addEventListener('submit', async (e) => {
   }
 });
 
-// Reset someone's two-factor: the admin proves it's them first.
-const resetDlg = document.getElementById('mfa-reset-dialog');
-let resetting = null;
+// Reset someone's two-factor: the admin proves it's them first (proof.js).
 function resetMFA(id, username) {
-  resetting = id;
-  const form = resetDlg.querySelector('form');
-  form.reset();
-  resetDlg.querySelector('[data-mfa-reset-err]').hidden = true;
-  const sub = resetDlg.querySelector('[data-mfa-reset-sub]');
-  sub.textContent = `${username}'s authenticator app, passkeys and recovery codes stop working and they are signed out everywhere. Their password alone signs them in next time.`;
-  resetDlg.showModal();
-  form.querySelector('input[name=current]')?.focus();
-}
-resetDlg?.querySelector('form').addEventListener('submit', async (e) => {
-  if (e.submitter?.value !== 'go') return;
-  e.preventDefault();
-  const form = e.currentTarget;
-  if (!form.reportValidity()) return;
-  const f = new FormData(form);
-  const box = resetDlg.querySelector('[data-mfa-reset-err]');
-  const btn = e.submitter;
-  btn.disabled = true;
-  box.hidden = true;
-  try {
-    await api('POST', `/api/admin/users/${encodeURIComponent(resetting)}/reset-mfa`, {
-      current: String(f.get('current') || ''), code: String(f.get('code') || '').trim(),
-    });
-    resetDlg.close('done');
+  ask({
+    title: `Reset two-factor for ${username}?`, go: 'Reset two-factor',
+    sub: `Their authenticator app, passkeys and recovery codes stop working and they are signed out everywhere. Their password alone signs them in next time.`,
+    run: (proof) => api('POST', `/api/admin/users/${encodeURIComponent(id)}/reset-mfa`, proof).then(() => true),
+  }).then((ok) => {
+    if (!ok) return;
     done('Two-factor reset');
     reload();
-  } catch (x) {
-    box.querySelector('[data-mfa-reset-err-text]').textContent = x.message;
-    box.hidden = false;
-  } finally {
-    btn.disabled = false;
-  }
-});
+  });
+}

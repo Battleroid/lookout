@@ -81,7 +81,8 @@ func TestEveryRouteDeclaresAccess(t *testing.T) {
 		if r.Access == 0 {
 			t.Errorf("route %q has no access", r.Pattern)
 		}
-		if r.Access == web.AccessAdmin && !strings.Contains(r.Pattern, " /api/admin/") && !strings.HasPrefix(strings.TrimPrefix(strings.TrimPrefix(r.Pattern, "GET "), "POST "), "/admin") {
+		_, path, _ := strings.Cut(r.Pattern, " ") // the pattern's method, whatever it is
+		if r.Access == web.AccessAdmin && !strings.Contains(r.Pattern, " /api/admin/") && !strings.HasPrefix(path, "/admin") {
 			t.Errorf("route %q: admin access outside /admin and /api/admin", r.Pattern)
 		}
 	}

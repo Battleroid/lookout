@@ -405,10 +405,19 @@ func revokeAllTx(ctx context.Context, tx *sql.Tx, uid string) error {
 // SetRole changes a user's role. A demotion ends the user's sessions. The
 // last active admin can't be demoted (ErrLastAdmin).
 func (s *Store) SetRole(ctx context.Context, uid, role string, actor Actor) error {
+	_, err := s.SetRoleChanged(ctx, uid, role, actor)
+	return err
+}
+
+// SetRoleChanged is SetRole that says whether the role changed, as decided
+// inside the transaction (the role it replaced, not an earlier read).
+func (s *Store) SetRoleChanged(ctx context.Context, uid, role string, actor Actor) (bool, error) {
 	if !validRole(role) {
-		return ErrBadRole
+		return false, ErrBadRole
 	}
-	return s.db.Tx(ctx, func(tx *sql.Tx) error {
+	changed := false
+	err := s.db.Tx(ctx, func(tx *sql.Tx) error {
+		changed = false
 		old, status, err := userStateTx(ctx, tx, uid)
 		if err != nil {
 			return err
@@ -429,8 +438,10 @@ func (s *Store) SetRole(ctx context.Context, uid, role string, actor Actor) erro
 				return err
 			}
 		}
+		changed = true
 		return auditTx(ctx, tx, actor, "user.role_change", userTarget(uid), map[string]any{"from": old, "to": role}, s.now())
 	})
+	return changed && err == nil, err
 }
 
 // Disable bars a user from signing in and ends their sessions. The last

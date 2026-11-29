@@ -72,9 +72,14 @@ func (s *Service) usersPage(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
+	mineFactors, err := st.Factors(ctx, me.UserID)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
 	s.d.Render.Page(w, r, http.StatusOK, "admin/users", web.View{Title: "Users", Path: r.URL.Path, Data: map[string]any{
 		"Users": rows, "Invites": invs, "MailEnabled": s.d.Mail.Enabled(), "MyEmail": mine.Email,
-		"ReauthPassword": mine.HasPassword(), "Me": me.UserID,
+		"User": mine, "Factors": mineFactors, "Me": me.UserID,
 	}})
 }
 

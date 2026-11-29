@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-var allKinds = []string{"invite", "password_reset", "password_changed", "new_signin", "mfa_changed", "role_changed", "account_removed", "test"}
+var allKinds = []string{"invite", "password_reset", "password_changed", "new_signin", "mfa_changed", "role_changed", "account_removed", "email_changed", "test"}
 
 func sample() Data {
 	return Data{

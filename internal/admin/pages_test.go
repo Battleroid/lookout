@@ -79,6 +79,9 @@ func TestTestMail(t *testing.T) {
 	s := testutil.NewServer(t) // mail off
 	a := mkUser(t, s, "root", "root@example.com", auth.RoleAdmin)
 	c := s.SignIn(t, a.ID)
+	for i := 0; i < 5; i++ { // mail off answers before the rate limit
+		call(t, s, c, "POST", "/api/admin/mail/test", nil)
+	}
 	if res, body := call(t, s, c, "POST", "/api/admin/mail/test", nil); res.StatusCode != 409 || errCode(t, body) != "mail_disabled" {
 		t.Errorf("mail off: %d %s", res.StatusCode, body)
 	}

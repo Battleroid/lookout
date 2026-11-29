@@ -11,6 +11,7 @@ import (
 	"github.com/Battleroid/lookout/internal/auth"
 	"github.com/Battleroid/lookout/internal/mail"
 	"github.com/Battleroid/lookout/internal/testutil"
+	"github.com/Battleroid/lookout/internal/web"
 )
 
 const pw = "correct horse battery"
@@ -217,8 +218,9 @@ func TestAdminRoleChangeMailsAndRevokes(t *testing.T) {
 }
 
 func TestAdminLastAdmin409(t *testing.T) {
-	s := testutil.NewServer(t)
-	a := mkUser(t, s, "root", "", auth.RoleAdmin)
+	f := &mail.Fake{}
+	s := testutil.NewServer(t, testutil.WithMail(f))
+	a := mkUser(t, s, "root", "root@example.com", auth.RoleAdmin)
 	c := s.SignIn(t, a.ID)
 	for name, do := range map[string]func() (*testutil.Response, string){
 		"demote": func() (*testutil.Response, string) {
@@ -233,6 +235,9 @@ func TestAdminLastAdmin409(t *testing.T) {
 		if res.StatusCode != 409 || errCode(t, body) != "last_admin" {
 			t.Errorf("%s the only admin: %d %s", name, res.StatusCode, body)
 		}
+	}
+	if n := len(f.Sent()); n != 0 {
+		t.Errorf("a refused change sent %d mails", n)
 	}
 	// Another admin who is disabled does not count.
 	b := mkUser(t, s, "bea", "", auth.RoleAdmin)
@@ -288,6 +293,9 @@ func TestRemovedUserSessionDies(t *testing.T) {
 	for _, m := range f.Sent() {
 		if strings.Contains(m.Subject, "removed") || strings.Contains(m.Text, "removed") {
 			removed++
+			if m.To[0] != "u-remove@example.com" {
+				t.Errorf("removal notice went to %v", m.To)
+			}
 		}
 	}
 	if removed != 1 {
@@ -301,7 +309,7 @@ func TestReaderCannotAdmin(t *testing.T) {
 	c := s.SignIn(t, r.ID)
 	n := 0
 	for _, rt := range s.App.Routes() {
-		if rt.Access != 3 { // web.AccessAdmin
+		if rt.Access != web.AccessAdmin {
 			continue
 		}
 		method, path, _ := strings.Cut(rt.Pattern, " ")
@@ -339,5 +347,29 @@ func TestAuditRecordsActions(t *testing.T) {
 		if err != nil || actor != a.ID || ip == "" {
 			t.Errorf("%s: actor %q ip %q err %v", action, actor, ip, err)
 		}
+	}
+}
+
+func TestAdminResetMFANotifiesAndCovers(t *testing.T) {
+	f := &mail.Fake{}
+	s := testutil.NewServer(t, testutil.WithMail(f))
+	a := mkUser(t, s, "root", "", auth.RoleAdmin)
+	u := mkUser(t, s, "ann", "ann@example.com", auth.RoleReader)
+	if _, err := s.App.DB().W.Exec(`INSERT INTO user_totp (user_id, secret, created_at) VALUES (?, x'00', 1)`, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	c := s.SignIn(t, a.ID)
+	if res, _ := call(t, s, c, "POST", "/api/admin/users/"+u.ID+"/reset-mfa", map[string]string{}); res.StatusCode != 422 {
+		t.Errorf("without the admin's password: %d", res.StatusCode)
+	}
+	if res, b := call(t, s, c, "POST", "/api/admin/users/"+u.ID+"/reset-mfa", map[string]string{"current": pw}); res.StatusCode != 204 {
+		t.Fatalf("reset: %d %s", res.StatusCode, b)
+	}
+	sent := f.Sent()
+	if len(sent) != 1 || sent[0].To[0] != "ann@example.com" {
+		t.Errorf("the target was not told: %+v", sent)
+	}
+	if res, _ := call(t, s, c, "POST", "/api/admin/users/abcdefghijklmnop/role", map[string]string{"role": "reader"}); res.StatusCode != 404 {
+		t.Errorf("role of an unknown user: %d", res.StatusCode)
 	}
 }

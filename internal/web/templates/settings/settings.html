@@ -2,15 +2,17 @@
 Settings (internal/settings, js/settings.js, js/mfa.js). Data: .User
 accounts.User, .MFA accounts.MFAStatus, .SSO settings.SSOView, .Sessions
 []accounts.SessionInfo, .MustEnrollMFA. Section ids are the anchors the router
-and the SSO callback send people to: account, 2fa, sso, sessions. Only mfa.js
-is loaded for the factors: it imports webauthn.js itself.
+and the SSO callback send people to: account, 2fa, sso, sessions. Only settings.js is loaded: it imports mfa.js, which
+imports webauthn.js.
 */}}
-{{define "content"}}{{template "settings.page" .Data}}{{end}}
+{{define "content"}}{{template "settings.page" .Data}}{{if .Data.MustEnrollMFA}}<form method="post" action="/logout" data-signout><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" class="pb-btn">Sign out</button></form>{{end}}{{end}}
 {{define "settings.page"}}<header class="pb-pagehead">
   <h1 class="pb-pagehead__title">Settings</h1>
   <p class="pb-pagehead__desc">Your account and how you sign in.</p>
 </header>
-<div class="pb-settings">
+{{if .MustEnrollMFA}}<div class="pb-notice" data-status="warn" role="alert" data-mfa-gate><span class="pb-icon pb-icon--status-warn" aria-hidden="true"></span><p class="pb-notice__title">Set up two-factor sign-in first.</p><p class="pb-notice__body">This server requires it for your account. The rest of the site opens once an authenticator app or a passkey is on.</p></div>
+<div class="pb-settings"><div class="pb-settings__main">{{template "settings.mfa" .}}</div></div>
+{{else}}<div class="pb-settings">
   <ul class="pb-settings__nav" data-section-nav>
     <li><a href="#account">Account</a></li>
     <li><a href="#2fa">Two-factor</a></li>
@@ -24,10 +26,6 @@ is loaded for the factors: it imports webauthn.js itself.
       <form class="pb-fieldset" data-settings-email>
         <div class="pb-fieldset__body pb-form">
           <div class="pb-field"><label class="pb-field__label" for="set-email">Email address</label><span class="pb-input"><input id="set-email" name="email" type="email" required autocomplete="email" value="{{.User.Email}}"></span><p class="pb-field__help">Password-reset links and security notices go here. Changing it asks you to confirm it's you.</p></div>
-          {{if .User.HasPassword}}<input type="text" name="username" value="{{.User.Username}}" autocomplete="username" hidden>
-          <div class="pb-field"><label class="pb-field__label" for="set-email-current">Current password</label><span class="pb-input"><input id="set-email-current" name="current" type="password" required autocomplete="current-password"></span></div>
-          {{if .MFA.Enabled}}<div class="pb-field"><label class="pb-field__label" for="set-email-code">Authenticator or recovery code</label><span class="pb-input"><input id="set-email-code" class="pb-mono" name="code" maxlength="24" required autocomplete="one-time-code" spellcheck="false"></span></div>{{end}}
-          {{else}}<p class="pb-field__help">This account has no password: a sign-in from the last 10 minutes confirms it.</p>{{end}}
         </div>
         <div class="pb-fieldset__foot"><span class="pb-foot__status" data-status-line></span><button type="submit" class="pb-btn pb-btn--primary">Change email</button></div>
       </form>
@@ -65,10 +63,9 @@ is loaded for the factors: it imports webauthn.js itself.
       <div class="pb-fieldset__foot"><span class="pb-foot__status" data-status-line></span><button type="button" class="pb-btn" data-sessions-revoke-others>Sign out all other sessions</button></div>
     </section>
   </div>
-</div>
-{{template "settings.proof" .}}
-<script type="module" src="{{asset "js/settings.js"}}"></script>
-<script type="module" src="{{asset "js/mfa.js"}}"></script>{{end}}
+</div>{{end}}
+{{template "proof.dialog" .}}
+<script type="module" src="{{asset "js/settings.js"}}"></script>{{end}}
 
 {{/* Single sign-on: link or unlink. */}}
 {{define "settings.sso"}}{{$sso := .SSO}}<section id="sso" aria-labelledby="sso-h" data-sso-state="{{if $sso.Linked}}linked{{else}}unlinked{{end}}">
@@ -82,23 +79,6 @@ is loaded for the factors: it imports webauthn.js itself.
     </div></li>
   </ul>
 </section>{{end}}
-
-{{/* Confirm it's you before linking or unlinking (POST /api/me/sso/link and
-     /unlink take accounts.Proof). */}}
-{{define "settings.proof"}}{{if or .SSO.Enabled .SSO.Linked}}<dialog class="pb-dialog pb-dialog--sm" id="sso-proof" aria-labelledby="sso-proof-title">
-<form method="dialog" data-sso-proof>
-  <div class="pb-dialog__head"><div><h3 class="pb-dialog__title" id="sso-proof-title" data-sso-proof-title>Confirm it's you</h3><p class="pb-dialog__sub" data-sso-proof-sub></p></div>
-    <button class="pb-btn pb-btn--ghost pb-btn--icon pb-btn--sm" value="cancel" formnovalidate aria-label="Close"><span class="pb-icon pb-icon--close"></span></button></div>
-  <div class="pb-dialog__body pb-form">
-    {{if .User.HasPassword}}<input type="text" name="username" value="{{.User.Username}}" autocomplete="username" hidden>
-    <div class="pb-field"><label class="pb-field__label" for="sso-current">Current password</label><span class="pb-input"><input id="sso-current" name="current" type="password" required autocomplete="current-password"></span></div>
-    {{if .MFA.Enabled}}<div class="pb-field"><label class="pb-field__label" for="sso-code">Authenticator or recovery code</label><span class="pb-input"><input id="sso-code" class="pb-mono" name="code" maxlength="24" autocomplete="one-time-code" spellcheck="false"></span>{{if .MFA.Passkeys}}<p class="pb-field__help">Or confirm with a passkey instead.</p>{{end}}</div>
-    {{if .MFA.Passkeys}}<button type="button" class="pb-btn pb-btn--block" data-sso-proof-passkey data-webauthn-only hidden><span class="pb-icon pb-icon--key" aria-hidden="true"></span><span>Use a passkey</span></button>{{end}}{{end}}{{else}}<p>This account has no password: a sign-in from the last 10 minutes confirms it. If yours is older, sign out and sign in again first.</p>{{end}}
-    <div class="pb-notice" data-status="down" role="alert" data-sso-err hidden><span class="pb-icon pb-icon--status-down" aria-hidden="true"></span><p class="pb-notice__title" data-sso-err-text></p></div>
-  </div>
-  <div class="pb-dialog__foot"><button class="pb-btn pb-btn--ghost" value="cancel" formnovalidate>Cancel</button><button class="pb-btn pb-btn--primary" value="go" data-sso-proof-go>Continue</button></div>
-</form>
-</dialog>{{end}}{{end}}
 
 {{define "settings.mfa"}}{{$m := .MFA}}<section id="2fa" aria-labelledby="mfa-h" data-mfa data-mfa-enabled="{{if $m.Enabled}}true{{else}}false{{end}}">
   <h2 id="mfa-h">Two-factor authentication</h2>
@@ -143,21 +123,6 @@ is loaded for the factors: it imports webauthn.js itself.
     </div>
   </div>{{end}}
 </section>
-
-<dialog class="pb-dialog pb-dialog--sm" id="mfa-proof" aria-labelledby="mfa-proof-title">
-<form method="dialog" data-mfa-proof>
-  <div class="pb-dialog__head"><div><h3 class="pb-dialog__title" id="mfa-proof-title" data-mfa-proof-title>Confirm it's you</h3><p class="pb-dialog__sub" data-mfa-proof-sub></p></div>
-    <button class="pb-btn pb-btn--ghost pb-btn--icon pb-btn--sm" value="cancel" formnovalidate aria-label="Close"><span class="pb-icon pb-icon--close"></span></button></div>
-  <div class="pb-dialog__body pb-form">
-    <input type="text" name="username" value="{{.User.Username}}" autocomplete="username" hidden>
-    <div class="pb-field"><label class="pb-field__label" for="mfa-current">Current password</label><span class="pb-input"><input id="mfa-current" name="current" type="password" required autocomplete="current-password"></span></div>
-    {{if $m.Enabled}}{{if or $m.TOTPReadable $m.RecoveryLeft}}<div class="pb-field"><label class="pb-field__label" for="mfa-proof-code">{{if $m.TOTPReadable}}Authenticator or recovery code{{else}}Recovery code{{end}}</label><span class="pb-input"><input id="mfa-proof-code" class="pb-mono" name="code" maxlength="24" autocomplete="one-time-code" spellcheck="false"></span>{{if $m.Passkeys}}<p class="pb-field__help">Or confirm with a passkey instead.</p>{{end}}</div>{{end}}
-    {{if $m.Passkeys}}<button type="button" class="pb-btn pb-btn--block" value="passkey" data-mfa-proof-passkey data-webauthn-only hidden><span class="pb-icon pb-icon--key" aria-hidden="true"></span>Use a passkey</button>{{end}}{{end}}
-    <div class="pb-notice" data-status="down" role="alert" data-mfa-err hidden><span class="pb-icon pb-icon--status-down" aria-hidden="true"></span><p class="pb-notice__title" data-mfa-err-text></p></div>
-  </div>
-  <div class="pb-dialog__foot"><button class="pb-btn pb-btn--ghost" value="cancel" formnovalidate>Cancel</button><button class="pb-btn pb-btn--primary" value="go" data-mfa-proof-go>Continue</button></div>
-</form>
-</dialog>
 
 <dialog class="pb-dialog" id="mfa-totp" aria-labelledby="mfa-totp-title">
 <form method="dialog" data-mfa-totp-form>

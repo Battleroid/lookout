@@ -1,10 +1,12 @@
 // /settings: email and password (the account section), the single sign-on
-// link and the session list. Two-factor is js/mfa.js, loaded by the page too;
-// this file never imports it. Text from the server is only ever set with
+// link and the session list. It is the page's one entry module: two-factor is
+// js/mfa.js, imported below, and both share proof.js and webauthn.js. Text from the server is only ever set with
 // textContent. The password change replaces this browser's session, and so
 // its CSRF token: the page reloads afterwards.
 import { pbToast } from '/static/vendor/patchbay/patchbay.mjs';
 import { api } from './lib.js';
+import { ask } from './proof.js';
+import './mfa.js'; // the two-factor section; the page's only other script
 
 const done = (title, body) => pbToast({ title, body, status: 'ok' });
 const fail = (title, err) => pbToast({ title, body: err instanceof Error ? err.message : String(err), status: 'down' });
@@ -33,7 +35,12 @@ function bind(form, send) {
 const text = (f, k) => String(f.get(k) || '');
 
 bind(document.querySelector('[data-settings-email]'), async (f) => {
-  await api('POST', '/api/me/email', { email: text(f, 'email').trim(), current: text(f, 'current'), code: text(f, 'code').trim() });
+  const email = text(f, 'email').trim();
+  const res = await ask({
+    title: 'Change your email address?', sub: 'Confirm it’s you. Reset links sent to the old address stop working, and it is told about the change.', go: 'Change email',
+    run: (proof) => api('POST', '/api/me/email', { email, ...proof }).then(() => true),
+  });
+  if (!res) throw new Error('Not changed.');
   done('Email changed', 'Reset links sent to the old address no longer work.');
   setTimeout(() => location.reload(), 600);
 });
@@ -66,94 +73,26 @@ sessions?.addEventListener('click', async (e) => {
 });
 
 // Single sign-on: link or unlink. Both ask "confirm it's you" first
-// (dialog#sso-proof: the password and a second factor; an account with no
-// password sends nothing, and a recent sign-in covers it). Linking goes to the
-// provider and comes back to /settings#sso.
-const proofDlg = document.getElementById('sso-proof');
-let pending = null; // { run, passkey }
-
-function showErr(msg) {
-  const box = proofDlg.querySelector('[data-sso-err]');
-  box.querySelector('[data-sso-err-text]').textContent = msg || '';
-  box.hidden = !msg;
-}
-
-function proof() {
-  const f = new FormData(proofDlg.querySelector('form'));
-  return { current: text(f, 'current'), code: text(f, 'code').trim(), passkey: pending?.passkey || '' };
-}
-
-function ask(title, sub, go, run) {
-  proofDlg.querySelector('form').reset();
-  proofDlg.querySelector('[data-sso-proof-title]').textContent = title;
-  proofDlg.querySelector('[data-sso-proof-sub]').textContent = sub;
-  proofDlg.querySelector('[data-sso-proof-go]').textContent = go;
-  showErr('');
-  pending = { run, passkey: '' };
-  proofDlg.showModal();
-  proofDlg.querySelector('input[name=current]')?.focus();
-}
-
-async function runProof(btn) {
-  const form = proofDlg.querySelector('form');
-  if (!form.reportValidity()) return;
-  showErr('');
-  btn.disabled = true;
-  try {
-    await pending.run(proof());
-  } catch (x) {
-    showErr(x.message);
-    pending.passkey = ''; // a proof works once
-  } finally {
-    btn.disabled = false;
-  }
-}
-
-if (proofDlg) {
-  proofDlg.querySelector('form').addEventListener('submit', (e) => {
-    if (e.submitter?.value !== 'go') return; // Cancel and Close just close
-    e.preventDefault();
-    runProof(e.submitter);
-  });
-  proofDlg.addEventListener('close', () => {
-    pending = null;
-  });
-  const pk = proofDlg.querySelector('[data-sso-proof-passkey]');
-  if (pk) {
-    // The same module mfa.js imports: the browser loads it once.
-    import('./webauthn.js').then(({ assertion, message, supported }) => {
-      if (supported()) pk.hidden = false;
-      pk.addEventListener('click', async () => {
-        const pw = proofDlg.querySelector('input[name=current]');
-        if (pw && !pw.reportValidity()) return;
-        showErr('');
-        try {
-          const opts = await api('POST', '/api/me/mfa/reauth/passkey');
-          pending.passkey = JSON.stringify(await assertion(opts));
-        } catch (x) {
-          showErr(message(x) || x.message);
-          return;
-        }
-        runProof(proofDlg.querySelector('[data-sso-proof-go]'));
-      });
-    });
-  }
-}
-
+// (proof.js). Linking then goes to the provider and comes back to
+// /settings#sso.
 document.querySelector('[data-sso-link]')?.addEventListener('click', (e) => {
   const name = e.currentTarget.dataset.ssoName;
-  ask(`Link your ${name} account`, `Then ${name} asks you to sign in there, and you come back here.`, `Continue to ${name}`, async (p) => {
-    const res = await api('POST', '/api/me/sso/link', p);
-    location.assign(res.url);
+  ask({
+    title: `Link your ${name} account`, sub: `Then ${name} asks you to sign in there, and you come back here.`, go: `Continue to ${name}`,
+    run: async (p) => {
+      const res = await api('POST', '/api/me/sso/link', p);
+      location.assign(res.url);
+    },
   });
 });
 
 document.querySelector('[data-sso-unlink]')?.addEventListener('click', (e) => {
   const { ssoName: name, provider } = e.currentTarget.dataset;
-  ask(`Unlink your ${name} account?`, `You won't be able to sign in with ${name} until you link it again.`, 'Unlink', async (p) => {
-    await api('POST', '/api/me/sso/unlink', { ...p, provider });
-    proofDlg.close();
-    location.assign('/settings#sso');
-    location.reload();
+  ask({
+    title: `Unlink your ${name} account?`, sub: `You won't be able to sign in with ${name} until you link it again.`, go: 'Unlink',
+    run: async (p) => {
+      await api('POST', '/api/me/sso/unlink', { ...p, provider });
+      location.reload();
+    },
   });
 });

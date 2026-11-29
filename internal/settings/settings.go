@@ -63,6 +63,11 @@ func (s *Service) page(w http.ResponseWriter, r *http.Request) {
 		fail(err)
 		return
 	}
+	factors, err := s.d.Accounts.Store().Factors(ctx, p.UserID)
+	if err != nil {
+		fail(err)
+		return
+	}
 	sessions, err := s.d.Accounts.Sessions().List(ctx, p.UserID, p.SessionID)
 	if err != nil {
 		fail(err)
@@ -76,6 +81,6 @@ func (s *Service) page(w http.ResponseWriter, r *http.Request) {
 		sso.Linked = &ids[0]
 	}
 	s.d.Render.Page(w, r, http.StatusOK, "settings/settings", web.View{Title: "Settings", Path: r.URL.Path, Data: map[string]any{
-		"User": u, "MFA": mfa, "SSO": sso, "MustEnrollMFA": p.MustEnrollMFA, "Sessions": sessions,
+		"User": u, "Factors": factors, "MFA": mfa, "SSO": sso, "MustEnrollMFA": p.MustEnrollMFA, "Sessions": sessions,
 	}})
 }

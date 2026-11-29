@@ -8,11 +8,11 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/Battleroid/lookout/internal/accounts"
 	"github.com/Battleroid/lookout/internal/auth"
+	"github.com/Battleroid/lookout/internal/clientip"
 	"github.com/Battleroid/lookout/internal/config"
 	"github.com/Battleroid/lookout/internal/db"
 	"github.com/Battleroid/lookout/internal/ids"
@@ -112,21 +112,25 @@ func (s *Service) setRole(w http.ResponseWriter, r *http.Request) {
 		s.d.Errors.Error(w, r, http.StatusUnprocessableEntity, "invalid", "Role must be admin or reader.")
 		return
 	}
-	switch err := s.d.Accounts.Store().SetRole(r.Context(), u.ID, in.Role, accounts.RequestActor(r)); {
+	changed, err := s.d.Accounts.Store().SetRoleChanged(r.Context(), u.ID, in.Role, accounts.RequestActor(r))
+	switch {
 	case errors.Is(err, accounts.ErrLastAdmin):
 		s.lastAdmin(w, r)
+		return
+	case errors.Is(err, accounts.ErrNotFound):
+		s.d.Errors.Error(w, r, http.StatusNotFound, "not_found", "No such user.")
 		return
 	case err != nil:
 		s.serverError(w, r, err)
 		return
 	}
-	if u.Role != in.Role {
+	if changed {
 		s.d.Accounts.Notify(r.Context(), u, "role_changed", mail.Data{Role: in.Role})
 	}
 	web.JSON(w, http.StatusOK, map[string]string{"role": in.Role})
 }
 
-// others counts the active admins besides the target, for the self checks.
+// isLastAdmin reports whether u is the only active admin, for the self checks.
 func (s *Service) isLastAdmin(r *http.Request, u accounts.User) (bool, error) {
 	if u.Role != auth.RoleAdmin || !u.Active() {
 		return false, nil
@@ -175,6 +179,8 @@ func (s *Service) setStatus(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, accounts.ErrLastAdmin):
 		s.lastAdmin(w, r)
+	case errors.Is(err, accounts.ErrNotFound):
+		s.d.Errors.Error(w, r, http.StatusNotFound, "not_found", "No such user.")
 	case err != nil:
 		s.serverError(w, r, err)
 	default:
@@ -244,6 +250,7 @@ func (s *Service) resetMFA(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.serverError(w, r, err)
 	default:
+		s.d.Accounts.Notify(r.Context(), u, "mfa_changed", mail.Data{IP: clientip.From(r.Context()).String()})
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusNoContent)
 	}
@@ -253,13 +260,13 @@ func (s *Service) resetMFA(w http.ResponseWriter, r *http.Request) {
 // own address, so the mail settings can be checked.
 func (s *Service) testMail(w http.ResponseWriter, r *http.Request) {
 	p := auth.FromContext(r.Context())
+	if !s.d.Mail.Enabled() {
+		s.d.Errors.Error(w, r, http.StatusConflict, "mail_disabled", "Mail isn't set up: set LOOKOUT_SMTP_HOST.")
+		return
+	}
 	if ok, wait := s.mailTest.Allow(p.UserID); !ok {
 		w.Header().Set("Retry-After", "60")
 		s.d.Errors.Error(w, r, http.StatusTooManyRequests, "rate_limited", "Too many test mails. Try again in "+wait.Round(time.Second).String()+".")
-		return
-	}
-	if !s.d.Mail.Enabled() {
-		s.d.Errors.Error(w, r, http.StatusConflict, "mail_disabled", "Mail isn't set up: set LOOKOUT_SMTP_HOST.")
 		return
 	}
 	u, err := s.d.Accounts.Store().UserByID(r.Context(), p.UserID)
@@ -285,5 +292,5 @@ func (s *Service) testMail(w http.ResponseWriter, r *http.Request) {
 	if err := s.d.Accounts.Store().Audit(r.Context(), accounts.RequestActor(r), "mail.test", "user:"+u.ID, nil); err != nil {
 		s.d.Log.WarnContext(r.Context(), "audit write failed", "action", "mail.test", "err", err)
 	}
-	web.JSON(w, http.StatusOK, map[string]string{"sentTo": strings.ToLower(u.Email)})
+	web.JSON(w, http.StatusOK, map[string]string{"sentTo": u.Email})
 }

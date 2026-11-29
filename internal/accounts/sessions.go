@@ -269,7 +269,7 @@ func (m *Sessions) RevokeOthers(ctx context.Context, uid, keepID string) (int, e
 	err := m.db.Tx(ctx, func(tx *sql.Tx) error {
 		keep, err := hex.DecodeString(keepID)
 		if err != nil || len(keep) != 32 {
-			keep = []byte{}
+			return errors.New("accounts: not a session id") // never delete everything on a bad id
 		}
 		res, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ? AND id != ?`, uid, keep)
 		if err != nil {
