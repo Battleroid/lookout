@@ -1,0 +1,6 @@
+# Test fixtures, not secrets: a fixed 32-byte LOOKOUT_SECRET_KEY ("0123456789abcdef" twice)
+# used by Go tests. gitleaks' generic-api-key rule matches the variable name.
+d098a27326a45b0212e16857d962fd98f6acef0f:cmd/lookout/admin_test.go:generic-api-key:13
+5cabd327e50abe58d0bf1552cc00d48204fe7d72:cmd/lookout/serve_test.go:generic-api-key:50
+5cabd327e50abe58d0bf1552cc00d48204fe7d72:cmd/lookout/serve_test.go:generic-api-key:163
+5cabd327e50abe58d0bf1552cc00d48204fe7d72:internal/config/config_test.go:generic-api-key:17
