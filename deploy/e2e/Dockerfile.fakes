@@ -1,0 +1,24 @@
+# The synthetic Docker, Prometheus, Loki and Alertmanager fakes (cmd/lookout-fakes) for the
+# e2e suite (deploy/e2e/compose.yml). Test-only: the release image (../../Dockerfile) never
+# ships this binary. Same pinned base images as the release image.
+
+FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine3.24 AS build
+ARG TARGETOS TARGETARCH
+WORKDIR /src
+ENV CGO_ENABLED=0 GOFLAGS=-buildvcs=false
+COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
+COPY . .
+RUN --mount=type=cache,target=/root/.cache/go-build --mount=type=cache,target=/go/pkg/mod \
+    GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags "-s -w" -o /out/lookout-fakes ./cmd/lookout-fakes
+
+FROM alpine:3.24.4
+# /shared is the volume the fakes hand to lookout: the Docker socket, the manifests, the
+# Caddyfile and the env file. Lookout's uid, so it can enter the 0700 temp dir.
+RUN mkdir /shared && chown 10001:10001 /shared
+COPY --from=build /out/lookout-fakes /usr/local/bin/lookout-fakes
+USER 10001:10001
+ENV TMPDIR=/shared
+# The fakes print the LOOKOUT_* exports once every listener is up; the last one is the Caddyfile.
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --start-interval=1s CMD ["grep", "-q", "LOOKOUT_CADDYFILE", "/shared/env"]
+ENTRYPOINT ["sh", "-c", "exec lookout-fakes > /shared/env"]

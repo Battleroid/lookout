@@ -4,7 +4,7 @@ Lookout is read-only observability for the Docker Compose stacks on one host. Te
 
 ## Status
 
-Milestone 2 of 8: accounts and sign-in (password, TOTP, passkeys, SSO) and optional mail, on top of the scaffold and release pipeline. Sources and the real pages arrive in later milestones; design notes and milestone plans are kept privately by the maintainer.
+Milestone 4 of 8: the pages exist. The host overview, each stack's page (overview, containers, networks, storage) and each container's page, on top of the accounts and sign-in from milestone 2. Logs, metrics charts, alerts, history and diagrams arrive in later milestones; design notes and milestone plans are kept privately by the maintainer.
 
 ## Quick start
 
@@ -18,6 +18,10 @@ make help     # every target
 ```
 
 See [CLAUDE.md](CLAUDE.md) for the layout and development rules.
+
+## Development
+
+`make e2e-isolated` runs the Playwright suite (`test/e2e`) against the synthetic `lookout-fakes` in an isolated compose project (`deploy/e2e/compose.yml`, with no published ports and no route out). It builds `lookout:dev`, signs in as a throwaway admin, runs axe on the pages and always tears the project down. The report lands in `test/e2e/playwright-report`.
 
 ## Signing in
 

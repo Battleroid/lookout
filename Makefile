@@ -17,10 +17,10 @@ DOCKER_RUN := docker run --rm -u $(shell id -u):$(shell id -g) \
 	-e GOLANGCI_LINT_CACHE=/cache/golangci -e GOFLAGS=-buildvcs=false \
 	-v $(CACHE):/cache -v $(CURDIR):/src -w /src
 
-.PHONY: help check-no-html dev-image go test test-go lint vuln fmt tidy build image smoke clean vendor-patchbay
+.PHONY: help check-no-html dev-image go test test-go lint vuln fmt tidy build image smoke e2e-isolated clean vendor-patchbay
 
 help: ## list targets
-	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "%-12s %s\n", $$1, $$2}'
+	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "%-12s %s\n", $$1, $$2}'
 
 $(CACHE):
 	mkdir -p $(CACHE)/go-build $(CACHE)/go-mod $(CACHE)/golangci
@@ -70,6 +70,9 @@ smoke: ## run the image, wait for its healthcheck, fetch the sign-in page, alway
 	echo "$$status"; \
 	[ "$$status" = healthy ] || { docker logs lookout-smoke; exit 1; }; \
 	docker exec lookout-smoke wget -qO- http://127.0.0.1:8080/login | grep -q Lookout
+
+e2e-isolated: ## Playwright e2e against lookout-fakes in an isolated compose project (scripts/e2e.sh)
+	IMAGE=$(IMAGE) bash scripts/e2e.sh
 
 clean: ## remove build output
 	rm -rf bin

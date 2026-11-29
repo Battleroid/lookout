@@ -1,5 +1,5 @@
-# Tests, lint, vulnerability check and the image build on every pull request and every
-# push to main.
+# Tests, lint, vulnerability check, the image build and the e2e suite on every pull request
+# and every push to main.
 #
 # The jobs call the Makefile, which runs every tool in a pinned container
 # (docker/dev.Dockerfile), so CI and a local checkout use the same toolchain; the hosted
@@ -56,3 +56,24 @@ jobs:
       - name: Smoke test the image
         run: make smoke IMAGE="lookout:ci-$GITHUB_SHA"
       # Releases build and push multi-arch images from .github/workflows/release.yml.
+
+  e2e:
+    needs: [test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Playwright against lookout-fakes in an isolated compose project (deploy/e2e).
+      - name: e2e suite
+        run: scripts/e2e.sh
+      - name: Upload the Playwright report
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-report
+          path: |
+            test/e2e/playwright-report/
+            test/e2e/test-results/
+          retention-days: 7

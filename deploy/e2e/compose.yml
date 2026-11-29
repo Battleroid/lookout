@@ -1,0 +1,72 @@
+# The e2e suite's isolated world: lookout against the synthetic fakes, driven by Playwright.
+# Run it with `make e2e-isolated` (scripts/e2e.sh), which uses the project name lookout-e2e
+# and always tears it down with its volumes.
+#
+# Networking: nothing publishes a port and nothing reaches the internet.
+# - lookout-fakes binds loopback only, on ephemeral ports, and serves Docker on a unix
+#   socket. So lookout joins the fakes' network namespace (network_mode: service:fakes)
+#   and the browser joins lookout's (service:lookout): one loopback for all three.
+# - That namespace is attached to one internal network, which has no route out.
+# - The browser opens http://localhost:8080. Chromium treats localhost as a secure context,
+#   so the __Host- cookies and WebAuthn work over plain http, and config allows http only
+#   for a loopback host.
+# - The fakes hand lookout their socket, manifests, Caddyfile and the LOOKOUT_* exports
+#   (with the ports they picked) through the shared volume.
+name: lookout-e2e
+
+services:
+  fakes:
+    build:
+      context: ../..
+      dockerfile: deploy/e2e/Dockerfile.fakes
+    image: lookout-fakes:e2e
+    networks: [isolated]
+    volumes:
+      - shared:/shared
+
+  lookout:
+    image: ${IMAGE:-lookout:dev}
+    network_mode: "service:fakes"
+    depends_on:
+      fakes:
+        condition: service_healthy
+    volumes:
+      - shared:/shared
+    # The fakes' exports name their ports and paths; everything static is below, so that
+    # `compose exec lookout lookout admin ...` sees it too.
+    entrypoint: ["sh", "-c", ". /shared/env && exec lookout serve"]
+    environment:
+      LOOKOUT_BASE_URL: http://localhost:8080
+      # A fixed, obviously fake test key (the gitleaks allowlist value). Test data only.
+      LOOKOUT_SECRET_KEY: 0123456789abcdef0123456789abcdef
+      LOOKOUT_REQUIRE_MFA: all
+      LOOKOUT_DATA_DIR: /data
+      LOOKOUT_LAN_ONLY_SUFFIXES: lan.example.com
+      LOOKOUT_LOG_LEVEL: warn
+
+  e2e:
+    image: mcr.microsoft.com/playwright:v1.65.1-noble
+    network_mode: "service:lookout"
+    depends_on:
+      lookout:
+        condition: service_healthy
+    user: "${E2E_UID:-1000}:${E2E_GID:-1000}"
+    working_dir: /e2e
+    volumes:
+      - ../../test/e2e:/e2e
+    environment:
+      HOME: /tmp
+      NPM_CONFIG_UPDATE_NOTIFIER: "false"
+      CI: ${CI:-}
+      E2E_BASE_URL: http://localhost:8080
+      E2E_USER: ${E2E_USER:-}
+      E2E_PASS: ${E2E_PASS:-}
+    shm_size: 1gb
+    init: true
+
+volumes:
+  shared:
+
+networks:
+  isolated:
+    internal: true
