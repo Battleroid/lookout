@@ -331,6 +331,11 @@ func TestPrometheus(t *testing.T) {
 	if health["shop-api:9090"] != "up" || health["wiki:8080"] != "down" || health["host.docker.internal:9100"] != "up" {
 		t.Fatalf("targets %v", health)
 	}
+	for _, x := range tg {
+		if x.Job == "blackbox" && (x.ScrapeURL != "edge-proxy:9115" || x.Labels["instance"] != "https://wiki.example.com/" || x.Health != "up") {
+			t.Fatalf("blackbox target %+v", x)
+		}
+	}
 	at := time.Now()
 	for _, m := range []string{
 		"zfs_dataset_used_bytes", "zfs_dataset_available_bytes", "zfs_dataset_quota_bytes", "zfs_newest_snapshot_timestamp_seconds",

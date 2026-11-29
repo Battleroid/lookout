@@ -6,16 +6,19 @@ import (
 	"net/http"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/Battleroid/lookout/internal/sources/alertmanager"
 	"github.com/Battleroid/lookout/internal/sources/docker"
+	"github.com/Battleroid/lookout/internal/sources/httpx"
 	"github.com/Battleroid/lookout/internal/sources/prom"
 )
 
 func fixedReason(r string) bool {
 	switch r {
-	case reasonTimeout, reasonUnreachable, reasonStatus, reasonTooLarge, reasonFailed, reasonStream:
+	case reasonTimeout, reasonUnreachable, reasonStatus, reasonTooLarge, reasonFailed, reasonStream, reasonInconsistent:
 		return true
 	}
 	return false
@@ -169,10 +172,11 @@ func TestPromDownKeepsLastData(t *testing.T) {
 }
 
 func TestEventDebounce(t *testing.T) {
+	const debounce = 300 * time.Millisecond
 	r := newRig(t)
 	cd := &countingDocker{DockerSource: r.dc, connected: make(chan struct{})}
 	d := r.deps()
-	d.Docker, d.Resync = cd, time.Hour // the default 2s debounce
+	d.Docker, d.Debounce, d.Resync = cd, debounce, time.Hour
 	i := New(d)
 	running(t, i)
 	select {
@@ -184,21 +188,39 @@ func TestEventDebounce(t *testing.T) {
 
 	start := time.Now()
 	r.w.AddStack("blog") // create, start
-	time.Sleep(400 * time.Millisecond)
-	r.w.Stop("blog-app") // kill, die, stop: five events inside one second
-	if time.Since(start) > time.Second {
-		t.Fatal("events took over a second to emit")
-	}
+	r.w.Stop("blog-app") // kill, die, stop: five events at once
 	eventually(t, 5*time.Second, "debounced rebuild", func() bool { return cd.lists.Load() > base })
-	if el := time.Since(start); el < DefaultDebounce-100*time.Millisecond {
+	if el := time.Since(start); el < debounce-50*time.Millisecond {
 		t.Fatalf("rebuilt after %v, before the debounce", el)
 	}
-	time.Sleep(DefaultDebounce + 500*time.Millisecond)
-	if n := cd.lists.Load() - base; n != 1 {
-		t.Fatalf("%d rebuilds for 5 events, want 1", n)
+	time.Sleep(3 * debounce)
+	if n := cd.lists.Load() - base; n < 1 || n > 2 {
+		t.Fatalf("%d rebuilds for 5 events, want 1 or 2", n)
 	}
 	if h := stackOf(t, i.Snapshot(), "blog").Health; h != HealthDown {
 		t.Fatalf("blog %s", h)
+	}
+}
+
+// A steady event stream must not starve rebuilds: the debounce is armed by
+// the first event and not reset by later ones.
+func TestEventStreamDoesNotStarve(t *testing.T) {
+	const debounce = 150 * time.Millisecond
+	r := newRig(t)
+	cd := &countingDocker{DockerSource: r.dc, connected: make(chan struct{})}
+	d := r.deps()
+	d.Docker, d.Debounce, d.Resync = cd, debounce, time.Hour
+	i := New(d)
+	running(t, i)
+	<-cd.connected
+	base := cd.lists.Load()
+	stop := time.Now().Add(8 * debounce)
+	for time.Now().Before(stop) {
+		i.onEvent(docker.Event{Type: "container", Action: "health_status"})
+		time.Sleep(debounce / 10)
+	}
+	if n := cd.lists.Load() - base; n < 4 {
+		t.Fatalf("%d rebuilds during a steady stream over 8 debounce periods", n)
 	}
 }
 
@@ -258,7 +280,7 @@ func TestDisabledSources(t *testing.T) {
 	i := New(Deps{Prom: nilProm, Clock: clock})
 	i.refresh(context.Background())
 	s := i.Snapshot()
-	if len(s.Sources) != 5 {
+	if len(s.Sources) != 6 {
 		t.Fatalf("sources %+v", s.Sources)
 	}
 	for _, st := range s.Sources {
@@ -332,6 +354,15 @@ func TestNoSecretsInSnapshot(t *testing.T) {
 	r := newRig(t)
 	d := r.deps()
 	d.Resync = 50 * time.Millisecond
+	// A non-aggregating rule over cAdvisor series carries container labels
+	// and env into the alert.
+	d.AM = extraAlerts{AlertSource: r.ac, extra: []alertmanager.Alert{{
+		Fingerprint: "c1", Name: "MemoryHigh", Labels: map[string]string{
+			"alertname": "MemoryHigh", "name": "shop-api",
+			"container_label_x_basicauth_users": "u:$2y$05$fakehash",
+			"container_env_db_password":         "hunter2",
+		},
+	}}}
 	i := New(d)
 	running(t, i)
 	eventually(t, 5*time.Second, "docker ok", func() bool {
@@ -341,7 +372,8 @@ func TestNoSecretsInSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(full), "DB_PASSWORD") || !strings.Contains(string(full), "shop-api") {
+	if !strings.Contains(string(full), "DB_PASSWORD") || !strings.Contains(string(full), "MemoryHigh") ||
+		!strings.Contains(string(full), "container_label_x_basicauth_users") {
 		t.Fatal("snapshot is missing the planted container; the test proves nothing")
 	}
 
@@ -363,5 +395,118 @@ func TestNoSecretsInSnapshot(t *testing.T) {
 				t.Errorf("%s contains %q", name, secret)
 			}
 		}
+	}
+}
+
+func TestAlertmanagerDownAndRecovers(t *testing.T) {
+	r := newRig(t)
+	i := New(r.deps())
+	ctx := context.Background()
+	i.refresh(ctx)
+	r.am.down.Store(true)
+	i.refresh(ctx)
+	s := i.Snapshot()
+	if st := sourceOf(s, NameAlertmanager); st.State != StateDown || st.Error != reasonStatus {
+		t.Fatalf("alertmanager %+v", st)
+	}
+	if len(stackOf(t, s, "shop").Alerts) != 2 || len(s.HostAlerts) != 1 {
+		t.Fatalf("last good alerts dropped: %+v %+v", stackOf(t, s, "shop").Alerts, s.HostAlerts)
+	}
+	since := sourceOf(s, NameAlertmanager).Since
+	r.am.down.Store(false)
+	i.refresh(ctx)
+	if st := sourceOf(i.Snapshot(), NameAlertmanager); st.State != StateOK || st.Error != "" || st.Since.Before(since) {
+		t.Fatalf("alertmanager after recovery %+v", st)
+	}
+	if !strings.Contains(r.logs.String(), "source=alertmanager") {
+		t.Fatalf("no alertmanager transition logged:\n%s", r.logs.String())
+	}
+}
+
+// failQuery fails every instant query; targets still work.
+type failQuery struct{ PromSource }
+
+func (failQuery) Query(context.Context, string, time.Time) (prom.Vector, error) {
+	return prom.Vector{}, httpx.ErrStatus
+}
+
+func TestDatasetQueryFailureKeepsFreshTargets(t *testing.T) {
+	r := newRig(t)
+	d := r.deps()
+	i := New(d)
+	ctx := context.Background()
+	i.refresh(ctx)
+	i.d.Prom = failQuery{r.pc}
+	r.w.Stop("shop-api") // its target goes down
+	i.refresh(ctx)
+	s := i.Snapshot()
+	if st := sourceOf(s, NamePrometheus); st.State != StateOK {
+		t.Fatalf("prometheus %+v", st)
+	}
+	if st := sourceOf(s, NameDatasets); st.State != StateDown || st.Error != reasonStatus {
+		t.Fatalf("datasets %+v", st)
+	}
+	shop := stackOf(t, s, "shop")
+	if len(shop.Targets) != 1 || shop.Targets[0].Health != "down" {
+		t.Fatalf("targets not fresh: %+v", shop.Targets)
+	}
+	if shop.Volumes[0].UsedBytes == nil {
+		t.Fatalf("last good dataset usage dropped: %+v", shop.Volumes)
+	}
+}
+
+func TestEveryInspectNotFoundIsInconsistent(t *testing.T) {
+	r := newRig(t)
+	i := New(r.deps())
+	ctx := context.Background()
+	i.refresh(ctx)
+	r.docker.inspectCode.Store(http.StatusNotFound)
+	i.refresh(ctx)
+	s := i.Snapshot()
+	if st := sourceOf(s, NameDocker); st.State != StateDown || st.Error != reasonInconsistent {
+		t.Fatalf("docker %+v", st)
+	}
+	if n := len(stackOf(t, s, "shop").Containers); n != 3 {
+		t.Fatalf("last good containers dropped: %d", n)
+	}
+}
+
+// blockingAlerts hangs until its context ends while block is set.
+type blockingAlerts struct {
+	AlertSource
+	block *atomic.Bool
+}
+
+func (b blockingAlerts) Alerts(ctx context.Context) ([]alertmanager.Alert, error) {
+	if b.block.Load() {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return b.AlertSource.Alerts(ctx)
+}
+
+func TestBuildDeadline(t *testing.T) {
+	r := newRig(t)
+	block := &atomic.Bool{}
+	d := r.deps()
+	d.AM, d.BuildTimeout = blockingAlerts{AlertSource: r.ac, block: block}, 300*time.Millisecond
+	i := New(d)
+	ctx := context.Background()
+	i.refresh(ctx)
+	block.Store(true)
+	start := time.Now()
+	i.refresh(ctx)
+	if el := time.Since(start); el > 2*time.Second {
+		t.Fatalf("build took %v past its deadline", el)
+	}
+	s := i.Snapshot()
+	if st := sourceOf(s, NameAlertmanager); st.State != StateDown || st.Error != reasonTimeout {
+		t.Fatalf("alertmanager %+v", st)
+	}
+	if st := sourceOf(s, NameDocker); st.State != StateOK {
+		t.Fatalf("docker %+v", st)
+	}
+	if len(stackOf(t, s, "shop").Alerts) != 2 {
+		t.Fatal("last good alerts dropped on timeout")
 	}
 }

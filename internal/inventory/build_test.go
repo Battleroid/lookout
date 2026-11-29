@@ -1,10 +1,12 @@
 package inventory
 
 import (
+	"context"
 	"encoding/json"
 	"math"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -90,6 +92,10 @@ func TestHealth(t *testing.T) {
 		{"unhealthy", Stack{Containers: []Container{c("running", "unhealthy")}}, HealthDegraded},
 		{"target down", Stack{Containers: []Container{c("running", "")}, Targets: []MetricTarget{{Health: "down"}}}, HealthDegraded},
 		{"target up", Stack{Containers: []Container{c("running", "")}, Targets: []MetricTarget{{Health: "up"}}}, HealthOK},
+		{"restarting", Stack{Containers: []Container{c("running", ""), c("restarting", "")}}, HealthDegraded},
+		{"dead", Stack{Containers: []Container{c("running", ""), c("dead", "")}}, HealthDegraded},
+		{"paused", Stack{Containers: []Container{c("running", ""), c("paused", "")}}, HealthDegraded},
+		{"only paused", Stack{Containers: []Container{c("paused", "")}}, HealthDown},
 	} {
 		if got := health(&tc.st); got != tc.want {
 			t.Errorf("%s: %s, want %s", tc.name, got, tc.want)
@@ -105,7 +111,8 @@ func TestJoinTargets(t *testing.T) {
 	shop := stackOf(t, s, "shop")
 	// shop-api answers to "shop-api" as its name and as an alias on two
 	// networks: still one container.
-	if len(shop.Targets) != 1 || shop.Targets[0].Container != "shop-api" || shop.Targets[0].Instance != "shop-api:9090" || shop.Targets[0].Health != "up" {
+	if len(shop.Targets) != 1 || shop.Targets[0].Container != "shop-api" || shop.Targets[0].Instance != "shop-api:9090" ||
+		shop.Targets[0].Health != "up" || !shop.Targets[0].Declared {
 		t.Fatalf("shop targets %+v", shop.Targets)
 	}
 	wiki := stackOf(t, s, "wiki")
@@ -121,6 +128,14 @@ func TestJoinTargets(t *testing.T) {
 
 	d := r.deps()
 	d.Docker = aliasDocker{DockerSource: r.dc, container: "shop-web", alias: "shop-api"}
+	// The shop manifest declares shop-api:9090, which places the target
+	// even when the host is ambiguous, but names no container.
+	s = built(t, d)
+	if got := stackOf(t, s, "shop").Targets; len(got) != 1 || !got[0].Declared || got[0].Container != "" {
+		t.Fatalf("declared target %+v", got)
+	}
+	// Without the declaration, the ambiguous target is unmatched.
+	d.Manifests = nil
 	s = built(t, d)
 	if got := stackOf(t, s, "shop").Targets; len(got) != 0 {
 		t.Fatalf("ambiguous target still joined: %+v", got)
@@ -164,9 +179,15 @@ func TestJoinRoutesManifestWins(t *testing.T) {
 	if rt := byKey["shop.example.com/"]; rt.Source != RouteManifest || rt.Upstream != "shop-app:8080" || rt.Container != "shop-web" || !rt.Verified {
 		t.Fatalf("shop route %+v", rt)
 	}
-	// The manifest's api route replaces the Caddyfile's unverified one.
-	if rt := byKey["api.example.com/"]; rt.Source != RouteManifest || rt.Upstream != "api:9000" || rt.Container != "shop-api" {
+	// The manifest's api route replaces the Caddyfile's unverified one, on
+	// a different upstream: it wins but is not verified, and the
+	// disagreement is reported.
+	if rt := byKey["api.example.com/"]; rt.Source != RouteManifest || rt.Upstream != "api:9000" || rt.Container != "shop-api" || rt.Verified {
 		t.Fatalf("api route %+v", rt)
+	}
+	if cs := s.Unmatched.RouteConflicts; len(cs) != 1 || cs[0].FQDN != "api.example.com" || cs[0].Kind != ConflictManifest ||
+		!slices.Equal(cs[0].Fields, []string{"upstream", "verified"}) || !slices.Equal(cs[0].Upstreams, []string{"api:9000", "web:8080"}) {
+		t.Fatalf("conflicts %+v", cs)
 	}
 	if rt := byKey["shop.example.com/ws"]; rt.Source != RouteCaddyfile || rt.Container != "shop-web" {
 		t.Fatalf("ws route %+v", rt)
@@ -363,7 +384,10 @@ func TestJoinAlertsAmbiguousJob(t *testing.T) {
 	cs := []docker.Container{{Name: "a", Project: "p"}, {Name: "b", Project: "q"}}
 	s := build(inputs{
 		containers: cs,
-		targets:    []prom.Target{{Job: "j", ScrapeURL: "a:1"}, {Job: "j", ScrapeURL: "b:1"}},
+		targets: []prom.Target{
+			{Job: "j", ScrapeURL: "a:1", Labels: map[string]string{"instance": "a:1"}},
+			{Job: "j", ScrapeURL: "b:1", Labels: map[string]string{"instance": "b:1"}},
+		},
 		alerts: []alertmanager.Alert{
 			{Fingerprint: "1", Name: "Both", Labels: map[string]string{"job": "j"}},
 			{Fingerprint: "2", Name: "One", Labels: map[string]string{"job": "j", "instance": "b:1"}},
@@ -385,5 +409,264 @@ func TestHostOf(t *testing.T) {
 		if got := hostOf(in); got != want {
 			t.Errorf("hostOf(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestRouteAgreement(t *testing.T) {
+	cs := []docker.Container{{Name: "app", Project: "p"}}
+	ms := map[string]manifest.Manifest{"p": {Stack: "p", Routes: []manifest.Route{
+		{FQDN: "same.example.com", Upstream: "app:80", Exposure: "public"},
+		{FQDN: "exp.example.com", Upstream: "app:80", Exposure: "lan_only"},
+		{FQDN: "unv.example.com", Upstream: "app:80", Exposure: "public"},
+		{FQDN: "none.example.com", Upstream: "app:80", Exposure: "public"},
+	}}}
+	caddy := []caddyfile.Route{
+		{Stack: "p", FQDN: "SAME.example.com", Path: "/", Upstream: "APP:80", Exposure: caddyfile.Public, Verified: true},
+		{Stack: "p", FQDN: "exp.example.com", Upstream: "app:80", Exposure: caddyfile.Public, Verified: true},
+		{Stack: "p", FQDN: "unv.example.com", Upstream: "app:80", Exposure: caddyfile.Public, Verified: false},
+		{Stack: "p", FQDN: "dup.example.com", Upstream: "app:1", Exposure: caddyfile.Public, Verified: true},
+		{Stack: "p", FQDN: "dup.example.com", Path: "/", Upstream: "app:2", Exposure: caddyfile.LANOnly, Verified: true},
+	}
+	verified := func(s Snapshot) map[string]bool {
+		out := map[string]bool{}
+		for _, r := range stackOf(t, s, "p").Routes {
+			out[r.FQDN] = r.Verified
+		}
+		return out
+	}
+
+	s := build(inputs{containers: cs, manifests: ms, routes: caddy, caddyEnabled: true}, time.Unix(0, 0))
+	if got, want := verified(s), map[string]bool{
+		"same.example.com": true, "exp.example.com": false, "unv.example.com": false, "none.example.com": false, "dup.example.com": true,
+	}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("verified %v, want %v", got, want)
+	}
+	for _, r := range stackOf(t, s, "p").Routes {
+		if r.FQDN == "exp.example.com" && (r.Exposure != "lan_only" || r.Source != RouteManifest) {
+			t.Fatalf("manifest exposure did not win %+v", r)
+		}
+		if r.FQDN == "dup.example.com" && r.Upstream != "app:1" {
+			t.Fatalf("first Caddyfile route did not win %+v", r)
+		}
+	}
+	got := map[string]RouteConflict{}
+	for _, c := range s.Unmatched.RouteConflicts {
+		got[c.FQDN] = c
+	}
+	want := map[string]RouteConflict{
+		"dup.example.com":  {FQDN: "dup.example.com", Path: "/", Kind: ConflictDuplicate, Fields: []string{"upstream", "exposure"}, Upstreams: []string{"app:1", "app:2"}, Exposures: []string{"public", "lan_only"}},
+		"exp.example.com":  {FQDN: "exp.example.com", Path: "/", Kind: ConflictManifest, Fields: []string{"exposure"}, Upstreams: []string{"app:80", "app:80"}, Exposures: []string{"lan_only", "public"}},
+		"unv.example.com":  {FQDN: "unv.example.com", Path: "/", Kind: ConflictManifest, Fields: []string{"verified"}, Upstreams: []string{"app:80", "app:80"}, Exposures: []string{"public", "public"}},
+		"none.example.com": {FQDN: "none.example.com", Path: "/", Kind: ConflictManifest, Fields: []string{"missing"}, Upstreams: []string{"app:80"}, Exposures: []string{"public"}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("conflicts\n got %+v\nwant %+v", got, want)
+	}
+
+	// With the Caddyfile source off, manifest routes are verified as declared.
+	s = build(inputs{containers: cs, manifests: ms}, time.Unix(0, 0))
+	for _, r := range stackOf(t, s, "p").Routes {
+		if !r.Verified {
+			t.Fatalf("declared route unverified without a Caddyfile %+v", r)
+		}
+	}
+	if len(s.Unmatched.RouteConflicts) != 0 {
+		t.Fatalf("conflicts without a Caddyfile %+v", s.Unmatched.RouteConflicts)
+	}
+}
+
+func TestJoinManifestMetrics(t *testing.T) {
+	cs := []docker.Container{
+		{Name: "exp", Project: "p", Networks: []docker.NetAttach{{Name: "n", Aliases: []string{"exp", "exporter"}}}},
+		{Name: "twin1", Project: "p", Networks: []docker.NetAttach{{Name: "n", Aliases: []string{"twin"}}}},
+		{Name: "twin2", Project: "p", Networks: []docker.NetAttach{{Name: "n", Aliases: []string{"twin"}}}},
+	}
+	ms := map[string]manifest.Manifest{
+		"mon": {Stack: "mon", Metrics: []manifest.Metric{
+			{Job: "x", Target: "exporter:9100"}, // an alias of the same container
+			{Job: "y", Target: "twin:9200"},     // ambiguous host, declared exactly
+			{Job: "byjob"},
+		}},
+	}
+	s := build(inputs{containers: cs, manifests: ms, targets: []prom.Target{
+		{Job: "x", ScrapeURL: "exp:9100", Health: "up"},
+		{Job: "x2", ScrapeURL: "exp:9101", Health: "up"}, // other port: inferred join
+		{Job: "y", ScrapeURL: "twin:9200", Health: "up"},
+		{Job: "byjob", ScrapeURL: "elsewhere:1", Health: "up"},
+	}}, time.Unix(0, 0))
+	mon := map[string]MetricTarget{}
+	for _, tg := range stackOf(t, s, "mon").Targets {
+		mon[tg.Instance] = tg
+	}
+	if tg := mon["exp:9100"]; !tg.Declared || tg.Container != "exp" {
+		t.Fatalf("declared by alias %+v", tg)
+	}
+	if tg := mon["twin:9200"]; !tg.Declared || tg.Container != "" {
+		t.Fatalf("declared exact %+v", tg)
+	}
+	if tg := mon["elsewhere:1"]; !tg.Declared {
+		t.Fatalf("declared by job %+v", tg)
+	}
+	if p := stackOf(t, s, "p").Targets; len(p) != 1 || p[0].Instance != "exp:9101" || p[0].Declared {
+		t.Fatalf("inferred %+v", p)
+	}
+	if len(s.Unmatched.Targets) != 0 {
+		t.Fatalf("unmatched %+v", s.Unmatched.Targets)
+	}
+}
+
+func TestDataMounts(t *testing.T) {
+	cs := []docker.Container{{Name: "c", Project: "p", Mounts: []docker.Mount{
+		{Type: "bind", Source: "/srv/bulk/media/", Destination: "/media"},
+		{Type: "bind", Source: "/srv/fast/appdata/p/data", Destination: "/data"},
+	}}}
+	ms := map[string]manifest.Manifest{"p": {Stack: "p",
+		DataMounts: []manifest.DataMount{
+			{Path: "/srv/bulk/media", ReadOnly: true, Note: "shared media"},
+			{Path: "/srv/bulk/archive", Note: "unused"},
+			{Path: "/srv/bulk/appdata/p/x"}, // looks like appdata: still never inferred
+		},
+		Volumes: []manifest.Volume{{Name: "data", Path: "/srv/fast/appdata/p//data", Dataset: "fast/appdata/p/data"}},
+	}}
+	s := build(inputs{containers: cs, manifests: ms, datasets: []prom.Sample{
+		{Metric: map[string]string{"dataset": "bulk/media"}, Value: 1},
+		{Metric: map[string]string{"dataset": "bulk/appdata/p/x"}, Value: 1},
+		{Metric: map[string]string{"dataset": "fast/appdata/p/data"}, Value: 5},
+	}}, time.Unix(0, 0))
+	got := map[string]MountRef{}
+	for _, m := range stackOf(t, s, "p").Mounts {
+		got[m.Source] = m
+	}
+	if m := got["/srv/bulk/media/"]; !m.DataMount || !m.ReadOnly || m.Note != "shared media" || m.Container != "c" || m.Dataset != "" {
+		t.Fatalf("used data mount %+v", m)
+	}
+	if m := got["/srv/bulk/archive"]; !m.DataMount || m.Container != "" || m.Note != "unused" {
+		t.Fatalf("unused data mount %+v", m)
+	}
+	if m := got["/srv/bulk/appdata/p/x"]; !m.DataMount || m.Dataset != "" {
+		t.Fatalf("data mount dataset inferred %+v", m)
+	}
+	// Paths are cleaned before comparing.
+	if m := got["/srv/fast/appdata/p/data"]; m.Volume != "data" || m.Inferred || m.UsedBytes == nil || *m.UsedBytes != 5 {
+		t.Fatalf("volume %+v", m)
+	}
+	if len(got) != 4 {
+		t.Fatalf("mounts %+v", got)
+	}
+}
+
+func TestJoinDatasetsSuffixBoundary(t *testing.T) {
+	cs := []docker.Container{{Name: "c", Project: "p", Mounts: []docker.Mount{
+		{Source: "/srv/fast/appdata/p/data"}, {Source: "/srv/fast/appdata/p/data2"},
+	}}}
+	s := build(inputs{containers: cs, datasets: []prom.Sample{
+		{Metric: map[string]string{"dataset": "fast/appdata/p/data2"}, Value: 2},
+	}}, time.Unix(0, 0))
+	got := map[string]string{}
+	for _, m := range stackOf(t, s, "p").Mounts {
+		got[m.Source] = m.Dataset
+	}
+	if got["/srv/fast/appdata/p/data"] != "" || got["/srv/fast/appdata/p/data2"] != "fast/appdata/p/data2" {
+		t.Fatalf("datasets %v", got)
+	}
+}
+
+// Rule 3 never guesses: an alert instance that names none of the job's
+// targets, or a probe target, falls through to rule 4.
+func TestJoinAlertsBlackboxAndNode(t *testing.T) {
+	r := newRig(t)
+	s := built(t, r.deps())
+	var probe Alert
+	for _, a := range stackOf(t, s, "wiki").Alerts {
+		if a.Name == "ProbeFailed" {
+			probe = a
+		}
+	}
+	if probe.MatchedBy != MatchInstance {
+		t.Fatalf("ProbeFailed %+v", probe) // not in edge, where the exporter runs
+	}
+	edge := stackOf(t, s, "edge")
+	if len(edge.Alerts) != 0 || len(edge.Targets) != 1 || edge.Targets[0].Job != "blackbox" {
+		t.Fatalf("edge %+v", edge)
+	}
+	// The probe's instance label is for matching only, never serialized.
+	if b, _ := json.Marshal(edge.Targets); strings.Contains(string(b), "wiki.example.com") || !strings.Contains(string(b), `"instance":"edge-proxy:9115"`) {
+		t.Fatalf("blackbox target JSON %s", b)
+	}
+
+	cs := []docker.Container{{Name: "app", Project: "p"}}
+	in := inputs{
+		containers: cs,
+		targets: []prom.Target{
+			{Job: "node", ScrapeURL: "host.docker.internal:9100", Labels: map[string]string{"instance": "host.docker.internal:9100"}},
+			{Job: "node", ScrapeURL: "app:9100", Labels: map[string]string{"instance": "app:9100"}},
+		},
+		alerts: []alertmanager.Alert{
+			{Fingerprint: "1", Name: "HostDisk", Labels: map[string]string{"job": "node", "instance": "host.docker.internal:9100"}},
+			{Fingerprint: "2", Name: "AppDisk", Labels: map[string]string{"job": "node", "instance": "app:9100"}},
+			{Fingerprint: "3", Name: "AnyNode", Labels: map[string]string{"job": "node"}},
+			{Fingerprint: "4", Name: "OtherInstance", Labels: map[string]string{"job": "node", "instance": "gone:9100"}},
+		},
+	}
+	s = build(in, time.Unix(0, 0))
+	var host []string
+	for _, a := range s.HostAlerts {
+		host = append(host, a.Name)
+	}
+	if !slices.Equal(host, []string{"AnyNode", "HostDisk", "OtherInstance"}) {
+		t.Fatalf("host alerts %v", host)
+	}
+	if as := stackOf(t, s, "p").Alerts; len(as) != 1 || as[0].Name != "AppDisk" || as[0].MatchedBy != MatchJob {
+		t.Fatalf("p alerts %+v", as)
+	}
+}
+
+func TestAlertLabelsMasked(t *testing.T) {
+	s := build(inputs{
+		containers: []docker.Container{{Name: "c", Project: "shop"}},
+		alerts: []alertmanager.Alert{{Fingerprint: "1", Name: "A", Labels: map[string]string{
+			"container_label_com_docker_compose_project":     "shop",
+			"container_label_org_opencontainers_image_title": "web",
+			"container_label_x_basicauth_users":              "u:$2y$05$fakehash",
+			"container_env_db_password":                      "hunter2",
+			"severity":                                       "warning",
+		}}},
+	}, time.Unix(0, 0))
+	as := stackOf(t, s, "shop").Alerts
+	if len(as) != 1 || as[0].MatchedBy != MatchProject {
+		t.Fatalf("alerts %+v", as)
+	}
+	want := map[string]string{
+		"container_label_com_docker_compose_project":     "shop",
+		"container_label_org_opencontainers_image_title": "web",
+		"container_label_x_basicauth_users":              docker.Hidden,
+		"severity":                                       "warning",
+	}
+	if !reflect.DeepEqual(as[0].Labels, want) {
+		t.Fatalf("labels %v", as[0].Labels)
+	}
+}
+
+func TestSnapshotHasNoNulls(t *testing.T) {
+	for name, in := range map[string]inputs{
+		"empty": {},
+		"sparse": {
+			containers: []docker.Container{{Name: "c", Project: "p"}, {Name: "u"}},
+			manifests:  map[string]manifest.Manifest{"m": {Stack: "m"}},
+			alerts:     []alertmanager.Alert{{Fingerprint: "1", Name: "A"}},
+			targets:    []prom.Target{{Job: "j", ScrapeURL: "nowhere:1"}},
+			routes:     []caddyfile.Route{{Stack: "zz", FQDN: "a.example.com", Upstream: "nope:1"}},
+		},
+	} {
+		b, err := json.Marshal(build(in, time.Unix(0, 0)))
+		if err != nil || strings.Contains(string(b), "null") {
+			t.Errorf("%s: %v %s", name, err, b)
+		}
+	}
+	// A copy keeps the empty lists.
+	i := New(Deps{})
+	i.refresh(context.Background())
+	if b, _ := json.Marshal(i.Snapshot()); strings.Contains(string(b), "null") {
+		t.Errorf("Snapshot(): %s", b)
 	}
 }

@@ -75,7 +75,7 @@ func TestRunServesAndStopsCleanly(t *testing.T) {
 		t.Fatalf("containers %d %v", len(cs), err)
 	}
 	hc := httpx.New(5*time.Second, 16<<20)
-	if tg, err := prom.New(env["LOOKOUT_PROMETHEUS_URL"], hc).Targets(c); err != nil || len(tg) != 3 {
+	if tg, err := prom.New(env["LOOKOUT_PROMETHEUS_URL"], hc).Targets(c); err != nil || len(tg) != 4 {
 		t.Fatalf("targets %v %v", tg, err)
 	}
 	if v, err := loki.New(env["LOOKOUT_LOKI_URL"], hc).LabelValues(c, "compose_project", time.Now().Add(-time.Hour), time.Now()); err != nil || len(v) != 3 {

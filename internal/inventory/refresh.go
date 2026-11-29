@@ -22,6 +22,8 @@ import (
 const (
 	DefaultDebounce = 2 * time.Second
 	DefaultResync   = 60 * time.Second
+	// DefaultBuildTimeout bounds one whole build, every source included.
+	DefaultBuildTimeout = 30 * time.Second
 )
 
 // DockerSource is the part of the Docker client the inventory uses.
@@ -66,6 +68,9 @@ type Deps struct {
 	Log       *slog.Logger     // nil: slog.Default()
 	Debounce  time.Duration    // 0: DefaultDebounce
 	Resync    time.Duration    // 0: DefaultResync
+	// BuildTimeout bounds one build; 0: DefaultBuildTimeout. A source still
+	// unanswered at the deadline is down with reason "timeout".
+	BuildTimeout time.Duration
 }
 
 // Fixed source error reasons. Raw error text never reaches status or logs.
@@ -76,18 +81,23 @@ const (
 	reasonTooLarge    = "response too large"
 	reasonFailed      = "request failed"
 	reasonStream      = "events stream down"
+	// reasonInconsistent: the list named containers, but every inspect said
+	// "not found".
+	reasonInconsistent = "inconsistent"
+	reasonBadPrefix    = "invalid metrics prefix"
 )
 
 const (
 	iDocker = iota
 	iProm
+	iDatasets
 	iAM
 	iManifests
 	iCaddy
 	nSources
 )
 
-var sourceNames = [nSources]string{NameDocker, NamePrometheus, NameAlertmanager, NameManifests, NameCaddyfile}
+var sourceNames = [nSources]string{NameDocker, NamePrometheus, NameDatasets, NameAlertmanager, NameManifests, NameCaddyfile}
 
 // Inventory is the live, joined model. Run keeps it fresh; Snapshot reads it.
 type Inventory struct {
@@ -135,14 +145,17 @@ func New(d Deps) *Inventory {
 	if d.Resync <= 0 {
 		d.Resync = DefaultResync
 	}
+	if d.BuildTimeout <= 0 {
+		d.BuildTimeout = DefaultBuildTimeout
+	}
 	i := &Inventory{d: d, kick: make(chan struct{}, 1), reconnected: make(chan struct{}, 1)}
 	q, err := datasetUsedQuery(d.ZFSPrefix)
-	if err != nil {
+	if err != nil && d.Prom != nil {
 		d.Log.Warn("inventory: ZFS metrics prefix is invalid; dataset usage is off")
 	}
 	i.datasetQuery = q
 	now := d.Clock()
-	enabled := [nSources]bool{d.Docker != nil, d.Prom != nil, d.AM != nil, d.Manifests != nil, d.Caddy != nil}
+	enabled := [nSources]bool{d.Docker != nil, d.Prom != nil, d.Prom != nil, d.AM != nil, d.Manifests != nil, d.Caddy != nil}
 	for n := range nSources {
 		i.status[n] = SourceStatus{Name: sourceNames[n], State: StateDisabled, Since: now}
 		if enabled[n] {
@@ -250,11 +263,14 @@ func signal(ch chan struct{}) {
 	}
 }
 
-// refresh fetches every source, keeps last good data for any that fail, and
-// publishes a new build. A cancelled ctx publishes nothing.
-func (i *Inventory) refresh(ctx context.Context) {
+// refresh fetches every source under one build deadline, keeps last good
+// data for any that fail, and publishes a new build. A cancelled parent ctx
+// publishes nothing; a passed deadline is a "timeout" on the sources it cut.
+func (i *Inventory) refresh(parent context.Context) {
 	i.buildMu.Lock()
 	defer i.buildMu.Unlock()
+	ctx, cancel := context.WithTimeout(parent, i.d.BuildTimeout)
+	defer cancel()
 	now := i.d.Clock()
 	var reasons [nSources]string
 
@@ -266,11 +282,20 @@ func (i *Inventory) refresh(ctx context.Context) {
 		reasons[iDocker] = reason(err)
 	}
 	if i.d.Prom != nil {
-		ts, ds, err := i.fetchProm(ctx, now)
+		ts, err := i.d.Prom.Targets(ctx)
 		if err == nil {
-			i.in.targets, i.in.datasets = ts, ds
+			i.in.targets = ts
 		}
 		reasons[iProm] = reason(err)
+		if i.datasetQuery == "" {
+			reasons[iDatasets] = reasonBadPrefix
+		} else {
+			v, err := i.d.Prom.Query(ctx, i.datasetQuery, now)
+			if err == nil {
+				i.in.datasets = v.Samples
+			}
+			reasons[iDatasets] = reason(err)
+		}
 	}
 	if i.d.AM != nil {
 		as, err := i.d.AM.Alerts(ctx)
@@ -279,12 +304,13 @@ func (i *Inventory) refresh(ctx context.Context) {
 		}
 		reasons[iAM] = reason(err)
 	}
-	if ctx.Err() != nil {
+	if parent.Err() != nil {
 		return
 	}
 	if i.d.Manifests != nil {
 		i.in.manifests, _ = i.d.Manifests.Snapshot()
 	}
+	i.in.caddyEnabled = i.d.Caddy != nil
 	if i.d.Caddy != nil {
 		i.in.routes, _ = i.d.Caddy.Snapshot()
 	}
@@ -297,12 +323,14 @@ func (i *Inventory) refresh(ctx context.Context) {
 		i.dockerErr = reasons[iDocker]
 		i.setDockerStatus()
 	}
-	for _, n := range []int{iProm, iAM, iManifests, iCaddy} {
+	for _, n := range []int{iProm, iDatasets, iAM, iManifests, iCaddy} {
 		if i.status[n].State != StateDisabled {
 			i.setStatus(n, reasons[n])
 		}
 	}
 }
+
+var errInconsistent = errors.New("inventory: every listed container vanished on inspect")
 
 func (i *Inventory) fetchDocker(ctx context.Context) ([]docker.Container, []docker.Network, error) {
 	list, err := i.d.Docker.Containers(ctx)
@@ -320,6 +348,9 @@ func (i *Inventory) fetchDocker(ctx context.Context) ([]docker.Container, []dock
 		}
 		cs = append(cs, c)
 	}
+	if len(list) > 0 && len(cs) == 0 {
+		return nil, nil, errInconsistent
+	}
 	ns, err := i.d.Docker.Networks(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -327,29 +358,16 @@ func (i *Inventory) fetchDocker(ctx context.Context) ([]docker.Container, []dock
 	return cs, ns, nil
 }
 
-func (i *Inventory) fetchProm(ctx context.Context, now time.Time) ([]prom.Target, []prom.Sample, error) {
-	ts, err := i.d.Prom.Targets(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-	if i.datasetQuery == "" {
-		return ts, nil, nil
-	}
-	v, err := i.d.Prom.Query(ctx, i.datasetQuery, now)
-	if err != nil {
-		return nil, nil, err
-	}
-	return ts, v.Samples, nil
-}
-
 // reason maps an error to a fixed reason; "" for nil.
 func reason(err error) string {
 	switch {
 	case err == nil:
 		return ""
-	case errors.Is(err, docker.ErrTimeout), errors.Is(err, context.DeadlineExceeded):
+	case errors.Is(err, errInconsistent):
+		return reasonInconsistent
+	case errors.Is(err, docker.ErrTimeout), errors.Is(err, httpx.ErrTimeout), errors.Is(err, context.DeadlineExceeded):
 		return reasonTimeout
-	case errors.Is(err, docker.ErrConnect):
+	case errors.Is(err, docker.ErrConnect), errors.Is(err, httpx.ErrUnreachable):
 		return reasonUnreachable
 	case errors.Is(err, docker.ErrStatus), errors.Is(err, httpx.ErrStatus):
 		return reasonStatus

@@ -6,10 +6,9 @@ package inventory
 
 import (
 	"maps"
+	"reflect"
 	"slices"
 	"time"
-
-	"github.com/Battleroid/lookout/internal/sources/docker"
 )
 
 // Stack health values.
@@ -40,10 +39,12 @@ const (
 	StateDisabled = "disabled"
 )
 
-// Source names, in the order Snapshot lists them.
+// Source names, in the order Snapshot lists them. Prometheus targets and the
+// ZFS dataset query are tracked apart: one can fail while the other works.
 const (
 	NameDocker       = "docker"
 	NamePrometheus   = "prometheus"
+	NameDatasets     = "prometheus_datasets"
 	NameAlertmanager = "alertmanager"
 	NameManifests    = "manifests"
 	NameCaddyfile    = "caddyfile"
@@ -59,7 +60,17 @@ const (
 	reasonNotLoaded   = "not loaded yet" // before the first build
 )
 
+// Route conflict kinds.
+const (
+	// ConflictManifest: a manifest route and the Caddyfile disagree (or the
+	// Caddyfile has no route, or only an unverified one, for that key).
+	ConflictManifest = "manifest_caddyfile"
+	// ConflictDuplicate: a later Caddyfile route repeats an earlier one's key.
+	ConflictDuplicate = "duplicate_caddyfile"
+)
+
 // Snapshot is one built inventory. Every field is a copy owned by the caller.
+// Lists are never null in JSON.
 type Snapshot struct {
 	BuiltAt   time.Time   `json:"built_at"`
 	Stacks    []Stack     `json:"stacks"`
@@ -73,10 +84,12 @@ type Snapshot struct {
 	Sources    []SourceStatus `json:"sources"`
 }
 
-// Unmatched lists what could not be joined, for check-sources.
+// Unmatched lists what could not be joined or does not agree, for
+// check-sources.
 type Unmatched struct {
-	Targets []UnmatchedTarget `json:"targets"`
-	Routes  []UnmatchedRoute  `json:"routes"`
+	Targets        []UnmatchedTarget `json:"targets"`
+	Routes         []UnmatchedRoute  `json:"routes"`
+	RouteConflicts []RouteConflict   `json:"route_conflicts"`
 }
 
 // UnmatchedTarget is a scrape target whose host named zero or several
@@ -84,7 +97,7 @@ type Unmatched struct {
 type UnmatchedTarget struct {
 	Target     MetricTarget `json:"target"`
 	Reason     string       `json:"reason"`
-	Candidates []string     `json:"candidates,omitempty"` // container names, when ambiguous
+	Candidates []string     `json:"candidates"` // container names, when ambiguous
 }
 
 // UnmatchedRoute is a route whose upstream named zero or several containers,
@@ -93,7 +106,21 @@ type UnmatchedTarget struct {
 type UnmatchedRoute struct {
 	Route      Route    `json:"route"`
 	Reason     string   `json:"reason"`
-	Candidates []string `json:"candidates,omitempty"`
+	Candidates []string `json:"candidates"`
+}
+
+// RouteConflict is one (FQDN, path) on which two route sources disagree.
+// Fields names what differs: upstream, exposure, static, verified (the
+// Caddyfile route is unverified) or missing (no Caddyfile route). Upstreams
+// and Exposures hold the kept value first, then the other; no other values
+// are reported.
+type RouteConflict struct {
+	FQDN      string   `json:"fqdn"`
+	Path      string   `json:"path"`
+	Kind      string   `json:"kind"`
+	Fields    []string `json:"fields"`
+	Upstreams []string `json:"upstreams"` // host:port
+	Exposures []string `json:"exposures"`
 }
 
 // SourceStatus is one source's state. Error is a fixed reason, never raw
@@ -125,24 +152,47 @@ type Stack struct {
 // Container is a redacted container: env key names only, no labels, no
 // command lines.
 type Container struct {
-	ID           string             `json:"id"`
-	Name         string             `json:"name"`
-	Project      string             `json:"project,omitempty"`
-	Service      string             `json:"service,omitempty"`
-	Image        string             `json:"image"`
-	ImageID      string             `json:"image_id"`
-	State        string             `json:"state"`
-	Health       string             `json:"health,omitempty"`
-	RestartCount int                `json:"restart_count"`
-	StartedAt    time.Time          `json:"started_at"`
-	CreatedAt    time.Time          `json:"created_at"`
-	DependsOn    []string           `json:"depends_on,omitempty"`
-	EnvKeys      []string           `json:"env_keys,omitempty"`
-	Ports        []docker.Port      `json:"ports,omitempty"`
-	Networks     []docker.NetAttach `json:"networks,omitempty"`
-	Mounts       []docker.Mount     `json:"mounts,omitempty"`
-	MemLimit     int64              `json:"mem_limit"`
-	NanoCPUs     int64              `json:"nano_cpus"`
+	ID           string      `json:"id"`
+	Name         string      `json:"name"`
+	Project      string      `json:"project,omitempty"`
+	Service      string      `json:"service,omitempty"`
+	Image        string      `json:"image"`
+	ImageID      string      `json:"image_id"`
+	State        string      `json:"state"`
+	Health       string      `json:"health,omitempty"`
+	RestartCount int         `json:"restart_count"`
+	StartedAt    time.Time   `json:"started_at"`
+	CreatedAt    time.Time   `json:"created_at"`
+	DependsOn    []string    `json:"depends_on"`
+	EnvKeys      []string    `json:"env_keys"`
+	Ports        []Port      `json:"ports"`
+	Networks     []NetAttach `json:"networks"`
+	Mounts       []Mount     `json:"mounts"`
+	MemLimit     int64       `json:"mem_limit"`
+	NanoCPUs     int64       `json:"nano_cpus"`
+}
+
+// Port is a container port and, when published, its host side.
+type Port struct {
+	Private int    `json:"private"`
+	Public  int    `json:"public,omitempty"`
+	Type    string `json:"type"`
+	IP      string `json:"ip,omitempty"`
+}
+
+// NetAttach is one network a container is attached to.
+type NetAttach struct {
+	Name    string   `json:"name"`
+	IP      string   `json:"ip,omitempty"`
+	Aliases []string `json:"aliases"`
+}
+
+// Mount is one container mount.
+type Mount struct {
+	Type        string `json:"type"`
+	Source      string `json:"source"`
+	Destination string `json:"destination"`
+	RW          bool   `json:"rw"`
 }
 
 // NetworkRef is one network a stack's containers are attached to.
@@ -155,18 +205,24 @@ type NetworkRef struct {
 	Containers []string `json:"containers"` // this stack's containers on it
 }
 
-// MountRef is one container mount and the ZFS dataset behind it, if known.
+// MountRef is one container mount, or one manifest data mount, and the ZFS
+// dataset behind it if known.
 type MountRef struct {
-	Container   string `json:"container"`
-	Type        string `json:"type"`
+	Container   string `json:"container,omitempty"` // "" for a data mount no container uses
+	Type        string `json:"type,omitempty"`
 	Source      string `json:"source"`
-	Destination string `json:"destination"`
+	Destination string `json:"destination,omitempty"`
 	RW          bool   `json:"rw"`
 	Volume      string `json:"volume,omitempty"`  // manifest volume name
 	Dataset     string `json:"dataset,omitempty"` // ZFS dataset
 	// Inferred is true when Dataset came from the appdata path convention
 	// rather than a manifest volume.
-	Inferred  bool   `json:"inferred,omitempty"`
+	Inferred bool `json:"inferred,omitempty"`
+	// DataMount, ReadOnly and Note come from a manifest data_mounts entry.
+	// A data mount's dataset is never inferred.
+	DataMount bool   `json:"data_mount,omitempty"`
+	ReadOnly  bool   `json:"read_only,omitempty"`
+	Note      string `json:"note,omitempty"`
 	UsedBytes *int64 `json:"used_bytes,omitempty"`
 }
 
@@ -190,8 +246,9 @@ type Route struct {
 	Static    bool   `json:"static"`
 	StaticDir string `json:"static_dir,omitempty"`
 	Exposure  string `json:"exposure"`
-	// Verified is false for a Caddyfile route whose comment and handle block
-	// disagree. Manifest routes are declared, so always verified.
+	// Verified, for a Caddyfile route, is whether its comment and handle
+	// block agree. For a manifest route it is whether an agreeing, verified
+	// Caddyfile route backs it, or true when the Caddyfile source is off.
 	Verified  bool   `json:"verified"`
 	Source    string `json:"source"`              // manifest or caddyfile
 	Container string `json:"container,omitempty"` // the one container the upstream names
@@ -200,13 +257,21 @@ type Route struct {
 // MetricTarget is one Prometheus scrape target.
 type MetricTarget struct {
 	Job       string `json:"job"`
-	Instance  string `json:"instance"` // host:port only
+	Instance  string `json:"instance"` // the scrape host:port only
 	Health    string `json:"health"`
 	LastError string `json:"last_error,omitempty"` // sanitized by the prom client
 	Container string `json:"container,omitempty"`
+	// Declared is true when a manifest metrics entry placed the target.
+	Declared bool `json:"declared,omitempty"`
+
+	// instance is the target's instance label, for alert matching only. It
+	// can be a probed URL (blackbox) and is never serialized.
+	instance string
 }
 
 // Alert is one Alertmanager alert. MatchedBy names the rule that placed it.
+// Labels pass through the container-label filter. Annotations are
+// operator-authored text from alert rules and are passed on as written.
 type Alert struct {
 	Fingerprint string            `json:"fingerprint"`
 	Name        string            `json:"name"`
@@ -215,8 +280,8 @@ type Alert struct {
 	Labels      map[string]string `json:"labels"`
 	Annotations map[string]string `json:"annotations"`
 	StartsAt    time.Time         `json:"starts_at"`
-	SilencedBy  []string          `json:"silenced_by,omitempty"`
-	InhibitedBy []string          `json:"inhibited_by,omitempty"`
+	SilencedBy  []string          `json:"silenced_by"`
+	InhibitedBy []string          `json:"inhibited_by"`
 	Stack       string            `json:"stack,omitempty"`
 	MatchedBy   string            `json:"matched_by,omitempty"`
 }
@@ -243,6 +308,12 @@ func (s Snapshot) clone() Snapshot {
 	out.Unmatched.Routes = cloneEach(s.Unmatched.Routes, func(r UnmatchedRoute) UnmatchedRoute {
 		r.Candidates = slices.Clone(r.Candidates)
 		return r
+	})
+	out.Unmatched.RouteConflicts = cloneEach(s.Unmatched.RouteConflicts, func(c RouteConflict) RouteConflict {
+		c.Fields = slices.Clone(c.Fields)
+		c.Upstreams = slices.Clone(c.Upstreams)
+		c.Exposures = slices.Clone(c.Exposures)
+		return c
 	})
 	out.Sources = slices.Clone(s.Sources)
 	return out
@@ -275,7 +346,7 @@ func (c Container) clone() Container {
 	out.DependsOn = slices.Clone(c.DependsOn)
 	out.EnvKeys = slices.Clone(c.EnvKeys)
 	out.Ports = slices.Clone(c.Ports)
-	out.Networks = cloneEach(c.Networks, func(n docker.NetAttach) docker.NetAttach {
+	out.Networks = cloneEach(c.Networks, func(n NetAttach) NetAttach {
 		n.Aliases = slices.Clone(n.Aliases)
 		return n
 	})
@@ -292,6 +363,8 @@ func (a Alert) clone() Alert {
 	return out
 }
 
+// cloneEach deep-copies in with f. A non-nil empty slice stays non-nil, so
+// JSON keeps [].
 func cloneEach[T any](in []T, f func(T) T) []T {
 	if in == nil {
 		return nil
@@ -309,4 +382,29 @@ func clonePtr[T any](p *T) *T {
 	}
 	v := *p
 	return &v
+}
+
+// fillNil replaces every nil slice and map reachable from v (exported fields
+// only) with an empty one, so the snapshot marshals [] and {} instead of
+// null. Pointers are left alone: a nil pointer means "unknown".
+func fillNil(v reflect.Value) {
+	switch v.Kind() {
+	case reflect.Struct:
+		for i := range v.NumField() {
+			if f := v.Field(i); f.CanSet() {
+				fillNil(f)
+			}
+		}
+	case reflect.Slice:
+		if v.IsNil() {
+			v.Set(reflect.MakeSlice(v.Type(), 0, 0))
+		}
+		for i := range v.Len() {
+			fillNil(v.Index(i))
+		}
+	case reflect.Map:
+		if v.IsNil() {
+			v.Set(reflect.MakeMap(v.Type()))
+		}
+	}
 }

@@ -2,6 +2,9 @@ package inventory
 
 import (
 	"cmp"
+	"net"
+	"path"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -15,29 +18,34 @@ import (
 
 // inputs is the last good data of every source. build only reads it.
 type inputs struct {
-	containers []docker.Container
-	networks   []docker.Network
-	targets    []prom.Target
-	datasets   []prom.Sample // the dataset-usage instant query
-	alerts     []alertmanager.Alert
-	manifests  map[string]manifest.Manifest
-	routes     []caddyfile.Route
+	containers   []docker.Container
+	networks     []docker.Network
+	targets      []prom.Target
+	datasets     []prom.Sample // the dataset-usage instant query
+	alerts       []alertmanager.Alert
+	manifests    map[string]manifest.Manifest
+	routes       []caddyfile.Route
+	caddyEnabled bool // whether manifest routes can be checked against the Caddyfile
 }
 
-// placedTarget is a target joined to a stack, kept for the alert job rule.
-type placedTarget struct {
+// targetRec is every target, placed or not, kept for the alert job rule.
+type targetRec struct {
 	t     MetricTarget
-	stack string
+	stack string // "" for host and unmatched targets
+	// probe is true when the instance label names something other than the
+	// scraped host (a blackbox probe, say): the scraped container is then
+	// not what the target is about.
+	probe bool
 }
 
 type builder struct {
-	in        inputs
-	snap      Snapshot
-	stacks    map[string]*Stack
-	hosts     hostIndex
-	byName    map[string]*docker.Container
-	usage     datasetUsage
-	placedTgt []placedTarget
+	in      inputs
+	snap    Snapshot
+	stacks  map[string]*Stack
+	hosts   hostIndex
+	byName  map[string]*docker.Container
+	usage   datasetUsage
+	targets []targetRec
 }
 
 // build joins in into a Snapshot. It is pure: no I/O, no clock.
@@ -51,20 +59,15 @@ func build(in inputs, now time.Time) Snapshot {
 	for i := range in.containers {
 		b.byName[in.containers[i].Name] = &in.containers[i]
 	}
-	b.containers()
-	b.manifestStacks()
-	b.networks()
-	b.mounts()
-	b.routes()
-	b.targets()
-	b.alerts()
+	b.addContainers()
+	b.addManifests()
+	b.addNetworks()
+	b.addMounts()
+	b.addRoutes()
+	b.addTargets()
+	b.addAlerts()
 
-	names := make([]string, 0, len(b.stacks))
-	for n := range b.stacks {
-		names = append(names, n)
-	}
-	slices.Sort(names)
-	for _, n := range names {
+	for _, n := range sortedKeys(b.stacks) {
 		st := b.stacks[n]
 		st.Health = health(st)
 		sortStack(st)
@@ -73,7 +76,22 @@ func build(in inputs, now time.Time) Snapshot {
 	slices.SortFunc(b.snap.Unmanaged, func(a, c Container) int { return cmp.Compare(a.Name, c.Name) })
 	slices.SortFunc(b.snap.HostTargets, cmpTarget)
 	slices.SortFunc(b.snap.HostAlerts, cmpAlert)
+	slices.SortFunc(b.snap.Unmatched.Targets, func(a, c UnmatchedTarget) int { return cmpTarget(a.Target, c.Target) })
+	slices.SortFunc(b.snap.Unmatched.Routes, func(a, c UnmatchedRoute) int { return cmpRoute(a.Route, c.Route) })
+	slices.SortStableFunc(b.snap.Unmatched.RouteConflicts, func(a, c RouteConflict) int {
+		return cmp.Or(cmp.Compare(strings.ToLower(a.FQDN), strings.ToLower(c.FQDN)), cmp.Compare(a.Path, c.Path))
+	})
+	fillNil(reflect.ValueOf(&b.snap).Elem())
 	return b.snap
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	slices.Sort(out)
+	return out
 }
 
 func (b *builder) stack(name string) *Stack {
@@ -85,7 +103,7 @@ func (b *builder) stack(name string) *Stack {
 	return st
 }
 
-func (b *builder) containers() {
+func (b *builder) addContainers() {
 	for _, c := range b.in.containers {
 		out := toContainer(c)
 		if c.Project == "" {
@@ -101,16 +119,28 @@ func (b *builder) containers() {
 	}
 }
 
+// toContainer copies the redacted docker shape into inventory-owned types, so
+// no docker type is ever part of the snapshot.
 func toContainer(c docker.Container) Container {
-	return Container{
+	out := Container{
 		ID: c.ID, Name: c.Name, Project: c.Project, Service: c.Service, Image: c.Image, ImageID: c.ImageID,
 		State: c.State, Health: c.Health, RestartCount: c.RestartCount, StartedAt: c.StartedAt, CreatedAt: c.CreatedAt,
-		DependsOn: c.DependsOn, EnvKeys: c.EnvKeys, Ports: c.Ports, Networks: c.Networks, Mounts: c.Mounts,
+		DependsOn: slices.Clone(c.DependsOn), EnvKeys: slices.Clone(c.EnvKeys),
 		MemLimit: c.MemLimit, NanoCPUs: c.NanoCPUs,
 	}
+	for _, p := range c.Ports {
+		out.Ports = append(out.Ports, Port{Private: p.Private, Public: p.Public, Type: p.Type, IP: p.IP})
+	}
+	for _, n := range c.Networks {
+		out.Networks = append(out.Networks, NetAttach{Name: n.Name, IP: n.IP, Aliases: slices.Clone(n.Aliases)})
+	}
+	for _, m := range c.Mounts {
+		out.Mounts = append(out.Mounts, Mount{Type: m.Type, Source: m.Source, Destination: m.Destination, RW: m.RW})
+	}
+	return out
 }
 
-func (b *builder) manifestStacks() {
+func (b *builder) addManifests() {
 	for name, m := range b.in.manifests {
 		st := b.stack(name)
 		if st.Source == SourceDocker {
@@ -128,7 +158,7 @@ func (b *builder) manifestStacks() {
 	}
 }
 
-func (b *builder) networks() {
+func (b *builder) addNetworks() {
 	type netInfo struct {
 		driver   string
 		internal bool
@@ -165,22 +195,41 @@ func (b *builder) networks() {
 	}
 }
 
-func (b *builder) mounts() {
+// cleanPath is path.Clean for absolute paths, "" for anything else.
+func cleanPath(p string) string {
+	if !strings.HasPrefix(p, "/") {
+		return ""
+	}
+	return path.Clean(p)
+}
+
+// addMounts joins container mounts to datasets: a manifest volume whose path
+// equals the mount source first; for a manifest data mount, nothing more;
+// otherwise the appdata path convention (Inferred). Manifest data mounts no
+// container uses are listed on their own.
+func (b *builder) addMounts() {
+	usedData := map[string]map[string]bool{} // stack -> data mount paths seen on a container
 	for _, c := range b.in.containers {
 		if c.Project == "" {
 			continue
 		}
 		st := b.stacks[c.Project]
-		vols := b.in.manifests[c.Project].Volumes
-		for _, m := range c.Mounts {
-			ref := MountRef{Container: c.Name, Type: m.Type, Source: m.Source, Destination: m.Destination, RW: m.RW}
-			i := slices.IndexFunc(vols, func(v manifest.Volume) bool { return v.Path != "" && v.Path == m.Source })
-			if i >= 0 {
-				ref.Volume = vols[i].Name
-				ref.Dataset = vols[i].Dataset
+		m := b.in.manifests[c.Project]
+		for _, mt := range c.Mounts {
+			src := cleanPath(mt.Source)
+			ref := MountRef{Container: c.Name, Type: mt.Type, Source: mt.Source, Destination: mt.Destination, RW: mt.RW}
+			if i := slices.IndexFunc(m.Volumes, func(v manifest.Volume) bool { return src != "" && cleanPath(v.Path) == src }); i >= 0 {
+				ref.Volume, ref.Dataset = m.Volumes[i].Name, m.Volumes[i].Dataset
 			}
-			if ref.Dataset == "" {
-				ref.Dataset, ref.Inferred = b.usage.infer(m.Source)
+			if i := slices.IndexFunc(m.DataMounts, func(d manifest.DataMount) bool { return src != "" && cleanPath(d.Path) == src }); i >= 0 {
+				ref.DataMount, ref.ReadOnly, ref.Note = true, m.DataMounts[i].ReadOnly, m.DataMounts[i].Note
+				if usedData[c.Project] == nil {
+					usedData[c.Project] = map[string]bool{}
+				}
+				usedData[c.Project][src] = true
+			}
+			if ref.Dataset == "" && !ref.DataMount {
+				ref.Dataset, ref.Inferred = b.usage.infer(src)
 			}
 			if ref.Dataset != "" {
 				ref.UsedBytes = b.usage.used(ref.Dataset)
@@ -188,34 +237,79 @@ func (b *builder) mounts() {
 			st.Mounts = append(st.Mounts, ref)
 		}
 	}
-}
-
-// routes merges manifest and Caddyfile routes. A manifest route wins over any
-// Caddyfile route with the same (FQDN, path); between manifests, the first
-// stack by name wins, as the manifest loader reports.
-func (b *builder) routes() {
-	var all []Route
-	seen := map[string]bool{}
-	names := make([]string, 0, len(b.in.manifests))
-	for n := range b.in.manifests {
-		names = append(names, n)
-	}
-	slices.Sort(names)
-	for _, n := range names {
-		for _, r := range b.in.manifests[n].Routes {
-			k := routeKey(r.FQDN, r.Path)
-			if seen[k] {
+	for name, m := range b.in.manifests {
+		st := b.stacks[name]
+		for _, d := range m.DataMounts {
+			if usedData[name][cleanPath(d.Path)] {
 				continue
 			}
-			seen[k] = true
-			all = append(all, Route{
-				Stack: n, FQDN: r.FQDN, Path: r.Path, Upstream: r.Upstream, Static: r.Static,
-				Exposure: r.Exposure, Verified: true, Source: RouteManifest,
-			})
+			ref := MountRef{Source: d.Path, DataMount: true, ReadOnly: d.ReadOnly, Note: d.Note}
+			if i := slices.IndexFunc(m.Volumes, func(v manifest.Volume) bool { return cleanPath(v.Path) == cleanPath(d.Path) }); i >= 0 {
+				ref.Volume, ref.Dataset = m.Volumes[i].Name, m.Volumes[i].Dataset
+				ref.UsedBytes = b.usage.used(ref.Dataset)
+			}
+			st.Mounts = append(st.Mounts, ref)
 		}
 	}
+}
+
+// addRoutes merges manifest and Caddyfile routes by (FQDN, path).
+//   - Between Caddyfile routes, the first in file order wins; the rest are
+//     ConflictDuplicate.
+//   - Between manifests, the first stack by name wins, as the manifest loader
+//     reports.
+//   - A manifest route wins over the Caddyfile on upstream and exposure. With
+//     the Caddyfile source on, it is Verified only when a verified Caddyfile
+//     route with the same key agrees on upstream, exposure and static; any
+//     difference is a ConflictManifest. With it off, it is Verified as
+//     declared.
+//   - Caddyfile routes keep their own Exposure and Verified as parsed.
+func (b *builder) addRoutes() {
+	var caddy []caddyfile.Route
+	caddyAt := map[string]int{}
 	for _, r := range b.in.routes {
-		if seen[routeKey(r.FQDN, r.Path)] {
+		k := routeKey(r.FQDN, r.Path)
+		if j, dup := caddyAt[k]; dup {
+			first := caddy[j]
+			b.conflict(ConflictDuplicate, r.FQDN, r.Path, routeDiff(first.Upstream, r.Upstream, string(first.Exposure), string(r.Exposure), first.Static != "", r.Static != ""),
+				first.Upstream, r.Upstream, string(first.Exposure), string(r.Exposure))
+			continue
+		}
+		caddyAt[k] = len(caddy)
+		caddy = append(caddy, r)
+	}
+
+	var all []Route
+	claimed := map[string]bool{}
+	for _, n := range sortedKeys(b.in.manifests) {
+		for _, r := range b.in.manifests[n].Routes {
+			k := routeKey(r.FQDN, r.Path)
+			if claimed[k] {
+				continue
+			}
+			claimed[k] = true
+			rt := Route{Stack: n, FQDN: r.FQDN, Path: r.Path, Upstream: r.Upstream, Static: r.Static, Exposure: r.Exposure, Source: RouteManifest}
+			rt.Verified = !b.in.caddyEnabled
+			if b.in.caddyEnabled {
+				if j, ok := caddyAt[k]; ok {
+					c := caddy[j]
+					fields := routeDiff(r.Upstream, c.Upstream, r.Exposure, string(c.Exposure), r.Static, c.Static != "")
+					if !c.Verified {
+						fields = append(fields, "verified")
+					}
+					rt.Verified = len(fields) == 0
+					if !rt.Verified {
+						b.conflict(ConflictManifest, r.FQDN, r.Path, fields, r.Upstream, c.Upstream, r.Exposure, string(c.Exposure))
+					}
+				} else {
+					b.conflict(ConflictManifest, r.FQDN, r.Path, []string{"missing"}, r.Upstream, "", r.Exposure, "")
+				}
+			}
+			all = append(all, rt)
+		}
+	}
+	for _, r := range caddy {
+		if claimed[routeKey(r.FQDN, r.Path)] {
 			continue
 		}
 		all = append(all, Route{
@@ -225,71 +319,154 @@ func (b *builder) routes() {
 		})
 	}
 	for _, r := range all {
-		if r.Path == "" {
-			r.Path = "/"
+		b.placeRoute(r)
+	}
+}
+
+// routeDiff names the fields two routes for one key disagree on.
+func routeDiff(up1, up2, exp1, exp2 string, static1, static2 bool) []string {
+	var f []string
+	if !strings.EqualFold(up1, up2) {
+		f = append(f, "upstream")
+	}
+	if exp1 != exp2 {
+		f = append(f, "exposure")
+	}
+	if static1 != static2 {
+		f = append(f, "static")
+	}
+	return f
+}
+
+// conflict records a disagreement: the key, the fields, and only the
+// upstream host:port and exposure values (kept first).
+func (b *builder) conflict(kind, fqdn, p string, fields []string, keptUp, otherUp, keptExp, otherExp string) {
+	if p == "" {
+		p = "/"
+	}
+	c := RouteConflict{FQDN: fqdn, Path: p, Kind: kind, Fields: fields, Upstreams: []string{keptUp}, Exposures: []string{keptExp}}
+	if !slices.Equal(fields, []string{"missing"}) {
+		c.Upstreams, c.Exposures = append(c.Upstreams, otherUp), append(c.Exposures, otherExp)
+	}
+	b.snap.Unmatched.RouteConflicts = append(b.snap.Unmatched.RouteConflicts, c)
+}
+
+// placeRoute puts a route in its declared stack, else in the stack of the one
+// container its upstream names, else in Unmatched.Routes. A placed route
+// whose upstream is unresolved is listed in Unmatched.Routes too.
+func (b *builder) placeRoute(r Route) {
+	if r.Path == "" {
+		r.Path = "/"
+	}
+	var c *docker.Container
+	reason, cands := "", []string(nil)
+	if r.Upstream != "" {
+		c, reason, cands = b.hosts.resolve(hostOf(r.Upstream))
+		if c != nil {
+			r.Container = c.Name
 		}
+	}
+	st := b.stacks[r.Stack]
+	switch {
+	case st != nil:
+	case c != nil && c.Project != "":
+		r.Stack = c.Project
+		st = b.stacks[c.Project]
+	case c != nil:
+		reason = ReasonUnmanaged
+	case reason == "":
+		reason = ReasonNoStack
+	}
+	if st != nil {
+		st.Routes = append(st.Routes, r)
+	}
+	if reason != "" {
+		b.snap.Unmatched.Routes = append(b.snap.Unmatched.Routes, UnmatchedRoute{Route: r, Reason: reason, Candidates: cands})
+	}
+}
+
+// addTargets places each scrape target: a manifest metrics entry that names
+// it wins; otherwise host agents go to HostTargets, and the rest must name
+// exactly one container.
+func (b *builder) addTargets() {
+	for _, t := range b.in.targets {
+		mt := MetricTarget{Job: t.Job, Instance: t.ScrapeURL, Health: t.Health, LastError: t.LastError, instance: t.Labels["instance"]}
+		host := hostOf(t.ScrapeURL)
+		probe := mt.instance != "" && hostOf(mt.instance) != host
 		var c *docker.Container
-		reason, cands := "", []string(nil)
-		if r.Upstream != "" {
-			c, reason, cands = b.hosts.resolve(hostOf(r.Upstream))
-			if c != nil {
-				r.Container = c.Name
+		reason, cands := ReasonNoHost, []string(nil)
+		if host != hostAgent {
+			c, reason, cands = b.hosts.resolve(host)
+		}
+		if c != nil {
+			mt.Container = c.Name
+		}
+		stack := b.declaredStack(t, c)
+		switch {
+		case stack != "":
+			mt.Declared = true
+		case host == hostAgent:
+			mt.Container = ""
+		case c == nil:
+			b.snap.Unmatched.Targets = append(b.snap.Unmatched.Targets, UnmatchedTarget{Target: mt, Reason: reason, Candidates: cands})
+		case c.Project != "":
+			stack = c.Project
+		}
+		b.targets = append(b.targets, targetRec{t: mt, stack: stack, probe: probe})
+		switch {
+		case stack != "":
+			st := b.stacks[stack]
+			st.Targets = append(st.Targets, mt)
+		case host == hostAgent || c != nil:
+			b.snap.HostTargets = append(b.snap.HostTargets, mt)
+		}
+	}
+}
+
+// declaredStack returns the first stack (by name) whose manifest metrics
+// entry names t: by target host:port (same port, and the same host or the
+// same one container by name or alias), or by job when the entry has no
+// target.
+func (b *builder) declaredStack(t prom.Target, c *docker.Container) string {
+	host, port := splitHostPort(t.ScrapeURL)
+	for _, n := range sortedKeys(b.in.manifests) {
+		for _, m := range b.in.manifests[n].Metrics {
+			if m.Target == "" {
+				if m.Job == t.Job {
+					return n
+				}
+				continue
+			}
+			mh, mp := splitHostPort(m.Target)
+			if mp == "" || mp != port {
+				continue
+			}
+			if strings.EqualFold(mh, host) {
+				return n
+			}
+			if mc, _, _ := b.hosts.resolve(mh); c != nil && mc == c {
+				return n
 			}
 		}
-		st := b.stacks[r.Stack]
-		switch {
-		case st != nil:
-		case c != nil && c.Project != "":
-			r.Stack = c.Project
-			st = b.stacks[c.Project]
-		case c != nil:
-			reason = ReasonUnmanaged
-		case reason == "":
-			reason = ReasonNoStack
-		}
-		if st != nil {
-			st.Routes = append(st.Routes, r)
-		}
-		if reason != "" {
-			b.snap.Unmatched.Routes = append(b.snap.Unmatched.Routes, UnmatchedRoute{Route: r, Reason: reason, Candidates: cands})
-		}
 	}
-	slices.SortFunc(b.snap.Unmatched.Routes, func(a, c UnmatchedRoute) int { return cmpRoute(a.Route, c.Route) })
+	return ""
 }
 
-func (b *builder) targets() {
-	for _, t := range b.in.targets {
-		mt := MetricTarget{Job: t.Job, Instance: t.ScrapeURL, Health: t.Health, LastError: t.LastError}
-		host := hostOf(t.ScrapeURL)
-		if host == hostAgent {
-			b.snap.HostTargets = append(b.snap.HostTargets, mt)
-			continue
-		}
-		c, reason, cands := b.hosts.resolve(host)
-		if c == nil {
-			b.snap.Unmatched.Targets = append(b.snap.Unmatched.Targets, UnmatchedTarget{Target: mt, Reason: reason, Candidates: cands})
-			continue
-		}
-		mt.Container = c.Name
-		if c.Project == "" {
-			b.snap.HostTargets = append(b.snap.HostTargets, mt)
-			continue
-		}
-		st := b.stacks[c.Project]
-		st.Targets = append(st.Targets, mt)
-		b.placedTgt = append(b.placedTgt, placedTarget{mt, c.Project})
+func splitHostPort(hp string) (string, string) {
+	h, p, err := net.SplitHostPort(hp)
+	if err != nil {
+		return "", ""
 	}
-	slices.SortFunc(b.snap.Unmatched.Targets, func(a, c UnmatchedTarget) int { return cmpTarget(a.Target, c.Target) })
+	return strings.ToLower(h), p
 }
 
-// alerts places each alert by the first rule that names exactly one stack:
-// compose_project, then container or name, then job via its targets, then the
-// instance host via route FQDNs. The rest go to HostAlerts.
-func (b *builder) alerts() {
+// addAlerts places each alert by the first rule that names exactly one
+// stack; the rest go to HostAlerts.
+func (b *builder) addAlerts() {
 	for _, a := range b.in.alerts {
 		out := Alert{
 			Fingerprint: a.Fingerprint, Name: a.Name, Severity: a.Severity, State: a.State,
-			Labels: a.Labels, Annotations: a.Annotations, StartsAt: a.StartsAt,
+			Labels: maskLabels(a.Labels), Annotations: a.Annotations, StartsAt: a.StartsAt,
 			SilencedBy: a.SilencedBy, InhibitedBy: a.InhibitedBy,
 		}
 		out.Stack, out.MatchedBy = b.placeAlert(a.Labels)
@@ -302,9 +479,38 @@ func (b *builder) alerts() {
 	}
 }
 
+// maskLabels applies the Docker label rule to alert labels at the inventory
+// boundary: cAdvisor can export every container label as container_label_*
+// and env as container_env_*, and non-aggregating rules carry them into
+// alerts. Env labels are dropped; container label values survive only for
+// compose and OCI image keys.
+func maskLabels(in map[string]string) map[string]string {
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		if strings.HasPrefix(k, "container_env_") {
+			continue
+		}
+		if rest, ok := strings.CutPrefix(k, "container_label_"); ok &&
+			!strings.HasPrefix(rest, "com_docker_compose_") && !strings.HasPrefix(rest, "org_opencontainers_image_") {
+			v = docker.Hidden
+		}
+		out[k] = v
+	}
+	return out
+}
+
+// placeAlert tries, in order:
+//  1. compose_project (or cAdvisor's container_label_com_docker_compose_project);
+//  2. container, then name → a container in a stack;
+//  3. job → its targets: with an instance label, the job's targets (placed or
+//     not) with that instance; without, all the job's targets. Every one must
+//     sit in the same stack and be about the scraped container (not a probe);
+//  4. instance host → route FQDN.
 func (b *builder) placeAlert(l map[string]string) (stack, rule string) {
-	if p := l["compose_project"]; p != "" && b.stacks[p] != nil {
-		return p, MatchProject
+	for _, k := range []string{"compose_project", "container_label_com_docker_compose_project"} {
+		if p := l[k]; p != "" && b.stacks[p] != nil {
+			return p, MatchProject
+		}
 	}
 	for _, k := range []string{"container", "name"} {
 		if c := b.byName[l[k]]; l[k] != "" && c != nil && c.Project != "" {
@@ -312,60 +518,48 @@ func (b *builder) placeAlert(l map[string]string) (stack, rule string) {
 		}
 	}
 	if job := l["job"]; job != "" {
-		var cands []placedTarget
-		for _, p := range b.placedTgt {
-			if p.t.Job == job {
-				cands = append(cands, p)
+		var recs []targetRec
+		for _, r := range b.targets {
+			if r.t.Job == job && (l["instance"] == "" || strings.EqualFold(r.t.instance, l["instance"])) {
+				recs = append(recs, r)
 			}
 		}
-		if inst := l["instance"]; inst != "" {
-			var narrowed []placedTarget
-			for _, p := range cands {
-				if strings.EqualFold(p.t.Instance, inst) {
-					narrowed = append(narrowed, p)
-				}
-			}
-			if len(narrowed) > 0 {
-				cands = narrowed
-			}
-		}
-		if s := onlyStack(cands, func(p placedTarget) string { return p.stack }); s != "" {
+		if s := oneStack(recs); s != "" {
 			return s, MatchJob
 		}
 	}
 	if host := hostOf(l["instance"]); host != "" {
 		var stacks []string
-		for _, st := range b.stacks {
-			for _, r := range st.Routes {
-				if strings.EqualFold(r.FQDN, host) {
-					stacks = append(stacks, st.Name)
+		for _, n := range sortedKeys(b.stacks) {
+			for _, r := range b.stacks[n].Routes {
+				if strings.EqualFold(r.FQDN, host) && !slices.Contains(stacks, n) {
+					stacks = append(stacks, n)
 				}
 			}
 		}
-		if s := onlyStack(stacks, func(s string) string { return s }); s != "" {
-			return s, MatchInstance
+		if len(stacks) == 1 {
+			return stacks[0], MatchInstance
 		}
 	}
 	return "", ""
 }
 
-// onlyStack returns the stack every item names, or "" for none or several.
-func onlyStack[T any](items []T, stackOf func(T) string) string {
+// oneStack returns the stack all recs are placed in, or "" when there are
+// none, any is unplaced or a probe, or they span several stacks.
+func oneStack(recs []targetRec) string {
 	s := ""
-	for _, it := range items {
-		switch v := stackOf(it); {
-		case s == "":
-			s = v
-		case v != s:
+	for _, r := range recs {
+		if r.stack == "" || r.probe || (s != "" && r.stack != s) {
 			return ""
 		}
+		s = r.stack
 	}
 	return s
 }
 
 // health is: empty with no containers; down when none is running; degraded
-// when any is unhealthy or exited, or any of the stack's targets is down; ok
-// otherwise.
+// when any is unhealthy, exited, restarting, dead or paused, or any of the
+// stack's targets is down; ok otherwise.
 func health(st *Stack) string {
 	if len(st.Containers) == 0 {
 		return HealthEmpty
@@ -373,10 +567,13 @@ func health(st *Stack) string {
 	running := false
 	degraded := false
 	for _, c := range st.Containers {
-		if c.State == "running" {
+		switch c.State {
+		case "running":
 			running = true
+		case "exited", "restarting", "dead", "paused":
+			degraded = true
 		}
-		if c.Health == "unhealthy" || c.State == "exited" {
+		if c.Health == "unhealthy" {
 			degraded = true
 		}
 	}
@@ -402,7 +599,7 @@ func sortStack(st *Stack) {
 		slices.Sort(st.Networks[i].Containers)
 	}
 	slices.SortFunc(st.Mounts, func(a, c MountRef) int {
-		return cmp.Or(cmp.Compare(a.Container, c.Container), cmp.Compare(a.Destination, c.Destination))
+		return cmp.Or(cmp.Compare(a.Container, c.Container), cmp.Compare(a.Destination, c.Destination), cmp.Compare(a.Source, c.Source))
 	})
 	slices.SortFunc(st.Routes, cmpRoute)
 	slices.SortFunc(st.Volumes, func(a, c Volume) int { return cmp.Compare(a.Name, c.Name) })

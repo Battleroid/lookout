@@ -156,22 +156,39 @@ func (w *World) series(metric string) []sample {
 			if t.up {
 				v = 1
 			}
-			add(v, false, "job", t.job, "instance", t.hostPort)
+			add(v, false, "job", t.job, "instance", t.instanceLabel())
 		}
 	}
 	return out
 }
 
+// target is one scrape target. instance is its instance label, hostPort
+// when empty; path and query complete the scrape URL.
 type target struct {
 	job, hostPort string
 	up            bool
+	instance      string
+	pathQuery     string
+}
+
+func (t target) instanceLabel() string {
+	if t.instance != "" {
+		return t.instance
+	}
+	return t.hostPort
 }
 
 func (w *World) targets() []target {
 	return []target{
-		{"shop", "shop-api:9090", w.targetUp("shop-api")},
-		{"wiki", "wiki:8080", w.targetUp("wiki-app")},
-		{"node", "host.docker.internal:9100", true},
+		{job: "shop", hostPort: "shop-api:9090", up: w.targetUp("shop-api")},
+		{job: "wiki", hostPort: "wiki:8080", up: w.targetUp("wiki-app")},
+		{job: "node", hostPort: "host.docker.internal:9100", up: true},
+		// A blackbox probe: scraped from an exporter in the edge stack, but its
+		// instance label is the probed URL.
+		{
+			job: "blackbox", hostPort: "edge-proxy:9115", up: true, instance: "https://wiki.example.com/",
+			pathQuery: "/probe?module=http_2xx&target=https%3A%2F%2Fwiki.example.com%2F",
+		},
 	}
 }
 
@@ -247,14 +264,18 @@ func (w *World) promHandler() http.Handler {
 		active := []map[string]any{}
 		w.mu.Lock()
 		for _, t := range w.targets() {
+			scrape := "http://" + t.hostPort + "/metrics"
+			if t.pathQuery != "" {
+				scrape = "http://" + t.hostPort + t.pathQuery
+			}
 			health, lastErr := "up", ""
 			if !t.up {
 				health = "down"
-				lastErr = `Get "http://` + t.hostPort + `/metrics": dial tcp 192.0.2.99:` + t.hostPort[strings.LastIndex(t.hostPort, ":")+1:] + `: connect: connection refused`
+				lastErr = `Get "` + scrape + `": dial tcp 192.0.2.99:` + t.hostPort[strings.LastIndex(t.hostPort, ":")+1:] + `: connect: connection refused`
 			}
 			active = append(active, map[string]any{
-				"discoveredLabels": map[string]string{}, "labels": map[string]string{"job": t.job, "instance": t.hostPort},
-				"scrapePool": t.job, "scrapeUrl": "http://" + t.hostPort + "/metrics", "globalUrl": "http://" + t.hostPort + "/metrics",
+				"discoveredLabels": map[string]string{}, "labels": map[string]string{"job": t.job, "instance": t.instanceLabel()},
+				"scrapePool": t.job, "scrapeUrl": scrape, "globalUrl": scrape,
 				"lastError": lastErr, "lastScrape": w.now().UTC().Format(time.RFC3339Nano), "health": health,
 			})
 		}
