@@ -2,9 +2,14 @@ package mail
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/textproto"
+	"syscall"
 	"time"
 
 	gomail "github.com/wneessen/go-mail"
@@ -99,9 +104,22 @@ func (e *SendError) Error() string {
 
 func (e *SendError) Unwrap() error { return e.err }
 
-// temporary reports whether err may go away: a network failure, a timeout or
-// a 4xx answer. A 5xx answer (bad address, refused login) will not.
+// temporary reports whether err may go away: a network timeout, a refused or
+// reset connection, or a 4xx answer. A 5xx answer, a refused login and any TLS
+// or certificate failure will not.
 func temporary(err error) bool {
+	var (
+		verr *tls.CertificateVerificationError
+		unk  x509.UnknownAuthorityError
+		inv  x509.CertificateInvalidError
+		host x509.HostnameError
+		rec  tls.RecordHeaderError
+		alrt tls.AlertError
+	)
+	if errors.As(err, &verr) || errors.As(err, &unk) || errors.As(err, &inv) ||
+		errors.As(err, &host) || errors.As(err, &rec) || errors.As(err, &alrt) {
+		return false
+	}
 	var se *gomail.SendError
 	if errors.As(err, &se) {
 		return se.IsTemp()
@@ -110,5 +128,7 @@ func temporary(err error) bool {
 	if errors.As(err, &te) {
 		return te.Code/100 == 4
 	}
-	return true
+	var ne net.Error
+	return errors.As(err, &ne) || errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, context.DeadlineExceeded)
 }

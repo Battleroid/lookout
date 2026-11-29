@@ -9,12 +9,16 @@ linters:
     - gosec
     - misspell
     - nilerr
+    - nolintlint
     - noctx
     - rowserrcheck
     - sqlclosecheck
     - unconvert
     - usestdlibvars
   settings:
+    nolintlint:
+      require-explanation: true
+      require-specific: true
     depguard:
       rules:
         no-text-template:

@@ -149,7 +149,7 @@ func (q *Queue) deliver(ctx context.Context, m Message) {
 			return
 		}
 		var se *SendError
-		retry := !errors.As(err, &se) || se.Temporary
+		retry := errors.As(err, &se) && se.Temporary // anything else is a config or local error
 		if !retry || n >= q.attempts || ctx.Err() != nil {
 			q.log.Error("mail not sent", "recipients", len(m.To), "attempts", n, "err", err)
 			return

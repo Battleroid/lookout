@@ -140,7 +140,7 @@ func (s *Service) Authenticate(r *http.Request) (*auth.Principal, error) {
 	}
 	p, err := s.sessions.Principal(r.Context(), c.Value)
 	if errors.Is(err, ErrNotFound) {
-		return nil, nil //nolint:nilerr // a stale or unknown cookie is just anonymous
+		return nil, nil // a stale or unknown cookie is just anonymous
 	}
 	if err != nil {
 		return nil, err

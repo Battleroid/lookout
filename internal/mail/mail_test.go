@@ -4,12 +4,17 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"io"
 	"log/slog"
 	"net"
+	"net/textproto"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -253,6 +258,47 @@ func TestQueueRetriesTemporaryFailures(t *testing.T) {
 	}
 	waitFor(t, func() bool { return len(f.messages()) == 1 })
 	stop()
+}
+
+// Config and certificate failures are attempted exactly once.
+func TestQueueDoesNotRetryPermanentFailures(t *testing.T) {
+	certErr := &SendError{Host: "h", Port: 1, Temporary: temporary(x509.UnknownAuthorityError{}), err: x509.UnknownAuthorityError{}}
+	for name, failure := range map[string]error{
+		"config":      errors.New("smtp: unknown TLS mode \"x\""),
+		"certificate": certErr,
+		"verify":      &SendError{Temporary: temporary(&tls.CertificateVerificationError{}), err: &tls.CertificateVerificationError{}},
+	} {
+		var calls atomic.Int32
+		q := newQueue(senderFunc(func(context.Context, Message) error { calls.Add(1); return failure }), discard(), 4)
+		q.backoff = time.Millisecond
+		ctx, stop := runQueue(q)
+		_ = q.Send(ctx, Message{To: []string{"a@example.com"}, Subject: "s", Text: "x"})
+		waitFor(t, func() bool { return calls.Load() >= 1 })
+		time.Sleep(50 * time.Millisecond)
+		stop()
+		if n := calls.Load(); n != 1 {
+			t.Errorf("%s: attempted %d times, want 1", name, n)
+		}
+	}
+}
+
+func TestTemporary(t *testing.T) {
+	for err, want := range map[error]bool{
+		x509.UnknownAuthorityError{}:            false,
+		x509.HostnameError{}:                    false,
+		&tls.CertificateVerificationError{}:     false,
+		tls.RecordHeaderError{}:                 false,
+		&textproto.Error{Code: 535}:             false,
+		&textproto.Error{Code: 451}:             true,
+		&net.OpError{Err: syscall.ECONNREFUSED}: true,
+		&net.OpError{Err: syscall.ECONNRESET}:   true,
+		context.DeadlineExceeded:                true,
+		errors.New("unknown TLS mode"):          false,
+	} {
+		if got := temporary(err); got != want {
+			t.Errorf("temporary(%T %v) = %v, want %v", err, err, got, want)
+		}
+	}
 }
 
 func TestQueueGivesUpAfterAttempts(t *testing.T) {
