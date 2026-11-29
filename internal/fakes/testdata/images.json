@@ -1,0 +1,8 @@
+[
+  {"Id": "sha256:1111111111111111111111111111111111111111111111111111111111111111", "RepoTags": ["registry.example.com/shop/web:1.4.0"], "Created": 1767225600, "Size": 48000000, "Labels": {"org.opencontainers.image.version": "1.4.0"}},
+  {"Id": "sha256:2222222222222222222222222222222222222222222222222222222222222222", "RepoTags": ["registry.example.com/shop/api:1.4.0"], "Created": 1767225600, "Size": 91000000, "Labels": {"org.opencontainers.image.version": "1.4.0", "x.build.token": "not-for-display"}},
+  {"Id": "sha256:3333333333333333333333333333333333333333333333333333333333333333", "RepoTags": ["postgres:16"], "Created": 1766620800, "Size": 430000000, "Labels": null},
+  {"Id": "sha256:4444444444444444444444444444444444444444444444444444444444444444", "RepoTags": ["registry.example.com/wiki/app:2.0.1"], "Created": 1766620800, "Size": 210000000, "Labels": null},
+  {"Id": "sha256:5555555555555555555555555555555555555555555555555555555555555555", "RepoTags": ["caddy:2"], "Created": 1766016000, "Size": 52000000, "Labels": null},
+  {"Id": "sha256:6666666666666666666666666666666666666666666666666666666666666666", "RepoTags": ["registry.example.com/metrics/ui:9.1"], "Created": 1766016000, "Size": 300000000, "Labels": null}
+]
