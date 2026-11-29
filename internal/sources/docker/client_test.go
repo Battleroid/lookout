@@ -255,6 +255,24 @@ func TestKeptLabelValuesStripUserinfo(t *testing.T) {
 	}
 }
 
+func TestCleanLabelValue(t *testing.T) {
+	for _, tc := range []struct{ k, v, want string }{
+		{"com.docker.compose.project", "shop", "shop"},
+		{"org.opencontainers.image.source", "https://u:tok@git.example.com/r", "https://git.example.com/r"},
+		{"x.basicauth.users", "u:$2y$05$fakehash", Hidden},
+		{"com.docker.composeX", "v", Hidden},
+	} {
+		if got := CleanLabelValue(tc.k, tc.v); got != tc.want {
+			t.Errorf("CleanLabelValue(%q, %q) = %q, want %q", tc.k, tc.v, got, tc.want)
+		}
+	}
+	p := KeptLabelPrefixes()
+	p[0] = "x."
+	if KeptLabelPrefixes()[0] != "com.docker.compose." {
+		t.Fatal("KeptLabelPrefixes exposes the package's slice")
+	}
+}
+
 func TestDependsOnParse(t *testing.T) {
 	got := parseDependsOn("db:service_healthy:false,cache:service_started:true")
 	if strings.Join(got, ",") != "db,cache" {

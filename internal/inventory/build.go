@@ -405,6 +405,10 @@ func (b *builder) addTargets() {
 		switch {
 		case stack != "":
 			mt.Declared = true
+			if reason == ReasonAmbiguous {
+				// Placed by its declaration, but still shown to check-sources.
+				b.snap.Unmatched.Targets = append(b.snap.Unmatched.Targets, UnmatchedTarget{Target: mt, Reason: reason, Candidates: cands})
+			}
 		case host == hostAgent:
 			mt.Container = ""
 		case c == nil:
@@ -482,21 +486,33 @@ func (b *builder) addAlerts() {
 // maskLabels applies the Docker label rule to alert labels at the inventory
 // boundary: cAdvisor can export every container label as container_label_*
 // and env as container_env_*, and non-aggregating rules carry them into
-// alerts. Env labels are dropped; container label values survive only for
-// compose and OCI image keys.
+// alerts. Env labels are dropped. A container label is mapped back to its
+// Docker key (a kept prefix with "." written as "_") and cleaned by
+// docker.CleanLabelValue, the same rule the Docker client applies.
 func maskLabels(in map[string]string) map[string]string {
 	out := make(map[string]string, len(in))
 	for k, v := range in {
 		if strings.HasPrefix(k, "container_env_") {
 			continue
 		}
-		if rest, ok := strings.CutPrefix(k, "container_label_"); ok &&
-			!strings.HasPrefix(rest, "com_docker_compose_") && !strings.HasPrefix(rest, "org_opencontainers_image_") {
-			v = docker.Hidden
+		if rest, ok := strings.CutPrefix(k, "container_label_"); ok {
+			v = docker.CleanLabelValue(dockerLabelKey(rest), v)
 		}
 		out[k] = v
 	}
 	return out
+}
+
+// dockerLabelKey maps a Prometheus-sanitized label name back to a Docker key
+// when it starts with a kept prefix; other names are returned unchanged,
+// which no kept prefix matches.
+func dockerLabelKey(sanitized string) string {
+	for _, p := range docker.KeptLabelPrefixes() {
+		if rest, ok := strings.CutPrefix(sanitized, strings.ReplaceAll(p, ".", "_")); ok {
+			return p + rest
+		}
+	}
+	return sanitized
 }
 
 // placeAlert tries, in order:

@@ -134,6 +134,9 @@ func TestJoinTargets(t *testing.T) {
 	if got := stackOf(t, s, "shop").Targets; len(got) != 1 || !got[0].Declared || got[0].Container != "" {
 		t.Fatalf("declared target %+v", got)
 	}
+	if u := s.Unmatched.Targets; len(u) != 1 || u[0].Reason != ReasonAmbiguous || !u[0].Target.Declared {
+		t.Fatalf("declared ambiguous target not listed: %+v", u)
+	}
 	// Without the declaration, the ambiguous target is unmatched.
 	d.Manifests = nil
 	s = built(t, d)
@@ -510,8 +513,11 @@ func TestJoinManifestMetrics(t *testing.T) {
 	if p := stackOf(t, s, "p").Targets; len(p) != 1 || p[0].Instance != "exp:9101" || p[0].Declared {
 		t.Fatalf("inferred %+v", p)
 	}
-	if len(s.Unmatched.Targets) != 0 {
-		t.Fatalf("unmatched %+v", s.Unmatched.Targets)
+	// The declared target with an ambiguous host is still listed for
+	// check-sources.
+	if u := s.Unmatched.Targets; len(u) != 1 || u[0].Target.Instance != "twin:9200" || u[0].Reason != ReasonAmbiguous ||
+		!u[0].Target.Declared || !slices.Equal(u[0].Candidates, []string{"twin1", "twin2"}) {
+		t.Fatalf("unmatched %+v", u)
 	}
 }
 
@@ -625,11 +631,12 @@ func TestAlertLabelsMasked(t *testing.T) {
 	s := build(inputs{
 		containers: []docker.Container{{Name: "c", Project: "shop"}},
 		alerts: []alertmanager.Alert{{Fingerprint: "1", Name: "A", Labels: map[string]string{
-			"container_label_com_docker_compose_project":     "shop",
-			"container_label_org_opencontainers_image_title": "web",
-			"container_label_x_basicauth_users":              "u:$2y$05$fakehash",
-			"container_env_db_password":                      "hunter2",
-			"severity":                                       "warning",
+			"container_label_com_docker_compose_project":      "shop",
+			"container_label_org_opencontainers_image_title":  "web",
+			"container_label_x_basicauth_users":               "u:$2y$05$fakehash",
+			"container_label_org_opencontainers_image_source": "https://u:tok@git.example.com/r",
+			"container_env_db_password":                       "hunter2",
+			"severity":                                        "warning",
 		}}},
 	}, time.Unix(0, 0))
 	as := stackOf(t, s, "shop").Alerts
@@ -637,13 +644,17 @@ func TestAlertLabelsMasked(t *testing.T) {
 		t.Fatalf("alerts %+v", as)
 	}
 	want := map[string]string{
-		"container_label_com_docker_compose_project":     "shop",
-		"container_label_org_opencontainers_image_title": "web",
-		"container_label_x_basicauth_users":              docker.Hidden,
-		"severity":                                       "warning",
+		"container_label_com_docker_compose_project":      "shop",
+		"container_label_org_opencontainers_image_title":  "web",
+		"container_label_x_basicauth_users":               docker.Hidden,
+		"container_label_org_opencontainers_image_source": "https://git.example.com/r",
+		"severity": "warning",
 	}
 	if !reflect.DeepEqual(as[0].Labels, want) {
 		t.Fatalf("labels %v", as[0].Labels)
+	}
+	if b, _ := json.Marshal(as[0]); strings.Contains(string(b), "tok") || strings.Contains(string(b), "hunter2") || strings.Contains(string(b), "fakehash") {
+		t.Fatalf("alert JSON %s", b)
 	}
 }
 

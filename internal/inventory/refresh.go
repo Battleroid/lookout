@@ -22,8 +22,11 @@ import (
 const (
 	DefaultDebounce = 2 * time.Second
 	DefaultResync   = 60 * time.Second
-	// DefaultBuildTimeout bounds one whole build, every source included.
-	DefaultBuildTimeout = 30 * time.Second
+	// Per-source fetch deadlines. Sources are fetched in parallel, each under
+	// its own deadline, so a slow one never eats another's budget.
+	DefaultDockerTimeout = 30 * time.Second
+	DefaultPromTimeout   = 15 * time.Second
+	DefaultAlertTimeout  = 15 * time.Second
 )
 
 // DockerSource is the part of the Docker client the inventory uses.
@@ -68,9 +71,13 @@ type Deps struct {
 	Log       *slog.Logger     // nil: slog.Default()
 	Debounce  time.Duration    // 0: DefaultDebounce
 	Resync    time.Duration    // 0: DefaultResync
-	// BuildTimeout bounds one build; 0: DefaultBuildTimeout. A source still
-	// unanswered at the deadline is down with reason "timeout".
-	BuildTimeout time.Duration
+	// Per-source fetch deadlines; 0 means the default. A source still
+	// unanswered at its deadline is down with reason "timeout". The
+	// Prometheus deadline applies to the targets call and the dataset query
+	// separately.
+	DockerTimeout time.Duration
+	PromTimeout   time.Duration
+	AlertTimeout  time.Duration
 }
 
 // Fixed source error reasons. Raw error text never reaches status or logs.
@@ -145,8 +152,13 @@ func New(d Deps) *Inventory {
 	if d.Resync <= 0 {
 		d.Resync = DefaultResync
 	}
-	if d.BuildTimeout <= 0 {
-		d.BuildTimeout = DefaultBuildTimeout
+	for _, t := range []struct {
+		p   *time.Duration
+		def time.Duration
+	}{{&d.DockerTimeout, DefaultDockerTimeout}, {&d.PromTimeout, DefaultPromTimeout}, {&d.AlertTimeout, DefaultAlertTimeout}} {
+		if *t.p <= 0 {
+			*t.p = t.def
+		}
 	}
 	i := &Inventory{d: d, kick: make(chan struct{}, 1), reconnected: make(chan struct{}, 1)}
 	q, err := datasetUsedQuery(d.ZFSPrefix)
@@ -263,49 +275,73 @@ func signal(ch chan struct{}) {
 	}
 }
 
-// refresh fetches every source under one build deadline, keeps last good
-// data for any that fail, and publishes a new build. A cancelled parent ctx
-// publishes nothing; a passed deadline is a "timeout" on the sources it cut.
+// refresh fetches every network source in parallel, each under its own
+// deadline, merges the results once all have returned, keeps last good data
+// for any that failed, and publishes a new build. A cancelled parent ctx
+// publishes nothing; a passed deadline is a "timeout" on that source only.
 func (i *Inventory) refresh(parent context.Context) {
 	i.buildMu.Lock()
 	defer i.buildMu.Unlock()
-	ctx, cancel := context.WithTimeout(parent, i.d.BuildTimeout)
-	defer cancel()
 	now := i.d.Clock()
-	var reasons [nSources]string
-
+	var (
+		wg         sync.WaitGroup
+		reasons    [nSources]string
+		containers []docker.Container
+		networks   []docker.Network
+		targets    []prom.Target
+		datasets   prom.Vector
+		alerts     []alertmanager.Alert
+	)
+	// fetch runs f under its own deadline; each goroutine writes only its
+	// own variables and reasons slot.
+	fetch := func(slot int, timeout time.Duration, f func(ctx context.Context) error) {
+		wg.Go(func() {
+			ctx, cancel := context.WithTimeout(parent, timeout)
+			defer cancel()
+			reasons[slot] = reason(f(ctx))
+		})
+	}
 	if i.d.Docker != nil {
-		cs, ns, err := i.fetchDocker(ctx)
-		if err == nil {
-			i.in.containers, i.in.networks = cs, ns
-		}
-		reasons[iDocker] = reason(err)
+		fetch(iDocker, i.d.DockerTimeout, func(ctx context.Context) (err error) {
+			containers, networks, err = i.fetchDocker(ctx)
+			return err
+		})
 	}
 	if i.d.Prom != nil {
-		ts, err := i.d.Prom.Targets(ctx)
-		if err == nil {
-			i.in.targets = ts
-		}
-		reasons[iProm] = reason(err)
+		fetch(iProm, i.d.PromTimeout, func(ctx context.Context) (err error) {
+			targets, err = i.d.Prom.Targets(ctx)
+			return err
+		})
 		if i.datasetQuery == "" {
 			reasons[iDatasets] = reasonBadPrefix
 		} else {
-			v, err := i.d.Prom.Query(ctx, i.datasetQuery, now)
-			if err == nil {
-				i.in.datasets = v.Samples
-			}
-			reasons[iDatasets] = reason(err)
+			fetch(iDatasets, i.d.PromTimeout, func(ctx context.Context) (err error) {
+				datasets, err = i.d.Prom.Query(ctx, i.datasetQuery, now)
+				return err
+			})
 		}
 	}
 	if i.d.AM != nil {
-		as, err := i.d.AM.Alerts(ctx)
-		if err == nil {
-			i.in.alerts = as
-		}
-		reasons[iAM] = reason(err)
+		fetch(iAM, i.d.AlertTimeout, func(ctx context.Context) (err error) {
+			alerts, err = i.d.AM.Alerts(ctx)
+			return err
+		})
 	}
+	wg.Wait()
 	if parent.Err() != nil {
 		return
+	}
+	if i.d.Docker != nil && reasons[iDocker] == "" {
+		i.in.containers, i.in.networks = containers, networks
+	}
+	if i.d.Prom != nil && reasons[iProm] == "" {
+		i.in.targets = targets
+	}
+	if i.d.Prom != nil && i.datasetQuery != "" && reasons[iDatasets] == "" {
+		i.in.datasets = datasets.Samples
+	}
+	if i.d.AM != nil && reasons[iAM] == "" {
+		i.in.alerts = alerts
 	}
 	if i.d.Manifests != nil {
 		i.in.manifests, _ = i.d.Manifests.Snapshot()

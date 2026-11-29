@@ -17,17 +17,28 @@ const (
 // Only these label namespaces keep their values.
 var keptLabelPrefixes = []string{"com.docker.compose.", "org.opencontainers.image."}
 
-// filterLabels keeps keys, and hides every value outside the allowlist.
+// KeptLabelPrefixes returns the label key prefixes whose values survive
+// CleanLabelValue.
+func KeptLabelPrefixes() []string { return append([]string(nil), keptLabelPrefixes...) }
+
+// CleanLabelValue is the one label rule: a value under a kept prefix survives
+// with any URL userinfo stripped; every other value is Hidden. Anything that
+// exposes Docker label values (this client, or labels copied into metrics
+// and alerts) must go through it.
+func CleanLabelValue(key, value string) string {
+	for _, p := range keptLabelPrefixes {
+		if strings.HasPrefix(key, p) {
+			return userinfoRe.ReplaceAllString(value, "$1")
+		}
+	}
+	return Hidden
+}
+
+// filterLabels keeps keys, and applies CleanLabelValue to every value.
 func filterLabels(in map[string]string) map[string]string {
 	out := make(map[string]string, len(in))
 	for k, v := range in {
-		out[k] = Hidden
-		for _, p := range keptLabelPrefixes {
-			if strings.HasPrefix(k, p) {
-				out[k] = userinfoRe.ReplaceAllString(v, "$1")
-				break
-			}
-		}
+		out[k] = CleanLabelValue(k, v)
 	}
 	return out
 }

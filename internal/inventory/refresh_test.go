@@ -485,11 +485,11 @@ func (b blockingAlerts) Alerts(ctx context.Context) ([]alertmanager.Alert, error
 	return b.AlertSource.Alerts(ctx)
 }
 
-func TestBuildDeadline(t *testing.T) {
+func TestAlertDeadline(t *testing.T) {
 	r := newRig(t)
 	block := &atomic.Bool{}
 	d := r.deps()
-	d.AM, d.BuildTimeout = blockingAlerts{AlertSource: r.ac, block: block}, 300*time.Millisecond
+	d.AM, d.AlertTimeout = blockingAlerts{AlertSource: r.ac, block: block}, 300*time.Millisecond
 	i := New(d)
 	ctx := context.Background()
 	i.refresh(ctx)
@@ -508,5 +508,55 @@ func TestBuildDeadline(t *testing.T) {
 	}
 	if len(stackOf(t, s, "shop").Alerts) != 2 {
 		t.Fatal("last good alerts dropped on timeout")
+	}
+}
+
+// blockingDocker hangs on the container list until its context ends while
+// block is set.
+type blockingDocker struct {
+	DockerSource
+	block *atomic.Bool
+}
+
+func (b blockingDocker) Containers(ctx context.Context) ([]docker.ContainerSummary, error) {
+	if b.block.Load() {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return b.DockerSource.Containers(ctx)
+}
+
+// A slow Docker uses only its own deadline: Prometheus and Alertmanager are
+// fetched in parallel and stay ok with fresh data.
+func TestSlowDockerDoesNotStallOthers(t *testing.T) {
+	r := newRig(t)
+	block := &atomic.Bool{}
+	d := r.deps()
+	d.Docker, d.DockerTimeout, d.PromTimeout, d.AlertTimeout = blockingDocker{DockerSource: r.dc, block: block}, time.Second, 300*time.Millisecond, 300*time.Millisecond
+	i := New(d)
+	ctx := context.Background()
+	i.refresh(ctx)
+	block.Store(true)
+	r.w.Stop("shop-api") // its target goes down: fresh Prometheus data shows it
+	start := time.Now()
+	i.refresh(ctx)
+	if el := time.Since(start); el < 900*time.Millisecond || el > 3*time.Second {
+		t.Fatalf("build took %v; want about the Docker deadline", el)
+	}
+	s := i.Snapshot()
+	if st := sourceOf(s, NameDocker); st.State != StateDown || st.Error != reasonTimeout {
+		t.Fatalf("docker %+v", st)
+	}
+	for _, n := range []string{NamePrometheus, NameDatasets, NameAlertmanager} {
+		if st := sourceOf(s, n); st.State != StateOK {
+			t.Fatalf("%s marked down by a slow Docker: %+v", n, st)
+		}
+	}
+	shop := stackOf(t, s, "shop")
+	if len(shop.Targets) != 1 || shop.Targets[0].Health != "down" {
+		t.Fatalf("prometheus data not fresh: %+v", shop.Targets)
+	}
+	if c, _ := containerOf(shop, "shop-api"); c.State != "running" {
+		t.Fatalf("last good docker data not kept: %+v", c)
 	}
 }
