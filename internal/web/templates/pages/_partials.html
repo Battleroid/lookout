@@ -1,0 +1,28 @@
+{{/*
+Partials the stack, host and container pages share. Parsed into every page.
+Each takes the value named in its comment; none writes inline styles or
+scripts. Sparkline paths are plain strings in d="" (the "spark" func).
+*/}}
+{{/* health.badge: a Stack.Health string. */}}
+{{define "health.badge"}}{{if eq . "ok"}}<span class="pb-badge" data-status="ok"><span class="pb-icon"></span>healthy</span>{{else if eq . "degraded"}}<span class="pb-badge" data-status="warn"><span class="pb-icon"></span>degraded</span>{{else if eq . "down"}}<span class="pb-badge" data-status="down"><span class="pb-icon"></span>down</span>{{else if eq . "empty"}}<span class="pb-badge" data-status="paused"><span class="pb-icon"></span>no containers</span>{{else}}<span class="pb-badge" data-status="unknown"><span class="pb-icon"></span>unknown</span>{{end}}{{end}}
+
+{{/* state.badge: an inventory.Container. */}}
+{{define "state.badge"}}{{if eq .State "running"}}{{if eq .Health "unhealthy"}}<span class="pb-badge" data-status="down"><span class="pb-icon"></span>unhealthy</span>{{else if eq .Health "starting"}}<span class="pb-badge" data-status="info"><span class="pb-icon"></span>starting</span>{{else}}<span class="pb-badge" data-status="ok"><span class="pb-icon"></span>running</span>{{end}}{{else if eq .State "restarting"}}<span class="pb-badge" data-status="warn"><span class="pb-icon"></span>restarting</span>{{else if eq .State "exited"}}{{if eq .ExitCode 0}}<span class="pb-badge" data-status="paused"><span class="pb-icon"></span>exited 0</span>{{else}}<span class="pb-badge" data-status="down"><span class="pb-icon"></span>exited {{.ExitCode}}</span>{{end}}{{else if eq .State "paused"}}<span class="pb-badge" data-status="paused"><span class="pb-icon"></span>paused</span>{{else}}<span class="pb-badge" data-status="unknown"><span class="pb-icon"></span>{{if .State}}{{.State}}{{else}}unknown{{end}}</span>{{end}}{{end}}
+
+{{/* exposure.pill: a Route.Exposure string. */}}
+{{define "exposure.pill"}}{{if eq . "public"}}<span class="pb-pill pb-pill--yellow">public</span>{{else if or (eq . "basic_auth") (eq . "basic_auth_external")}}<span class="pb-pill pb-pill--mint">basic auth</span>{{else if eq . "lan_only"}}<span class="pb-pill">lan only</span>{{else}}<span class="pb-pill">unknown</span>{{end}}{{end}}
+
+{{/* probe.badge: "up", "down", or anything else for unknown. */}}
+{{define "probe.badge"}}{{if eq . "up"}}<span class="pb-badge" data-status="ok"><span class="pb-icon"></span>up</span>{{else if eq . "down"}}<span class="pb-badge" data-status="down"><span class="pb-icon"></span>down</span>{{else}}<span class="pb-badge" data-status="unknown"><span class="pb-icon"></span>unknown</span>{{end}}{{end}}
+
+{{/* spark.metric: (dict "Value" "1.5 GiB" "Series" $series). The sparkline is left out when the series has no line. */}}
+{{define "spark.metric"}}<span class="pb-metric pb-metric--sm"><span class="pb-metric__value">{{.Value}}</span>{{with spark .Series 64 20}}<svg class="pb-spark pb-spark--sm" width="64" height="20" viewBox="0 0 64 20" aria-hidden="true"><path d="{{.}}"/></svg>{{end}}</span>{{end}}
+
+{{/* sources.notice: the []inventory.SourceStatus that are down; nothing when empty. */}}
+{{define "sources.notice"}}{{if .}}<div class="pb-notice" data-status="down" role="alert"><span class="pb-icon pb-icon--status-down" aria-hidden="true"></span><p class="pb-notice__title">Some sources are down.</p><p class="pb-notice__body">{{range $i, $s := .}}{{if $i}}; {{end}}{{$s.Name}}: {{$s.Error}}{{end}}</p></div>{{end}}{{end}}
+
+{{/* crumbs: a []pages.Crumb; the last has no Href and is the current page. */}}
+{{define "crumbs"}}<nav class="pb-crumbs" aria-label="Breadcrumb"><ol>{{range .}}<li>{{if .Href}}<a href="{{.Href}}">{{.Label}}</a>{{else}}<span aria-current="page">{{.Label}}</span>{{end}}</li>{{end}}</ol></nav>{{end}}
+
+{{/* reltime: a time.Time, as the kit's relative time with the plain date as fallback. */}}
+{{define "reltime"}}{{if .IsZero}}—{{else}}<time class="pb-reltime" datetime="{{iso .}}">{{date .}}</time>{{end}}{{end}}

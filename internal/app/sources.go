@@ -92,18 +92,3 @@ func (s *Sources) Run(ctx context.Context) {
 	}
 	wg.Go(func() { s.Inv.Run(ctx) })
 }
-
-// DownSources lists the sources a snapshot reports down, in order. Empty
-// while the first build is pending.
-func DownSources(snap inventory.Snapshot) []inventory.SourceStatus {
-	var out []inventory.SourceStatus
-	if snap.BuiltAt.IsZero() {
-		return out
-	}
-	for _, st := range snap.Sources {
-		if st.State == inventory.StateDown {
-			out = append(out, st)
-		}
-	}
-	return out
-}

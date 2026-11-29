@@ -20,7 +20,8 @@ styles, scripts or handlers anywhere (templates_test.go).
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-{{if .P}}<meta name="csrf-token" content="{{.CSRF}}">
+{{if gt .Refresh 0}}<meta http-equiv="refresh" content="{{.Refresh}}">
+{{end}}{{if .P}}<meta name="csrf-token" content="{{.CSRF}}">
 {{end}}<link rel="icon" href="data:,">
 <title>{{if .Title}}{{.Title}} · {{end}}{{.Site}}</title>
 <script src="{{asset "vendor/patchbay/pb-theme-boot.js"}}"></script>

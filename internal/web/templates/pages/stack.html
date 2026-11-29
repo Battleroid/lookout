@@ -1,0 +1,6 @@
+{{define "content"}}<header class="pb-pagehead">
+  {{template "crumbs" .Data.Crumbs}}
+  <h1 class="pb-pagehead__title">{{.Data.Name}}</h1>
+</header>
+{{template "sources.notice" .Data.Down}}
+{{end}}
