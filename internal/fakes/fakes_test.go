@@ -1,0 +1,506 @@
+package fakes
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Battleroid/lookout/internal/sources/alertmanager"
+	"github.com/Battleroid/lookout/internal/sources/caddyfile"
+	"github.com/Battleroid/lookout/internal/sources/docker"
+	"github.com/Battleroid/lookout/internal/sources/httpx"
+	"github.com/Battleroid/lookout/internal/sources/loki"
+	"github.com/Battleroid/lookout/internal/sources/manifest"
+	"github.com/Battleroid/lookout/internal/sources/prom"
+)
+
+type rig struct {
+	w       *World
+	dockerS string // raw base URL
+	dc      *docker.Client
+	pc      *prom.Client
+	lc      *loki.Client
+	ac      *alertmanager.Client
+	promS   string
+}
+
+func newRig(t *testing.T) *rig {
+	t.Helper()
+	w := New()
+	d, p, l, a := w.Handlers()
+	ds, ps, ls, as := httptest.NewServer(d), httptest.NewServer(p), httptest.NewServer(l), httptest.NewServer(a)
+	t.Cleanup(func() { ds.CloseClientConnections(); ds.Close(); ps.Close(); ls.Close(); as.Close() })
+	dc, err := docker.New("tcp://"+strings.TrimPrefix(ds.URL, "http://"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hc := httpx.New(5*time.Second, 16<<20)
+	return &rig{w: w, dockerS: ds.URL, dc: dc, pc: prom.New(ps.URL, hc), lc: loki.New(ls.URL, hc), ac: alertmanager.New(as.URL, hc), promS: ps.URL}
+}
+
+func (r *rig) idOf(t *testing.T, name string) string {
+	t.Helper()
+	cs, err := r.dc.Containers(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cs {
+		if c.Names[0] == name {
+			return c.ID
+		}
+	}
+	t.Fatalf("no container %s", name)
+	return ""
+}
+
+func TestDockerWorld(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	v, err := r.dc.Version(ctx)
+	if err != nil || v.APIVersion != "1.47" {
+		t.Fatalf("version %+v %v", v, err)
+	}
+	cs, err := r.dc.Containers(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projects := map[string][]string{}
+	for _, c := range cs {
+		projects[c.Project] = append(projects[c.Project], c.Names[0])
+	}
+	if len(projects["shop"]) != 3 || len(projects["wiki"]) != 1 || len(projects["edge"]) != 1 || len(projects[""]) != 1 {
+		t.Fatalf("projects %v", projects)
+	}
+	c, err := r.dc.Inspect(ctx, r.idOf(t, "shop-api"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Cmd != docker.Hidden || c.Healthcheck != docker.Hidden || c.Service != "api" || len(c.DependsOn) != 1 || c.DependsOn[0] != "db" {
+		t.Fatalf("inspect %+v", c)
+	}
+	if len(c.Networks) != 2 || len(c.Mounts) == 0 {
+		t.Fatalf("networks/mounts %+v", c)
+	}
+	if strings.Contains(strings.ReplaceAll(strings.Join(c.EnvKeys, ","), "DB_PASSWORD", ""), "hunter2") {
+		t.Fatal("env value leaked")
+	}
+	ns, err := r.dc.Networks(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]string{}
+	for _, n := range ns {
+		names[n.Name] = n.ID
+	}
+	for _, want := range []string{"proxy", "monitoring", "shop_default", "wiki_default"} {
+		if names[want] == "" {
+			t.Fatalf("missing network %s in %v", want, names)
+		}
+	}
+	n, err := r.dc.Network(ctx, names["proxy"])
+	if err != nil || len(n.Containers) < 3 {
+		t.Fatalf("network %+v %v", n, err)
+	}
+	if imgs, err := r.dc.Images(ctx); err != nil || len(imgs) == 0 {
+		t.Fatalf("images %v %v", imgs, err)
+	}
+}
+
+// The fake serves raw Docker JSON, secrets included, so the client's
+// redaction is what actually protects them.
+func TestDockerRawCarriesPlantedSecrets(t *testing.T) {
+	r := newRig(t)
+	id := r.idOf(t, "shop-api")
+	resp, err := http.Get(r.dockerS + "/v1.47/containers/" + id + "/json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	for _, s := range []string{"DB_PASSWORD=hunter2", "--requirepass", "curl -u u:hunter2", "x.basicauth.users", "$2y$05$fakehash", "postgres://u:hunter2@db"} {
+		if !strings.Contains(string(b), s) {
+			t.Errorf("raw inspect lacks %q", s)
+		}
+	}
+	// ...and nothing that leaves the client keeps them.
+	c, err := r.dc.Inspect(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(append(c.EnvKeys, c.Cmd, c.Healthcheck, c.Labels["x.basicauth.users"]), "|"); strings.Contains(got, "hunter2") || strings.Contains(got, "fakehash") {
+		t.Fatalf("leak: %s", got)
+	}
+}
+
+func TestDockerProtocol(t *testing.T) {
+	r := newRig(t)
+	for _, m := range []string{http.MethodPost, http.MethodPut, http.MethodDelete} {
+		req, _ := http.NewRequest(m, r.dockerS+"/v1.47/containers/json", nil)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusMethodNotAllowed {
+			t.Errorf("%s: %d", m, resp.StatusCode)
+		}
+	}
+	// HEAD behaves like GET without a body on allowed paths.
+	for p, want := range map[string]int{"/v1.47/containers/json": 200, "/v1.47/events": 200, "/v1.47/nope": 404} {
+		resp, err := http.Head(r.dockerS + p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("HEAD %s: %d", p, resp.StatusCode)
+		}
+	}
+	// /networks omits Containers; /networks/{id} has them.
+	var list []map[string]any
+	resp, err := http.Get(r.dockerS + "/v1.47/networks")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	for _, n := range list {
+		if _, has := n["Containers"]; has {
+			t.Errorf("network %v lists containers", n["Name"])
+		}
+	}
+	resp, err = http.Get(r.dockerS + "/v1.47/networks/" + hexID("network:proxy"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var one map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&one)
+	_ = resp.Body.Close()
+	if _, has := one["Containers"]; !has {
+		t.Error("network by id lacks containers")
+	}
+	for _, p := range []string{"/v1.47/nope", "/containers/json", "/v1.47/containers/abc/json", "/v1.47/exec"} {
+		resp, err := http.Get(r.dockerS + p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound {
+			t.Errorf("%s: %d", p, resp.StatusCode)
+		}
+	}
+}
+
+func (w *World) waitSubs(t *testing.T, n int) {
+	t.Helper()
+	for i := 0; i < 500; i++ {
+		w.mu.Lock()
+		got := len(w.subs)
+		w.mu.Unlock()
+		if got >= n {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("events subscriber never connected")
+}
+
+func next(t *testing.T, ch <-chan docker.Event) docker.Event {
+	t.Helper()
+	select {
+	case e, ok := <-ch:
+		if !ok {
+			t.Fatal("event stream closed")
+		}
+		return e
+	case <-time.After(3 * time.Second):
+		t.Fatal("no event")
+	}
+	return docker.Event{}
+}
+
+func TestStopEmitsDie(t *testing.T) {
+	r := newRig(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	evs, _ := r.dc.Events(ctx, time.Time{})
+	r.w.waitSubs(t, 1)
+	id := r.idOf(t, "shop-api")
+	r.w.Stop("shop-api")
+	k, e, st := next(t, evs), next(t, evs), next(t, evs)
+	if k.Action != "kill" || st.Action != "stop" || k.ID != id || st.ID != id {
+		t.Fatalf("order %s %s %s", k.Action, e.Action, st.Action)
+	}
+	if e.Type != "container" || e.Action != "die" || e.ID != id || e.Project != "shop" {
+		t.Fatalf("event %+v", e)
+	}
+	for k, v := range e.Attributes {
+		if strings.Contains(v, "hunter2") || strings.Contains(v, "fakehash") {
+			t.Fatalf("attribute %s leaked", k)
+		}
+	}
+	if e.Attributes["x.basicauth.users"] != docker.Hidden {
+		t.Fatalf("attributes %v", e.Attributes)
+	}
+	cs, _ := r.dc.Containers(context.Background())
+	for _, c := range cs {
+		if c.Names[0] == "shop-api" && c.State != "exited" {
+			t.Fatalf("state %s", c.State)
+		}
+	}
+	tg, err := r.pc.Targets(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range tg {
+		if x.ScrapeURL == "shop-api:9090" && x.Health != "down" {
+			t.Fatalf("target %+v", x)
+		}
+	}
+}
+
+func TestAddStackEmitsCreateStart(t *testing.T) {
+	r := newRig(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	evs, _ := r.dc.Events(ctx, time.Time{})
+	r.w.waitSubs(t, 1)
+	r.w.AddStack("blog")
+	a, b := next(t, evs), next(t, evs)
+	if a.Action != "create" || b.Action != "start" || a.Project != "blog" || a.ID != b.ID {
+		t.Fatalf("events %+v %+v", a, b)
+	}
+	cs, _ := r.dc.Containers(context.Background())
+	found := false
+	for _, c := range cs {
+		found = found || (c.Project == "blog" && c.ID == a.ID && c.State == "running")
+	}
+	if !found {
+		t.Fatal("new stack not listed")
+	}
+}
+
+func TestDropEventsClosesStream(t *testing.T) {
+	r := newRig(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	evs, errs := r.dc.Events(ctx, time.Time{})
+	r.w.waitSubs(t, 1)
+	r.w.DropEvents()
+	select {
+	case _, ok := <-evs:
+		if ok {
+			t.Fatal("unexpected event")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("stream not closed")
+	}
+	if err := <-errs; !errors.Is(err, docker.ErrStreamEnded) {
+		t.Fatalf("err %v", err)
+	}
+	// A new connection works again.
+	evs, _ = r.dc.Events(ctx, time.Time{})
+	r.w.waitSubs(t, 1)
+	r.w.Stop("wiki-app")
+	if e := next(t, evs); e.Action != "kill" {
+		t.Fatalf("%+v", e)
+	}
+}
+
+func TestPrometheus(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	tg, err := r.pc.Targets(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	health := map[string]string{}
+	for _, x := range tg {
+		health[x.ScrapeURL] = x.Health
+	}
+	if health["shop-api:9090"] != "up" || health["wiki:8080"] != "down" || health["host.docker.internal:9100"] != "up" {
+		t.Fatalf("targets %v", health)
+	}
+	for _, x := range tg {
+		if x.Job == "blackbox" && (x.ScrapeURL != "edge-proxy:9115" || x.Labels["instance"] != "https://wiki.example.com/" || x.Health != "up") {
+			t.Fatalf("blackbox target %+v", x)
+		}
+	}
+	at := time.Now()
+	for _, m := range []string{
+		"zfs_dataset_used_bytes", "zfs_dataset_available_bytes", "zfs_dataset_quota_bytes", "zfs_newest_snapshot_timestamp_seconds",
+		"zpool_size_bytes", "zpool_allocated_bytes", "zpool_free_bytes", "zpool_healthy",
+		"container_memory_working_set_bytes", "container_cpu_usage_seconds_total", "caddy_http_requests_total", "probe_success", "up",
+	} {
+		v, err := r.pc.Query(ctx, `sum by (x) (`+m+`{a="b"})`, at)
+		if err != nil || len(v.Samples) == 0 {
+			t.Errorf("%s: %v %v", m, v, err)
+		}
+	}
+	v, _ := r.pc.Query(ctx, "zfs_dataset_used_bytes", at)
+	got := map[string]bool{}
+	for _, s := range v.Samples {
+		got[s.Metric["dataset"]] = true
+	}
+	if !got["fast/appdata/shop/data"] || got["oldpool/appdata/shop/data"] {
+		t.Fatalf("instant datasets %v", got)
+	}
+	// The stale series is only visible in history.
+	m, err := r.pc.QueryRange(ctx, "zfs_dataset_used_bytes", at.Add(-time.Hour), at, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := false
+	for _, s := range m.Series {
+		stale = stale || s.Metric["dataset"] == "oldpool/appdata/shop/data"
+	}
+	if !stale || len(m.Series[0].Points) < 2 {
+		t.Fatalf("range %+v", m)
+	}
+	// A metric name inside a label value does not select that metric.
+	v, err = r.pc.Query(ctx, `unknown_metric{job="zpool_healthy"}`, at)
+	if err != nil || len(v.Samples) != 0 {
+		t.Fatalf("unknown query: %v %v", v, err)
+	}
+	pr, _ := http.Post(r.promS+"/api/v1/query", "text/plain", nil)
+	_ = pr.Body.Close()
+	if pr.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("post: %d", pr.StatusCode)
+	}
+}
+
+func TestPrometheusCadvisorLabels(t *testing.T) {
+	r := newRig(t)
+	v, err := r.pc.Query(context.Background(), "container_memory_working_set_bytes", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]string{}
+	for _, s := range v.Samples {
+		seen[s.Metric["name"]] = s.Metric["container_label_com_docker_compose_project"]
+	}
+	if seen["shop-api"] != "shop" || seen["wiki-app"] != "wiki" {
+		t.Fatalf("%v", seen)
+	}
+	if _, ok := seen["metrics-ui"]; !ok {
+		t.Fatal("unmanaged container missing from cadvisor")
+	}
+	r.w.Stop("wiki-app")
+	v, _ = r.pc.Query(context.Background(), "container_memory_working_set_bytes", time.Now())
+	for _, s := range v.Samples {
+		if s.Metric["name"] == "wiki-app" {
+			t.Fatal("stopped container still in cadvisor")
+		}
+	}
+}
+
+func TestAlertmanagerAndLoki(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	as, err := r.ac.Alerts(ctx)
+	if err != nil || len(as) != 4 {
+		t.Fatalf("alerts %v %v", as, err)
+	}
+	var proj, inst, name, hostOnly bool
+	for _, a := range as {
+		proj = proj || a.Labels["compose_project"] == "shop"
+		inst = inst || a.Labels["instance"] == "https://wiki.example.com/"
+		name = name || a.Labels["name"] == "shop-web"
+		hostOnly = hostOnly || (a.Labels["compose_project"] == "" && a.Labels["name"] == "" && a.Labels["instance"] == "host.docker.internal:9100")
+	}
+	if !proj || !inst || !name || !hostOnly {
+		t.Fatalf("alerts %+v", as)
+	}
+	ss, err := r.ac.Silences(ctx)
+	if err != nil || len(ss) == 0 {
+		t.Fatalf("silences %v %v", ss, err)
+	}
+
+	sel, err := loki.Selector("shop", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := r.lc.QueryRange(ctx, sel, time.Now().Add(-time.Hour), time.Now(), 100)
+	if err != nil || len(res.Streams) == 0 {
+		t.Fatalf("loki %v %v", res, err)
+	}
+	levels := map[string]bool{}
+	for _, s := range res.Streams {
+		if s.Labels["compose_project"] != "shop" || len(s.Entries) == 0 {
+			t.Fatalf("stream %+v", s)
+		}
+		levels[s.Labels["level"]] = true
+	}
+	if !levels["info"] || !levels["error"] {
+		t.Fatalf("levels %v", levels)
+	}
+	vals, err := r.lc.LabelValues(ctx, "compose_project", time.Now().Add(-time.Hour), time.Now())
+	if err != nil || len(vals) != 3 {
+		t.Fatalf("label values %v %v", vals, err)
+	}
+}
+
+func TestManifestAndCaddyfile(t *testing.T) {
+	w := New()
+	dir := t.TempDir()
+	if err := w.WriteManifestDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	ms, probs, err := manifest.Load(dir)
+	if err != nil || len(probs) != 0 {
+		t.Fatalf("%v %v", probs, err)
+	}
+	if len(ms["shop"].Volumes) == 0 || ms["shop"].Volumes[0].Dataset != "fast/appdata/shop/data" {
+		t.Fatalf("%+v", ms)
+	}
+	cf := filepath.Join(dir, "Caddyfile")
+	if err := WriteCaddyfile(cf); err != nil {
+		t.Fatal(err)
+	}
+	p := caddyfile.NewPoller(cf, nil, nil)
+	if err := p.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	routes, _, _ := p.Snapshot()
+	if len(routes) == 0 {
+		t.Fatal("no routes")
+	}
+	// Every verified route upstream names a container or alias in the Docker world.
+	r := newRig(t)
+	known := map[string]bool{}
+	cs, _ := r.dc.Containers(context.Background())
+	for _, s := range cs {
+		c, err := r.dc.Inspect(context.Background(), s.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		known[c.Name] = true
+		for _, n := range c.Networks {
+			for _, a := range n.Aliases {
+				known[a] = true
+			}
+		}
+	}
+	for _, rt := range routes {
+		if rt.Upstream == "" {
+			continue
+		}
+		host, _, _ := strings.Cut(rt.Upstream, ":")
+		if !known[host] {
+			t.Errorf("route %s upstream %s has no container", rt.FQDN, rt.Upstream)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "shop.json")); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -1,12 +1,18 @@
-# gitleaks: the default rules, plus one allowlist entry for a test fixture.
-# The Go tests use a fixed, obviously fake 32-byte LOOKOUT_SECRET_KEY,
-# "0123456789abcdef" twice, which the generic-api-key rule matches by name.
-# Allowing the exact value (not a path or commit) keeps working across squash
+# gitleaks: the default rules, plus allowlist entries for planted test fixtures.
+# - The Go tests use a fixed, obviously fake 32-byte LOOKOUT_SECRET_KEY,
+#   "0123456789abcdef" twice, which the generic-api-key rule matches by name.
+# - The redaction tests plant the fake credential "u:hunter2" in a
+#   `curl -u` healthcheck to prove it never leaves the Docker client; the
+#   curl-auth-user rule matches it.
+# Allowing exact values (not paths or commits) keeps working across squash
 # merges and still catches any real secret in the same files.
 [extend]
 useDefault = true
 
 [allowlist]
-description = "fake test fixture key"
+description = "fake test fixture values"
 regexTarget = "match"
-regexes = ['''0123456789abcdef0123456789abcdef''']
+regexes = [
+  '''0123456789abcdef0123456789abcdef''',
+  '''-u u:hunter2\b''',
+]

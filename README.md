@@ -49,6 +49,10 @@ Mail is optional. Set `LOOKOUT_SMTP_HOST` and `LOOKOUT_SMTP_FROM` to enable invi
 
 Lookout is configured through `LOOKOUT_*` environment variables. See [docs/configuration.md](docs/configuration.md).
 
+## Deploying
+
+[docs/deploy.md](docs/deploy.md) walks through the sample [deploy/compose.yml](deploy/compose.yml): Lookout behind a read-only Docker socket proxy. After `docker compose up`, run `docker exec lookout lookout check-sources` to see which data sources are reachable.
+
 ## Releases
 
 Releases are automatic.
@@ -65,7 +69,9 @@ Releases are automatic.
 
 ## Documentation
 
+- [Deploying](docs/deploy.md)
 - [Configuration](docs/configuration.md)
+- [Stack manifests](docs/manifest.md)
 - [Patchbay kit docs](docs/dev/patchbay), vendored
 
 ## License

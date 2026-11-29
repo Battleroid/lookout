@@ -1,0 +1,9 @@
+[
+  {
+    "id": "5a9d0c1e-0000-4000-8000-000000000001",
+    "matchers": [{"name": "alertname", "value": "DiskSpaceLow", "isRegex": false, "isEqual": true}],
+    "startsAt": "2026-11-29T07:30:00Z", "endsAt": "2026-11-30T07:30:00Z",
+    "createdBy": "ops", "comment": "known, cleanup scheduled",
+    "status": {"state": "active"}
+  }
+]

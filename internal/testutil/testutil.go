@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,6 +25,7 @@ import (
 	"github.com/Battleroid/lookout/internal/app"
 	"github.com/Battleroid/lookout/internal/auth"
 	"github.com/Battleroid/lookout/internal/config"
+	"github.com/Battleroid/lookout/internal/fakes"
 	"github.com/Battleroid/lookout/internal/mail"
 	"github.com/Battleroid/lookout/internal/web"
 )
@@ -79,6 +81,32 @@ func OIDCClient(c *http.Client) Option { return func(s *setup) { s.oidc = c } }
 // passkey relying party. The server still answers at Server.URL.
 func BaseURL(u string) Option { return func(s *setup) { s.base = u } }
 
+// FakeSources points the app's sources at the synthetic world: Docker,
+// Prometheus and Alertmanager fakes, a manifest directory and a Caddyfile.
+// It returns the option and the world, so a test can change it.
+func FakeSources(t testing.TB) (Option, *fakes.World) {
+	t.Helper()
+	w := fakes.New()
+	d, p, _, a := w.Handlers()
+	ds, ps, as := httptest.NewServer(d), httptest.NewServer(p), httptest.NewServer(a)
+	t.Cleanup(func() { ds.CloseClientConnections(); ds.Close(); ps.Close(); as.Close() })
+	md := t.TempDir()
+	if err := w.WriteManifestDir(md); err != nil {
+		t.Fatal(err)
+	}
+	cf := filepath.Join(t.TempDir(), "Caddyfile")
+	if err := fakes.WriteCaddyfile(cf); err != nil {
+		t.Fatal(err)
+	}
+	return func(s *setup) {
+		s.env["LOOKOUT_DOCKER_HOST"] = "tcp://" + strings.TrimPrefix(ds.URL, "http://")
+		s.env["LOOKOUT_PROMETHEUS_URL"] = ps.URL
+		s.env["LOOKOUT_ALERTMANAGER_URL"] = as.URL
+		s.env["LOOKOUT_MANIFEST_DIR"] = md
+		s.env["LOOKOUT_CADDYFILE"] = cf
+	}, w
+}
+
 // LogBuffer is a concurrency-safe log sink.
 type LogBuffer struct {
 	mu sync.Mutex
@@ -131,6 +159,9 @@ func NewServer(t testing.TB, opts ...Option) *Server {
 		"LOOKOUT_SECRET_KEY":  SecretKey,
 		"LOOKOUT_DATA_DIR":    t.TempDir(),
 		"LOOKOUT_REQUIRE_MFA": "off",
+		// Hermetic: never the real Docker socket. Other sources stay unset;
+		// FakeSources points them at the synthetic world.
+		"LOOKOUT_DOCKER_HOST": "tcp://127.0.0.1:1",
 	}}
 	for _, o := range opts {
 		o(s)

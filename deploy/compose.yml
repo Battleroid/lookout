@@ -1,11 +1,75 @@
-# Sample deployment. The docker socket proxy, the `monitoring` network and the
-# read-only mounts arrive in milestone 3; see the deployment docs (milestone 8).
-# ./data must exist and be owned by 10001:10001: mkdir -p data && sudo chown 10001:10001 data
+# Sample deployment: Lookout behind a read-only Docker socket proxy.
+# Steps are in docs/deploy.md.
+#
+# Lookout never mounts the Docker socket. It talks to lookout-socket-proxy over
+# the internal network `lookout-docker`, and only that proxy sees the socket
+# (mounted read-only).
+#
+# What the proxy does and does not guarantee:
+# - It filters by API section and by HTTP method only. With POST=0 it refuses
+#   every write, and it only exposes the sections enabled below. It does not
+#   look at paths inside a section or at query strings, so it is not a
+#   fine-grained allowlist. Mounting the socket read-only does not make the
+#   Docker API read-only; the proxy is what limits it.
+# - Lookout's own client is the real boundary: it sends only GET, and only to
+#   a short list of paths (containers, networks, images, info, version and
+#   events). Treat the proxy as a second layer.
+# - For a stricter second layer, put an HAProxy ACL in front of the socket
+#   that allows only those GET paths.
+#
+# ./data must exist and be owned by 10001:10001 (mode 0700); see docs/deploy.md.
 services:
+  lookout-socket-proxy:
+    image: tecnativa/docker-socket-proxy:0.3.0
+    container_name: lookout-socket-proxy
+    restart: unless-stopped
+    read_only: true
+    # The image's entrypoint renders its config into /usr/local/etc/haproxy,
+    # which a read-only root filesystem forbids. This renders the same
+    # template into /tmp instead (the entrypoint's default IPv4+IPv6 bind) and
+    # starts haproxy as the entrypoint would. Re-check this when bumping the
+    # proxy image: it depends on the template path and on ${BIND_CONFIG}.
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        sed 's/$${BIND_CONFIG}/[::]:2375 v4v6/g'
+        /usr/local/etc/haproxy/haproxy.cfg.template > /tmp/haproxy.cfg
+        && exec haproxy -W -db -f /tmp/haproxy.cfg
+    tmpfs:
+      - /tmp
+      - /run
+    environment:
+      # Only what Lookout reads. Everything else stays at the image default (0).
+      CONTAINERS: 1
+      NETWORKS: 1
+      IMAGES: 1
+      EVENTS: 1
+      INFO: 1
+      VERSION: 1
+      POST: 0
+      # PING is on by default and is a read-only endpoint; the healthcheck
+      # below needs it, so leave it enabled.
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:2375/_ping"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - lookout-docker
+
   lookout:
-    image: ghcr.io/battleroid/lookout:0.1.0 # bumped by hand to the latest release (release-please does not touch this file)
+    # release-please sets this tag to each new release (extra-files in release-please-config.json).
+    image: ghcr.io/battleroid/lookout:0.1.0 # x-release-please-version
     container_name: lookout
     restart: unless-stopped
+    read_only: true # /data is the only writable path
+    depends_on:
+      lookout-socket-proxy:
+        condition: service_healthy
     # Create lookout.env (mode 0600) next to this file and keep it out of git.
     # Secrets go there; each also accepts a *_FILE variant. Names only, set your own values:
     #   LOOKOUT_SECRET_KEY=            (required; e.g. output of: head -c 48 /dev/urandom | base64)
@@ -17,8 +81,28 @@ services:
       # LOOKOUT_TRUSTED_PROXIES: 172.18.0.0/16   # your reverse proxy's network
       # LOOKOUT_OIDC_ISSUER: https://gitea.example.com   # your Gitea; also CLIENT_ID, ADMIN_SUBS, ALLOWED_USERS
       # LOOKOUT_SMTP_HOST: smtp.example.com   # also SMTP_FROM, SMTP_USERNAME
+
+      # Data sources. Each is optional; remove the ones you do not run. Docker
+      # is the exception: unset, LOOKOUT_DOCKER_HOST falls back to
+      # unix:///var/run/docker.sock, which this container does not mount.
+      LOOKOUT_DOCKER_HOST: tcp://lookout-socket-proxy:2375
+      # These names resolve on the `monitoring` network; use your own service names.
+      LOOKOUT_PROMETHEUS_URL: http://prometheus:9090
+      LOOKOUT_LOKI_URL: http://loki:3100
+      LOOKOUT_ALERTMANAGER_URL: http://alertmanager:9093
+      # Grafana is used for links out only, so this is the address your browser uses.
+      LOOKOUT_GRAFANA_URL: https://grafana.internal.example.com
+      LOOKOUT_MANIFEST_DIR: /manifests
+      LOOKOUT_CADDYFILE: /caddy-conf/Caddyfile
+      # LOOKOUT_LAN_ONLY_SUFFIXES: lan.example.com
+      # LOOKOUT_ZFS_METRICS_PREFIX: node_textfile_
     volumes:
       - ./data:/data
+      # Mount the directory that holds the Caddyfile, not the file itself: tools
+      # that rewrite it atomically replace the inode, and a single-file bind
+      # mount would keep pointing at the old one.
+      - ./caddy-conf:/caddy-conf:ro
+      - ./manifests:/manifests:ro
     healthcheck:
       test: ["CMD", "lookout", "healthcheck"]
       interval: 30s
@@ -27,7 +111,13 @@ services:
       start_interval: 2s
     networks:
       - proxy
+      - monitoring
+      - lookout-docker
 
 networks:
   proxy:
     external: true
+  monitoring:
+    external: true
+  lookout-docker:
+    internal: true
