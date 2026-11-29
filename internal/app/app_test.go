@@ -88,6 +88,54 @@ func TestEveryRouteDeclaresAccess(t *testing.T) {
 	}
 }
 
+// publicRoutes is every route reachable without signing in. Adding a public
+// route means adding it here, on purpose.
+var publicRoutes = []string{
+	"/",
+	"GET /invite/{token}",
+	"GET /invite/{token}/sso",
+	"GET /login",
+	"GET /login/2fa",
+	"GET /login/sso",
+	"GET /login/sso/callback",
+	"GET /password/forgot",
+	"GET /password/reset/{token}",
+	"GET /setup",
+	"GET /static/",
+	"POST /invite/{token}",
+	"POST /login",
+	"POST /login/2fa",
+	"POST /login/2fa/passkey/begin",
+	"POST /login/2fa/passkey/finish",
+	"POST /login/passkey/begin",
+	"POST /login/passkey/finish",
+	"POST /password/forgot",
+	"POST /password/reset/{token}",
+	"POST /setup",
+}
+
+func TestPublicRoutesAreListed(t *testing.T) {
+	want := map[string]bool{}
+	for _, p := range publicRoutes {
+		want[p] = true
+	}
+	got := map[string]bool{}
+	for _, r := range newApp(t).Routes() {
+		if r.Access != web.AccessPublic {
+			continue
+		}
+		got[r.Pattern] = true
+		if !want[r.Pattern] {
+			t.Errorf("public route %q is not on the allowlist", r.Pattern)
+		}
+	}
+	for p := range want {
+		if !got[p] {
+			t.Errorf("allowlisted public route %q is not registered", p)
+		}
+	}
+}
+
 func TestHealthz(t *testing.T) {
 	a := newApp(t)
 	rec := get(a.InternalHandler(), "/healthz")

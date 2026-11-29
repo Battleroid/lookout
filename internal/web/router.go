@@ -9,7 +9,7 @@ import (
 	"github.com/Battleroid/lookout/internal/clientip"
 )
 
-// Access is who may use a route. Until sign-in exists (M2), routes declared
+// Access is who may use a route. Without an Authenticator, routes declared
 // AccessReader or AccessAdmin answer 403 and never run their handler.
 type Access int
 
@@ -27,7 +27,7 @@ type Route struct {
 	Access  Access
 	Handler http.Handler
 
-	Redact         bool // the URL carries a secret; declared for the request log (which never logs paths today)
+	Redact         bool // the URL carries a secret: the response gets Referrer-Policy: no-referrer, and the request log never records the path
 	PasswordChange bool // reachable while the password must be changed
 	MFASetup       bool // reachable while two-factor must be set up
 	LargeBody      bool // exempt from the default body limits
@@ -43,7 +43,7 @@ type Router struct {
 	handler http.Handler
 	// authorize decides whether a request may use a route of the given
 	// access. It defaults to allowing only AccessPublic, so AccessReader and
-	// AccessAdmin routes answer 403 until milestone 2 installs real sign-in.
+	// AccessAdmin routes answer 403 until an Authenticator is set.
 	authorize func(*http.Request, Access) bool
 	// authn, when set, replaces authorize with the principal-aware decision.
 	authn  Authenticator

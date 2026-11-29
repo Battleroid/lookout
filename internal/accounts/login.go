@@ -80,7 +80,7 @@ func (s *Service) login(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
-	// Failed attempts per (account, client address). Each attempt takes a
+	// Failed attempts per (typed login, client address). Each attempt takes a
 	// token before hashing, so a locked address can't keep guessing, even
 	// with the right password; a success gives the budget back.
 	acctKey := loginKey(login, clientip.LimitKey(clientip.From(ctx)))

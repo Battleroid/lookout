@@ -124,12 +124,18 @@ func New(cfg config.Config, log *slog.Logger, opts ...Option) (a *App, err error
 // (the setup token, session last-seen writes and the sweep) and the mail
 // queue, which spends up to ten seconds delivering what is left.
 func (a *App) Run(ctx context.Context) {
+	// The queue is stopped only after the accounts service has returned, so
+	// mail that service sends while shutting down (a late reset notice) is
+	// still delivered or drained.
+	qctx, stopQueue := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopQueue()
 	var wg sync.WaitGroup
 	if a.queue != nil {
 		wg.Add(1)
-		go func() { defer wg.Done(); a.queue.Run(ctx) }()
+		go func() { defer wg.Done(); a.queue.Run(qctx) }()
 	}
 	a.accounts.Run(ctx)
+	stopQueue()
 	wg.Wait()
 }
 

@@ -65,7 +65,7 @@ type Service struct {
 
 type limits struct {
 	loginIP      *ratelimit.Limiter // attempts per client address
-	loginAccount *ratelimit.Limiter // failed attempts per (account, address); unknown names per (name, address)
+	loginAccount *ratelimit.Limiter // failed attempts per (typed login, address), whether or not the account exists
 	setup        *ratelimit.Limiter
 	password     *ratelimit.Limiter // current-password checks per signed-in user
 	// mfa: second-factor codes per (account, client address), a budget of

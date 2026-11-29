@@ -130,11 +130,9 @@ func TestConfirmOwnerNeedsFactorWhenOneExists(t *testing.T) {
 		return e.s.App.Accounts().ConfirmOwner(httptest.NewRecorder(), req.WithContext(auth.WithPrincipal(req.Context(), p)), pr)
 	}
 	err := call(accounts.Proof{})
-	var re *accounts.ReauthError
 	if err == nil || !strings.Contains(err.Error(), "authenticator") {
 		t.Fatalf("fresh sign-in, no proof: %v", err)
 	}
-	_ = re
 	if err := call(accounts.Proof{Code: e.wrongCode(secret)}); err == nil {
 		t.Fatal("a wrong code was accepted")
 	}

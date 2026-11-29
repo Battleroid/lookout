@@ -35,15 +35,30 @@ func (s *Service) EnsureSetupToken(ctx context.Context) error {
 	}
 	path := s.setupTokenPath()
 	if n > 0 {
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		return nil
+		return removeTokenFile(path)
 	}
 	if _, fresh := s.readSetupToken(); fresh {
 		return nil
 	}
 	return s.writeSetupToken()
+}
+
+func removeTokenFile(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// RemoveSetupTokenIfUsers deletes a pending setup token in dataDir once any
+// account exists. The CLI calls it after create-user, which makes accounts
+// without going through /setup.
+func RemoveSetupTokenIfUsers(ctx context.Context, st *Store, dataDir string) error {
+	n, err := st.CountUsers(ctx)
+	if err != nil || n == 0 {
+		return err
+	}
+	return removeTokenFile(filepath.Join(dataDir, setupTokenFile))
 }
 
 // readSetupToken returns the token in the file, and whether it is still

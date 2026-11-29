@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -19,6 +21,21 @@ func adminRun(env func(string) string, stdin string, args ...string) (code int, 
 	var out, errb bytes.Buffer
 	code = run(context.Background(), append([]string{"admin"}, args...), strings.NewReader(stdin), &out, &errb, env)
 	return code, out.String(), errb.String()
+}
+
+func TestCreateUserRemovesSetupToken(t *testing.T) {
+	dir := t.TempDir()
+	tok := filepath.Join(dir, "setup-token")
+	if err := os.WriteFile(tok, []byte("pending\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errs := adminRun(adminEnv(dir), "a temporary password\n", "create-user", "--username", "root", "--email", "root@example.com", "--admin", "--password-stdin")
+	if code != 0 {
+		t.Fatalf("create-user: %d %q", code, errs)
+	}
+	if _, err := os.Stat(tok); !os.IsNotExist(err) {
+		t.Errorf("the setup token survived create-user: %v", err)
+	}
 }
 
 func TestAdminCLI(t *testing.T) {

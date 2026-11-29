@@ -116,6 +116,12 @@ func adminCreateUser(ctx context.Context, args []string, stdin io.Reader, stdout
 	if err != nil {
 		return err
 	}
+	// /setup is closed once an account exists, so a pending token is dead.
+	if cfg, err := config.Load(getenv); err == nil {
+		if err := accounts.RemoveSetupTokenIfUsers(ctx, st, cfg.DataDir); err != nil {
+			_, _ = fmt.Fprintf(stderr, "warning: could not remove the setup token: %v\n", err)
+		}
+	}
 	_, _ = fmt.Fprintf(stdout, "created %s %s (%s)\n", u.Role, u.Username, u.ID)
 	return nil
 }
