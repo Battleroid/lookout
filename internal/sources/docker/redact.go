@@ -34,7 +34,7 @@ func filterLabels(in map[string]string) map[string]string {
 
 // Only the scheme://user:pass@ form carries URL userinfo. A bare "x:y@sha256:.."
 // is a tag plus a digest and is left exactly as it is.
-var userinfoRe = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)[^/@\s]*@`)
+var userinfoRe = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s]*@`)
 
 // cleanImage strips URL userinfo from an image reference.
 func cleanImage(ref string) string {

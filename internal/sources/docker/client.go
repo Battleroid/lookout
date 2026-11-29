@@ -183,7 +183,7 @@ type guard struct {
 func (g *guard) RoundTrip(req *http.Request) (*http.Response, error) {
 	u := req.URL
 	q, qerr := url.ParseQuery(u.RawQuery)
-	bad := qerr != nil || u.Scheme != "http" || u.Host != g.host || u.User != nil ||
+	bad := qerr != nil || (req.Host != "" && req.Host != g.host) || u.Scheme != "http" || u.Host != g.host || u.User != nil ||
 		u.Opaque != "" || u.RawPath != "" || u.Fragment != "" ||
 		req.Header.Get("Upgrade") != "" ||
 		strings.Contains(strings.ToLower(strings.Join(req.Header.Values("Connection"), ",")), "upgrade") ||

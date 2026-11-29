@@ -233,6 +233,18 @@ func TestCleanImage(t *testing.T) {
 	}
 }
 
+func TestUserinfoWithAtInPassword(t *testing.T) {
+	for _, in := range []string{"https://u:p@ss@h.example.com/x", "https://u:p@ss@h.example.com"} {
+		got := cleanImage(in)
+		if strings.Contains(got, "p@ss") || strings.Contains(got, "ss@") || !strings.Contains(got, "://h.example.com") {
+			t.Errorf("cleanImage(%q) = %q", in, got)
+		}
+	}
+	if got := cleanImage("https://h.example.com/a@b"); got != "https://h.example.com/a@b" {
+		t.Errorf("path @ altered: %q", got)
+	}
+}
+
 func TestKeptLabelValuesStripUserinfo(t *testing.T) {
 	got := filterLabels(map[string]string{
 		"org.opencontainers.image.source": "https://u:hunter2@example.com/r.git",
@@ -409,6 +421,7 @@ func TestGuardTransport(t *testing.T) {
 		"semi query": mk("GET", v+"/containers/json?all=1;stream=1", nil),
 		"enc path":   mk("GET", v+"/containers/"+id64+"%2fjson", nil),
 		"userinfo":   mk("GET", "http://u:p@docker/v1.47/version", nil),
+		"host hdr":   func() *http.Request { r := mk("GET", v+"/version", nil); r.Host = "evil"; return r }(),
 		"upgrade":    mk("GET", v+"/version", map[string]string{"Upgrade": "websocket"}),
 		"conn":       mk("GET", v+"/version", map[string]string{"Connection": "keep-alive, Upgrade"}),
 	}
