@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -59,8 +60,11 @@ var allowed = map[string][]string{
 
 // Client talks to one Docker daemon over a unix socket or tcp.
 type Client struct {
-	hc   *http.Client
-	base string // scheme://host used to build request URLs
+	hc     *http.Client
+	stream *http.Client // same guard transport, no overall timeout; events only
+	base   string       // scheme://host used to build request URLs
+	log    *slog.Logger
+	ev     streamCfg
 }
 
 // New returns a Client for host: unix:///abs/path or tcp://host:port.
@@ -71,7 +75,7 @@ func New(host string) (*Client, error) {
 	}
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Proxy = nil // dialed directly; HTTP(S)_PROXY never carries Docker traffic
-	c := &Client{}
+	c := &Client{log: slog.Default(), ev: defaultStreamCfg}
 	if u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 		return nil, errors.New("docker: host must not carry userinfo, query or fragment")
 	}
@@ -94,11 +98,10 @@ func New(host string) (*Client, error) {
 	default:
 		return nil, errors.New("docker: host must be unix:// or tcp://")
 	}
-	c.hc = &http.Client{
-		Transport:     &guard{host: strings.TrimPrefix(c.base, "http://"), next: tr},
-		Timeout:       timeout,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+	g := &guard{host: strings.TrimPrefix(c.base, "http://"), next: tr}
+	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	c.hc = &http.Client{Transport: g, Timeout: timeout, CheckRedirect: noRedirect}
+	c.stream = &http.Client{Transport: g, CheckRedirect: noRedirect}
 	return c, nil
 }
 
@@ -195,6 +198,14 @@ func (g *guard) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, ErrForbiddenPath
 	}
 	return g.next.RoundTrip(req)
+}
+
+// CloseIdleConnections lets http.Client.CloseIdleConnections reach the
+// underlying transport.
+func (g *guard) CloseIdleConnections() {
+	if ci, ok := g.next.(interface{ CloseIdleConnections() }); ok {
+		ci.CloseIdleConnections()
+	}
 }
 
 // do is the single choke point for every request. It validates before any I/O,
