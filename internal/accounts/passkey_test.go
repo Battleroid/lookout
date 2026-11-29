@@ -16,6 +16,7 @@ import (
 
 	"github.com/Battleroid/lookout/internal/accounts/webauthntest"
 	"github.com/Battleroid/lookout/internal/auth"
+	"github.com/Battleroid/lookout/internal/mail"
 	"github.com/Battleroid/lookout/internal/testutil"
 )
 
@@ -686,4 +687,34 @@ func TestPasskeyBeginLimit(t *testing.T) {
 	// Its own budget: the password one is untouched.
 	createUser(t, e.s, "ann", "", auth.RoleReader)
 	e.signIn("ann")
+}
+
+// Adding and removing a passkey send the mfa_changed notice.
+func TestPasskeyChangedMail(t *testing.T) {
+	f := &mail.Fake{}
+	e := newEnv(t, testutil.WithMail(f))
+	createUser(t, e.s, "ann", "ann@example.com", auth.RoleReader)
+	b := e.signIn("ann")
+	notices := func() int {
+		n := 0
+		for _, m := range f.Sent() {
+			if strings.Contains(m.Subject, "Two-factor sign-in changed") {
+				n++
+			}
+		}
+		return n
+	}
+	a := e.authenticator()
+	e.mustAddPasskey(b, a, map[string]string{"current": pw})
+	if notices() != 1 {
+		t.Fatalf("adding a passkey sent %d notices", notices())
+	}
+	var pid int64
+	_ = e.s.App.DB().R.QueryRow(`SELECT id FROM webauthn_credentials`).Scan(&pid)
+	if st, body := e.json(b, "DELETE", fmt.Sprintf("/api/me/passkeys/%d", pid), map[string]string{"current": pw, "passkey": e.proof(b, a)}); st != http.StatusOK {
+		t.Fatalf("remove: %d %s", st, body)
+	}
+	if notices() != 2 {
+		t.Fatalf("removing a passkey sent %d notices in all", notices())
+	}
 }

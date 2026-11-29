@@ -275,7 +275,7 @@ func (s *Service) passkeyTooMany(w http.ResponseWriter, r *http.Request, wait ti
 }
 
 // relyingParty is webAuthn() for a request that begins a ceremony. When
-// LOOM_PUBLIC_URL names no domain (an IP address) passkeys can't work, and
+// LOOKOUT_BASE_URL names no domain (an IP address) passkeys can't work, and
 // the answer says so instead of being a server error.
 func (s *Service) relyingParty(w http.ResponseWriter, r *http.Request) (*webauthn.WebAuthn, bool) {
 	wa, err := s.webAuthn()
