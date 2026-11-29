@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -733,5 +734,129 @@ func TestOIDCBadIDToken(t *testing.T) {
 				t.Error("a session or an account came from a bad token")
 			}
 		})
+	}
+}
+
+// signInAs signs a new browser in through SSO as (sub, name).
+func signInAs(t *testing.T, s *testutil.Server, p *oidctest.Provider, sub, name string) (*http.Client, *testutil.Response) {
+	t.Helper()
+	p.SetUser(oidctest.User{Subject: sub, PreferredUsername: name})
+	c := s.Client()
+	res, _ := ssoFlow(t, s, c, "/login/sso")
+	return c, res
+}
+
+func requireBound(t *testing.T, s *testutil.Server, c *http.Client, res *testutil.Response) {
+	t.Helper()
+	if res.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status %d, want 400", res.StatusCode)
+	}
+	if signedIn(t, s, c) {
+		t.Error("signed in")
+	}
+}
+
+func TestOIDCBindingLinkedRename(t *testing.T) {
+	p := oidctest.New(t)
+	s := ssoServer(t, p, "alice,bob")
+	s.CreateUser(t, "first", auth.RoleAdmin)
+	signInAs(t, s, p, "1", "alice")
+	c3, res := signInAs(t, s, p, "3", "bob")
+	if res.StatusCode != http.StatusSeeOther || !signedIn(t, s, c3) {
+		t.Fatalf("sub 3 as bob: %d", res.StatusCode)
+	}
+	// Sub 3 renames to alice, which sub 1 holds: refused, and what it held ends.
+	c3b, res := signInAs(t, s, p, "3", "alice")
+	requireBound(t, s, c3b, res)
+	if signedIn(t, s, c3) {
+		t.Error("the session from before the rename survived")
+	}
+	if countAudit(t, s, "sso.refused") != 1 {
+		t.Error("refusal not audited")
+	}
+}
+
+func TestOIDCBindingOutlivesRemoval(t *testing.T) {
+	p := oidctest.New(t)
+	s := ssoServer(t, p, "alice")
+	s.CreateUser(t, "first", auth.RoleAdmin)
+	signInAs(t, s, p, "1", "alice")
+	u, _ := userNamed(t, s, "alice")
+	if err := s.App.Accounts().Store().Remove(context.Background(), u.ID, accounts.Actor{}); err != nil {
+		t.Fatal(err)
+	}
+	c, res := signInAs(t, s, p, "2", "alice")
+	requireBound(t, s, c, res)
+	if userCount(t, s) != 1 {
+		t.Error("an account was made under a freed name")
+	}
+}
+
+func TestOIDCBindingIgnoresCase(t *testing.T) {
+	for _, tc := range []struct {
+		name, allowed string
+		status        int
+	}{
+		{"not listed in that case", "alice", http.StatusForbidden},
+		{"listed in that case too", "alice,ALICE", http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := oidctest.New(t)
+			s := ssoServer(t, p, tc.allowed)
+			s.CreateUser(t, "first", auth.RoleAdmin)
+			signInAs(t, s, p, "1", "alice")
+			c, res := signInAs(t, s, p, "2", "ALICE")
+			if res.StatusCode != tc.status || signedIn(t, s, c) || userCount(t, s) != 2 {
+				t.Fatalf("status %d, users %d", res.StatusCode, userCount(t, s))
+			}
+		})
+	}
+}
+
+// Sign-ins of the same new subject that race: one makes the account, the
+// rest get a friendly answer, never a 5xx or a second account.
+func TestOIDCRacingFirstSignIn(t *testing.T) {
+	p := oidctest.New(t)
+	s := ssoServer(t, p, "sub:7")
+	s.CreateUser(t, "first", auth.RoleAdmin)
+	p.SetUser(oidctest.User{Subject: "7", PreferredUsername: "racer"})
+	const n = 6
+	var cbs [n]string
+	var cs [n]*http.Client
+	for i := range cbs {
+		cs[i] = s.Client()
+		cbs[i] = authorize(t, s, cs[i], "/login/sso")
+	}
+	codes := make([]int, n)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range cbs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			req, _ := http.NewRequestWithContext(context.Background(), "GET", cbs[i], nil)
+			res, err := cs[i].Do(req)
+			if err != nil {
+				return
+			}
+			_ = res.Body.Close()
+			codes[i] = res.StatusCode
+		}()
+	}
+	close(start)
+	wg.Wait()
+	made := 0
+	for _, c := range codes {
+		switch c {
+		case http.StatusSeeOther:
+			made++
+		case http.StatusConflict:
+		default:
+			t.Errorf("status %d among %v", c, codes)
+		}
+	}
+	if made == 0 || userCount(t, s) != 2 {
+		t.Errorf("statuses %v, %d users", codes, userCount(t, s))
 	}
 }

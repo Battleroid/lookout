@@ -37,7 +37,7 @@ func TestSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"audit_log", "users", "sessions", "user_identities", "webauthn_credentials",
-		"user_totp", "recovery_codes", "auth_challenges", "invites", "schema_migrations"} {
+		"user_totp", "recovery_codes", "auth_challenges", "invites", "sso_name_bindings", "schema_migrations"} {
 		if !seen[want] {
 			t.Errorf("table %s missing", want)
 		}

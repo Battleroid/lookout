@@ -76,7 +76,7 @@ func (s *Store) Identities(ctx context.Context, uid string) ([]Identity, error) 
 type ssoProfile struct {
 	Provider      string
 	Subject       string
-	Username      string // raw preferred_username (nickname when absent)
+	Username      string // raw preferred_username
 	Email         string
 	EmailVerified bool
 }
@@ -101,4 +101,26 @@ func updateIdentityTx(ctx context.Context, tx *sql.Tx, id int64, p ssoProfile, n
 	_, err := tx.ExecContext(ctx, `UPDATE user_identities SET username = ?, email = ?, email_verified = ?, last_login_at = ? WHERE id = ?`,
 		nullStr(p.Username), nullStr(p.Email), boolInt(p.EmailVerified), db.Millis(now), id)
 	return err
+}
+
+// errNameBound: another subject already holds the name.
+var errNameBound = errors.New("name is bound to another subject")
+
+// bindNameTx binds a plain allowlist name to the subject that uses it. The
+// first subject keeps it (names compare without regard to case); another
+// subject gets errNameBound. Bindings are never deleted.
+func bindNameTx(ctx context.Context, tx *sql.Tx, provider, name, subject string, now time.Time) error {
+	var holder string
+	err := tx.QueryRowContext(ctx, `SELECT subject FROM sso_name_bindings WHERE provider = ? AND username = ?`, provider, name).Scan(&holder)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		_, err = tx.ExecContext(ctx, `INSERT INTO sso_name_bindings (provider, username, subject, created_at) VALUES (?, ?, ?, ?)`,
+			provider, name, subject, db.Millis(now))
+		return err
+	case err != nil:
+		return err
+	case holder != subject:
+		return errNameBound
+	}
+	return nil
 }

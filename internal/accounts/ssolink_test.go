@@ -1,7 +1,9 @@
 package accounts_test
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -161,5 +163,44 @@ func TestSSOLinkWithoutOIDC(t *testing.T) {
 	c := e.signIn("ann")
 	if code, _ := e.json(c, "POST", "/api/me/sso/link", map[string]string{"current": pw}); code != http.StatusNotFound {
 		t.Errorf("link without OIDC: %d", code)
+	}
+}
+
+func TestSSOLinkRefusesBoundName(t *testing.T) {
+	e, p := linkEnv(t, "alice")
+	createUser(t, e.s, "pat", "", auth.RoleReader)
+	signInAs(t, e.s, p, "1", "alice") // sub 1 binds alice
+	c := e.signIn("pat")
+	p.SetUser(oidctest.User{Subject: "2", PreferredUsername: "alice"})
+	_, authz := linkURL(t, e, c, map[string]string{"current": pw})
+	pr, _ := absGet(t, c, authz)
+	if res, _ := absGet(t, c, pr.Header.Get("Location")); res.StatusCode != http.StatusBadRequest {
+		t.Fatalf("link of a bound name: %d", res.StatusCode)
+	}
+	pat, _ := userNamed(t, e.s, "pat")
+	if ids, _ := e.s.App.Accounts().Store().Identities(context.Background(), pat.ID); len(ids) != 0 {
+		t.Error("an identity was linked")
+	}
+	if countAudit(t, e.s, "sso.refused") != 1 {
+		t.Error("refusal not audited")
+	}
+}
+
+// A passkey is a way to sign in: an account with only an identity and a
+// passkey may drop the identity; with neither it may not.
+func TestSSOUnlinkCountsPasskeys(t *testing.T) {
+	e, p := linkEnv(t, "solo")
+	createUser(t, e.s, "first", "", auth.RoleAdmin)
+	signInAs(t, e.s, p, "60", "solo")
+	u, _ := userNamed(t, e.s, "solo")
+	acc := e.s.App.Accounts()
+	if err := acc.UnlinkForTest(context.Background(), u.ID, p.URL); !errors.Is(err, accounts.ErrLastSignIn) {
+		t.Fatalf("without a passkey: %v", err)
+	}
+	if _, err := e.s.App.DB().W.Exec(`INSERT INTO webauthn_credentials (user_id, credential_id, public_key, created_at) VALUES (?, randomblob(32), x'00', 1)`, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := acc.UnlinkForTest(context.Background(), u.ID, p.URL); err != nil {
+		t.Fatalf("with a passkey: %v", err)
 	}
 }

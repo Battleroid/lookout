@@ -348,7 +348,7 @@ func (s *Service) completeSSO(w http.ResponseWriter, r *http.Request, st *oidcSt
 	}
 	allowed, byName := s.allowedBy(prof)
 	if ident != nil {
-		return s.signInLinked(w, r, st, prof, ident, allowed)
+		return s.signInLinked(w, r, st, prof, ident, allowed, byName)
 	}
 	if st.Invite != "" { // a site invite provisions this identity (invites.go)
 		return s.completeInviteSSO(w, r, st, prof)
@@ -370,16 +370,9 @@ func (s *Service) completeSSO(w http.ResponseWriter, r *http.Request, st *oidcSt
 			return errSetupPending
 		}
 		if byName {
-			var bound bool
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM user_identities WHERE provider = ? AND username = ? AND subject != ?)`,
-				prof.Provider, prof.Username, prof.Subject).Scan(&bound); err != nil {
+			var err error
+			if refused, err = s.bindOrRefuseTx(ctx, tx, r, prof, "", false); err != nil || refused {
 				return err
-			}
-			if bound {
-				refused = true // audited and committed; no account is made
-				return auditTx(ctx, tx, s.ssoActor(r, ""), "sso.refused", "", map[string]any{
-					"provider": prof.Provider, "subject": prof.Subject, "username": prof.Username,
-					"reason": "allowlisted name already bound to another subject"}, s.store.now())
 			}
 		}
 		var err error
@@ -392,14 +385,14 @@ func (s *Service) completeSSO(w http.ResponseWriter, r *http.Request, st *oidcSt
 	case err != nil:
 		return err
 	case refused:
-		return &ssoError{http.StatusBadRequest, msgSSOFailed(s.d.Cfg.OIDC.Name), "allowlisted name already bound to another subject"}
+		return s.errNameBound()
 	}
 	return s.ssoSignIn(w, r, uid, st.Next)
 }
 
 // signInLinked signs in an identity that is already linked, or refuses it:
 // a username that has left the allowlist ends the user's sessions.
-func (s *Service) signInLinked(w http.ResponseWriter, r *http.Request, st *oidcState, prof ssoProfile, ident *Identity, allowed bool) error {
+func (s *Service) signInLinked(w http.ResponseWriter, r *http.Request, st *oidcState, prof ssoProfile, ident *Identity, allowed, byName bool) error {
 	ctx := r.Context()
 	name := s.d.Cfg.OIDC.Name
 	if !allowed {
@@ -422,15 +415,52 @@ func (s *Service) signInLinked(w http.ResponseWriter, r *http.Request, st *oidcS
 	if !u.Active() {
 		return ssoFail(http.StatusForbidden, "This account is disabled.")
 	}
+	refused := false
 	if err := s.d.DB.Tx(ctx, func(tx *sql.Tx) error {
+		if byName {
+			var err error
+			// A rename to a name another subject holds ends this user's access too.
+			if refused, err = s.bindOrRefuseTx(ctx, tx, r, prof, u.ID, true); err != nil || refused {
+				return err
+			}
+		}
 		return updateIdentityTx(ctx, tx, ident.ID, prof, s.store.now())
 	}); err != nil {
 		return err
+	}
+	if refused {
+		return s.errNameBound()
 	}
 	if err := s.promoteAdminSub(ctx, r, u, prof.Subject); err != nil {
 		return err
 	}
 	return s.ssoSignIn(w, r, u.ID, st.Next)
+}
+
+// bindOrRefuseTx binds the name a plain allowlist entry let in (bindNameTx).
+// When another subject holds it, the refusal is audited (and, with revoke,
+// the user's sessions end) and refused is true; the caller returns
+// errNameBound's page after the transaction commits that.
+func (s *Service) bindOrRefuseTx(ctx context.Context, tx *sql.Tx, r *http.Request, prof ssoProfile, uid string, revoke bool) (refused bool, err error) {
+	err = bindNameTx(ctx, tx, prof.Provider, prof.Username, prof.Subject, s.store.now())
+	if !errors.Is(err, errNameBound) {
+		return false, err
+	}
+	if revoke {
+		if err := revokeAllTx(ctx, tx, uid); err != nil {
+			return false, err
+		}
+	}
+	target := ""
+	if uid != "" {
+		target = userTarget(uid)
+	}
+	return true, auditTx(ctx, tx, s.ssoActor(r, ""), "sso.refused", target, map[string]any{
+		"provider": prof.Provider, "subject": prof.Subject, "username": prof.Username, "reason": "name_bound"}, s.store.now())
+}
+
+func (s *Service) errNameBound() error {
+	return &ssoError{http.StatusBadRequest, msgSSOFailed(s.d.Cfg.OIDC.Name), "allowlisted name already bound to another subject"}
 }
 
 func (s *Service) ssoActor(r *http.Request, uid string) Actor {
