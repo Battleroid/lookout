@@ -24,7 +24,7 @@ func filterLabels(in map[string]string) map[string]string {
 		out[k] = Hidden
 		for _, p := range keptLabelPrefixes {
 			if strings.HasPrefix(k, p) {
-				out[k] = v
+				out[k] = userinfoRe.ReplaceAllString(v, "$1")
 				break
 			}
 		}
@@ -32,21 +32,13 @@ func filterLabels(in map[string]string) map[string]string {
 	return out
 }
 
-var userinfoRe = regexp.MustCompile(`(^|://)[^/@]*@`)
+// Only the scheme://user:pass@ form carries URL userinfo. A bare "x:y@sha256:.."
+// is a tag plus a digest and is left exactly as it is.
+var userinfoRe = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)[^/@\s]*@`)
 
-// cleanImage strips URL userinfo from an image reference and, for a digest
-// pin, drops the redundant tag.
+// cleanImage strips URL userinfo from an image reference.
 func cleanImage(ref string) string {
-	ref = userinfoRe.ReplaceAllString(ref, "$1")
-	name, digest, pinned := strings.Cut(ref, "@")
-	if !pinned {
-		return ref
-	}
-	slash := strings.LastIndex(name, "/")
-	if colon := strings.LastIndex(name, ":"); colon > slash {
-		name = name[:colon]
-	}
-	return name + "@" + digest
+	return userinfoRe.ReplaceAllString(ref, "$1")
 }
 
 func cleanImages(in []string) []string {
@@ -99,11 +91,9 @@ type rawInspect struct {
 			HostPort string
 		}
 		Networks map[string]struct {
-			NetworkID  string
-			IPAddress  string
-			Aliases    []string
-			DNSNames   []string
-			MacAddress string
+			NetworkID string
+			IPAddress string
+			Aliases   []string
 		}
 	}
 	Mounts []struct {

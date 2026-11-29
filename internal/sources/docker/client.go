@@ -33,6 +33,13 @@ var (
 	// ErrStatus means the daemon answered with something other than 200.
 	ErrStatus = errors.New("docker: unexpected response status")
 
+	// ErrTimeout, ErrConnect and ErrBadResponse are fixed reasons: transport
+	// errors can quote response bytes, socket paths and addresses, so their
+	// text is never passed on.
+	ErrTimeout     = errors.New("docker: request timed out")
+	ErrConnect     = errors.New("docker: connect failed")
+	ErrBadResponse = errors.New("docker: bad response")
+
 	errDecode = errors.New("docker: response is not valid JSON")
 	idRe      = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
@@ -65,6 +72,9 @@ func New(host string) (*Client, error) {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Proxy = nil // dialed directly; HTTP(S)_PROXY never carries Docker traffic
 	c := &Client{}
+	if u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return nil, errors.New("docker: host must not carry userinfo, query or fragment")
+	}
 	switch u.Scheme {
 	case "unix":
 		if u.Host != "" || !strings.HasPrefix(u.Path, "/") {
@@ -77,15 +87,15 @@ func New(host string) (*Client, error) {
 		}
 		c.base = "http://docker"
 	case "tcp":
-		if u.Host == "" {
-			return nil, errors.New("docker: tcp host needs host:port")
+		if _, _, err := net.SplitHostPort(u.Host); err != nil || (u.Path != "" && u.Path != "/") {
+			return nil, errors.New("docker: tcp host needs host:port and no path")
 		}
 		c.base = "http://" + u.Host
 	default:
 		return nil, errors.New("docker: host must be unix:// or tcp://")
 	}
 	c.hc = &http.Client{
-		Transport:     tr,
+		Transport:     &guard{host: strings.TrimPrefix(c.base, "http://"), next: tr},
 		Timeout:       timeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
@@ -148,6 +158,45 @@ func check(method, path string, q url.Values) error {
 	return nil
 }
 
+// mapErr reduces a transport error to a fixed reason.
+func mapErr(err error) error {
+	var ne net.Error
+	var oe *net.OpError
+	switch {
+	case errors.Is(err, ErrForbiddenPath):
+		return ErrForbiddenPath
+	case errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout()):
+		return ErrTimeout
+	case errors.As(err, &oe) && oe.Op == "dial":
+		return ErrConnect
+	}
+	return ErrBadResponse
+}
+
+// guard re-checks every request at the transport, on the final URL, so no
+// caller of the http.Client (including a future events stream) can bypass do.
+type guard struct {
+	host string
+	next http.RoundTripper
+}
+
+func (g *guard) RoundTrip(req *http.Request) (*http.Response, error) {
+	u := req.URL
+	q, qerr := url.ParseQuery(u.RawQuery)
+	bad := qerr != nil || u.Scheme != "http" || u.Host != g.host || u.User != nil ||
+		u.Opaque != "" || u.RawPath != "" || u.Fragment != "" ||
+		req.Header.Get("Upgrade") != "" ||
+		strings.Contains(strings.ToLower(strings.Join(req.Header.Values("Connection"), ",")), "upgrade") ||
+		check(req.Method, u.Path, q) != nil
+	if bad {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, ErrForbiddenPath
+	}
+	return g.next.RoundTrip(req)
+}
+
 // do is the single choke point for every request. It validates before any I/O,
 // never sets Upgrade or Connection, and caps the body.
 func (c *Client) do(ctx context.Context, method, path string, q url.Values) ([]byte, error) {
@@ -168,11 +217,7 @@ func (c *Client) do(ctx context.Context, method, path string, q url.Values) ([]b
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		var ue *url.Error
-		if errors.As(err, &ue) {
-			err = ue.Err
-		}
-		return nil, errors.New("docker: request failed: " + err.Error())
+		return nil, mapErr(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
@@ -183,7 +228,7 @@ func (c *Client) do(ctx context.Context, method, path string, q url.Values) ([]b
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 	if err != nil {
-		return nil, errors.New("docker: reading response failed")
+		return nil, mapErr(err)
 	}
 	if int64(len(body)) > maxBody {
 		return nil, ErrTooLarge

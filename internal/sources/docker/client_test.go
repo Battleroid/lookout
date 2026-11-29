@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 var (
@@ -76,6 +77,11 @@ func TestForbiddenPaths(t *testing.T) {
 		{"fragment in path", "GET", v + "/version#x", nil},
 		{"unlisted", "GET", v + "/volumes", nil},
 		{"system df", "GET", v + "/system/df", nil},
+		{"uppercase version", "GET", "/V1.47/version", nil},
+		{"semicolon", "GET", v + "/version;x", nil},
+		{"encoded dots", "GET", v + "/containers/%2e%2e/json", nil},
+		{"fullwidth slash", "GET", v + "/containers\uff0fjson", nil},
+		{"absolute url", "GET", "http://evil/v1.47/version", nil},
 		{"space", "GET", v + "/version ", nil},
 	}
 	for _, tc := range cases {
@@ -172,7 +178,7 @@ func TestRedactInspect(t *testing.T) {
 	c := redactInspect(raw)
 	b, _ := json.Marshal(c)
 	out := string(b)
-	for _, secret := range []string{"hunter2", "$2y$hash", "u:tok", "requirepass", "curl"} {
+	for _, secret := range []string{"hunter2", "$2y$hash", "requirepass", "curl"} {
 		if strings.Contains(out, secret) {
 			t.Errorf("redacted output contains %q: %s", secret, out)
 		}
@@ -189,7 +195,7 @@ func TestRedactInspect(t *testing.T) {
 	if c.Cmd != Hidden || c.Entrypoint != Hidden || c.Healthcheck != Hidden {
 		t.Errorf("cmd/entrypoint/healthcheck = %q %q %q", c.Cmd, c.Entrypoint, c.Healthcheck)
 	}
-	if !strings.HasPrefix(c.Image, "registry.example.com/u@sha256:") {
+	if !strings.HasPrefix(c.Image, "registry.example.com/u:tok@sha256:0000") {
 		t.Errorf("Image = %q", c.Image)
 	}
 	if c.Name != "shop-api" || c.State != "running" || c.Health != "healthy" || c.RestartCount != 2 {
@@ -213,14 +219,27 @@ func TestCleanImage(t *testing.T) {
 	for in, want := range map[string]string{
 		"nginx:1.27":                    "nginx:1.27",
 		"registry.example.com:5000/a:1": "registry.example.com:5000/a:1",
-		"u:pw@registry.example.com/a:1": "registry.example.com/a:1",
+		"u:pw@registry.example.com/a:1": "u:pw@registry.example.com/a:1", // not a URL form: untouched
 		"https://u:pw@example.com/a:1":  "https://example.com/a:1",
-		"example.com/a:t@sha256:ff":     "example.com/a@sha256:ff",
+		"example.com/a:t@sha256:ff":     "example.com/a:t@sha256:ff",
+		"postgres:16@sha256:ff":         "postgres:16@sha256:ff",
+		"redis@sha256:ff":               "redis@sha256:ff",
+		"localhost:5000/a@sha256:ff":    "localhost:5000/a@sha256:ff",
 		"sha256:abcd":                   "sha256:abcd",
 	} {
 		if got := cleanImage(in); got != want {
 			t.Errorf("cleanImage(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestKeptLabelValuesStripUserinfo(t *testing.T) {
+	got := filterLabels(map[string]string{
+		"org.opencontainers.image.source": "https://u:hunter2@example.com/r.git",
+		"x.other":                         "https://u:hunter2@example.com",
+	})
+	if got["org.opencontainers.image.source"] != "https://example.com/r.git" || got["x.other"] != Hidden {
+		t.Fatalf("labels = %v", got)
 	}
 }
 
@@ -259,7 +278,7 @@ func fakeDocker() http.Handler {
 		_, _ = w.Write([]byte(`{"Id":"` + net64 + `","Name":"shop_default","Driver":"bridge","Containers":{"` + id64 + `":{"Name":"shop-api","IPv4Address":"192.0.2.10/24"}}}`))
 	})
 	mux.HandleFunc("/v1.47/images/json", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`[{"Id":"sha256:1","RepoTags":["u:pw@example.com/a:1"],"Created":1700000000,"Size":5}]`))
+		_, _ = w.Write([]byte(`[{"Id":"sha256:1","RepoTags":["https://u:pw@example.com/a:1"],"Created":1700000000,"Size":5}]`))
 	})
 	return mux
 }
@@ -291,7 +310,7 @@ func exercise(t *testing.T, c *Client) {
 		t.Fatalf("Network = %+v, %v", n, err)
 	}
 	ims, err := c.Images(ctx)
-	if err != nil || len(ims) != 1 || ims[0].RepoTags[0] != "example.com/a:1" {
+	if err != nil || len(ims) != 1 || ims[0].RepoTags[0] != "https://example.com/a:1" {
 		t.Fatalf("Images = %+v, %v", ims, err)
 	}
 }
@@ -324,7 +343,7 @@ func TestUnixAndTCP(t *testing.T) {
 }
 
 func TestNewRejectsBadHosts(t *testing.T) {
-	for _, h := range []string{"", "http://x:1", "unix://relative", "unix://host/x", "tcp://", "ssh://x"} {
+	for _, h := range []string{"unix://u@/x", "unix:///x?a=1", "unix:///x#f", "tcp://u:p@h:1", "tcp://h:1/path", "tcp://h:1?x=1", "tcp://hostonly", "", "http://x:1", "unix://relative", "unix://host/x", "tcp://", "ssh://x"} {
 		if _, err := New(h); err == nil {
 			t.Errorf("New(%q) accepted", h)
 		}
@@ -359,5 +378,110 @@ func TestBodyCapStatusRedirectAndErrors(t *testing.T) {
 	}
 	if _, err := c.Images(ctx); !errors.Is(err, ErrStatus) || strings.Contains(err.Error(), "hunter2") {
 		t.Errorf("status error: %v", err)
+	}
+}
+
+type reqSpy struct{ n int }
+
+func (s *reqSpy) RoundTrip(*http.Request) (*http.Response, error) {
+	s.n++
+	return nil, errors.New("reached")
+}
+
+func TestGuardTransport(t *testing.T) {
+	v := "http://docker/v1.47"
+	mk := func(method, u string, hdr map[string]string) *http.Request {
+		r, err := http.NewRequest(method, u, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for k, val := range hdr {
+			r.Header.Set(k, val)
+		}
+		return r
+	}
+	bad := map[string]*http.Request{
+		"post":       mk("POST", v+"/version", nil),
+		"other host": mk("GET", "http://evil/v1.47/version", nil),
+		"https":      mk("GET", "https://docker/v1.47/version", nil),
+		"logs":       mk("GET", v+"/containers/"+id64+"/logs", nil),
+		"raw query":  mk("GET", v+"/containers/json?all=1&stream=1", nil),
+		"semi query": mk("GET", v+"/containers/json?all=1;stream=1", nil),
+		"enc path":   mk("GET", v+"/containers/"+id64+"%2fjson", nil),
+		"userinfo":   mk("GET", "http://u:p@docker/v1.47/version", nil),
+		"upgrade":    mk("GET", v+"/version", map[string]string{"Upgrade": "websocket"}),
+		"conn":       mk("GET", v+"/version", map[string]string{"Connection": "keep-alive, Upgrade"}),
+	}
+	spy := &reqSpy{}
+	g := &guard{host: "docker", next: spy}
+	for name, r := range bad {
+		if _, err := g.RoundTrip(r); !errors.Is(err, ErrForbiddenPath) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+	if spy.n != 0 {
+		t.Fatalf("guard let %d requests through", spy.n)
+	}
+	if _, err := g.RoundTrip(mk("GET", v+"/containers/json?all=1", nil)); err == nil || spy.n != 1 {
+		t.Fatal("valid request not passed through")
+	}
+}
+
+// rawServer answers every connection with fixed bytes, then (optionally) holds it open.
+func rawServer(t *testing.T, resp string, hold bool) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				buf := make([]byte, 4096)
+				_, _ = conn.Read(buf)
+				_, _ = conn.Write([]byte(resp))
+				if hold {
+					time.Sleep(2 * time.Second)
+				}
+				_ = conn.Close()
+			}()
+		}
+	}()
+	return "tcp://" + l.Addr().String()
+}
+
+func TestTransportErrorsAreFixedReasons(t *testing.T) {
+	ctx := context.Background()
+	c, _ := New(rawServer(t, "HTTP/1.1 200 OK\r\nX hunter2\r\n\r\n", false))
+	_, err := c.Version(ctx)
+	if !errors.Is(err, ErrBadResponse) || strings.Contains(err.Error(), "hunter2") {
+		t.Errorf("malformed header: %v", err)
+	}
+	c, _ = New("unix://" + filepath.Join(t.TempDir(), "missing.sock"))
+	_, err = c.Version(ctx)
+	if !errors.Is(err, ErrConnect) || strings.Contains(err.Error(), "missing.sock") {
+		t.Errorf("dial: %v", err)
+	}
+	c, _ = New(rawServer(t, "HTTP/1.1 200 OK\r\n", true))
+	c.hc.Timeout = 150 * time.Millisecond
+	_, err = c.Version(ctx)
+	if !errors.Is(err, ErrTimeout) {
+		t.Errorf("timeout: %v", err)
+	}
+}
+
+func TestRefuses101AndLargeContentLength(t *testing.T) {
+	c, _ := New(rawServer(t, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n", true))
+	if _, err := c.Version(context.Background()); err == nil {
+		t.Error("101 accepted")
+	}
+	c, _ = New(rawServer(t, "HTTP/1.1 200 OK\r\nContent-Length: 20000000\r\n\r\n", true))
+	if _, err := c.Version(context.Background()); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("content-length precheck: %v", err)
 	}
 }
