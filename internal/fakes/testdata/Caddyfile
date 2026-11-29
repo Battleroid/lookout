@@ -1,0 +1,144 @@
+{
+	email admin@example.com
+	acme_dns cloudflare {env.DNS_TOKEN}
+}
+
+(placeholder) {
+	handle {
+		header Content-Type text/html
+		respond <<HTML
+			<html><body>{ unbalanced braces in a heredoc</body></html>
+			HTML 200
+	}
+}
+
+(access_log) {
+	log {
+		output file /var/log/caddy/access.log
+		format filter {
+			wrap json
+			fields {
+				request>headers>Authorization delete
+				request>uri regexp (token=)[^&]{1,} {1}REDACTED
+				request>uri regexp "key=\{" "key=REDACTED"
+			}
+		}
+	}
+}
+
+@external not remote_ip 192.0.2.0/24
+
+# ---- example.com (default)
+*.example.com, example.com {
+	tls {
+		dns cloudflare {env.DNS_TOKEN}
+	}
+	import access_log
+
+	# shop: shop.example.com -> shop-app:8080
+	@shop {
+		host shop.example.com
+	}
+	handle @shop {
+		route {
+			reverse_proxy shop-app:8080
+		}
+	}
+	# shop: shop.example.com/ws -> shop-app:8081
+	@shop_ws {
+		host shop.example.com
+		path /ws /ws/*
+	}
+	handle @shop_ws {
+		route {
+			reverse_proxy shop-app:8081
+		}
+	}
+	# wiki: wiki.example.com -> wiki-app:3000 [lan only]
+	@wiki {
+		host wiki.example.com
+	}
+	handle @wiki {
+		route {
+			respond @external "Forbidden" 403
+			reverse_proxy wiki-app:3000
+		}
+	}
+	# wiki: admin.example.com -> wiki-admin:3001 [basic auth: true]
+	@wiki_admin {
+		host admin.example.com
+	}
+	handle @wiki_admin {
+		route {
+			reverse_proxy wiki-admin:3001
+		}
+	}
+	# wiki: ext.example.com -> wiki-admin:3002 [lan only] [basic auth: external]
+	@wiki_ext {
+		host ext.example.com
+	}
+	handle @wiki_ext {
+		route {
+			reverse_proxy wiki-admin:3002
+		}
+	}
+	# site: www.example.com -> static site
+	@site {
+		host www.example.com
+	}
+	handle @site {
+		root * /srv/site
+		file_server
+	}
+	# shop: api.example.com -> web:8080
+	@shop_api {
+		host api.example.com
+	}
+	handle @shop_api {
+		route {
+			reverse_proxy api:9000
+		}
+	}
+	# wiki: wiki2.example.com -> wiki-app:3003 [lan-only]
+	@wiki_bad {
+		host wiki2.example.com
+	}
+	handle @wiki_bad {
+		route {
+			reverse_proxy wiki-app:3003
+		}
+	}
+	# wiki: docs.lan.example.com -> wiki-app:3004
+	@wiki_docs {
+		host docs.lan.example.com
+	}
+	handle @wiki_docs {
+		route {
+			reverse_proxy wiki-app:3004
+		}
+	}
+	import placeholder
+}
+
+# ---- example.net (redirect -> example.com)
+example.net {
+	redir https://example.com{uri} permanent
+}
+
+# ---- internal.example.com (sub-zone of example.com; LAN only)
+internal.example.com {
+	tls {
+		dns cloudflare {env.DNS_TOKEN}
+	}
+
+	# metrics: grafana.internal.example.com -> metrics-ui:3000
+	@metrics {
+		host grafana.internal.example.com
+	}
+	handle @metrics {
+		route {
+			reverse_proxy metrics-ui:3000
+		}
+	}
+	import placeholder
+}
