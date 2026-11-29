@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"database/sql"
 	"io"
 	"log/slog"
 	"net/http"
@@ -35,8 +36,31 @@ func get(h http.Handler, target string) *httptest.ResponseRecorder {
 	return rec
 }
 
-func TestHomePage(t *testing.T) {
+func TestHomeRequiresSignIn(t *testing.T) {
 	rec := get(newApp(t).Handler(), "/")
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/login?next=%2F" {
+		t.Fatalf("signed out: %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+}
+
+func TestHomePage(t *testing.T) {
+	a := newApp(t)
+	u, err := a.Accounts().Store().CreateUser(t.Context(), accounts.NewUser{Username: "ann"}, accounts.Actor{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw string
+	if err := a.DB().Tx(t.Context(), func(tx *sql.Tx) error {
+		var err error
+		raw, err = a.Accounts().Sessions().Create(t.Context(), tx, u.ID, "", "test", "password")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.AddCookie(&http.Cookie{Name: accounts.SessionCookie, Value: raw})
+	rec := httptest.NewRecorder()
+	a.Handler().ServeHTTP(rec, req)
 	if rec.Code != 200 {
 		t.Fatalf("status %d", rec.Code)
 	}

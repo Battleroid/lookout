@@ -66,8 +66,8 @@ func TestServeAndShutdown(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("serve not ready")
 	}
-	if c := get(t, "http://"+a[0].String()+"/"); c != 200 {
-		t.Errorf("app / = %d", c)
+	if c := get(t, "http://"+a[0].String()+"/login"); c != 200 {
+		t.Errorf("app /login = %d", c)
 	}
 	if c := get(t, "http://"+a[1].String()+"/healthz"); c != 200 {
 		t.Errorf("internal /healthz = %d", c)

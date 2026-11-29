@@ -78,7 +78,7 @@ func New(cfg config.Config, log *slog.Logger, opts ...Option) (a *App, err error
 	}
 	acc.Register(rt)
 	rt.SetAuthenticator(acc)
-	rt.Handle(web.Route{Pattern: "GET /{$}", Access: web.AccessPublic, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	rt.Handle(web.Route{Pattern: "GET /{$}", Access: web.AccessReader, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rd.Page(w, r, http.StatusOK, "home/index", web.View{Path: r.URL.Path})
 	})})
 	rt.Handle(web.Route{Pattern: "GET /static/", Access: web.AccessPublic, Handler: assets.Handler()})
