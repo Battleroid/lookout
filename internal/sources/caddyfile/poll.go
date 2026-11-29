@@ -25,6 +25,7 @@ type Poller struct {
 	path     string
 	suffixes []string
 	interval time.Duration
+	log      *slog.Logger
 
 	reloadMu sync.Mutex // serializes Reload end to end
 
@@ -32,39 +33,69 @@ type Poller struct {
 	routes []Route
 	stats  Stats
 	fp     string
+	loaded bool   // a load has succeeded: routes and stats are a good copy
+	reason string // why the source is failing; "" when it works
+	failed string // the last load's error, "" if it worked; for logging changes
 }
 
-// NewPoller returns a Poller for path. Call Reload or Run to populate it.
-func NewPoller(path string, lanSuffixes []string) *Poller {
-	return &Poller{path: path, suffixes: lanSuffixes, interval: PollInterval}
+var (
+	errTruncated = errors.New("file truncated by an unclosed block")
+	errNoRoutes  = errors.New("no routes found")
+)
+
+// NewPoller returns a Poller for path that logs to log (nil: slog.Default()).
+// Call Reload or Run to populate it.
+func NewPoller(path string, lanSuffixes []string, log *slog.Logger) *Poller {
+	if log == nil {
+		log = slog.Default()
+	}
+	return &Poller{path: path, suffixes: lanSuffixes, interval: PollInterval, log: log}
 }
 
 // Reload reads the file now. A failed read, a truncated parse (an unclosed
 // heredoc or handle), or a parse with no routes when the last good copy had
 // some all keep that copy and return an error. The fingerprint is stored only
 // on success, so Run retries a failure on its next tick.
+//
+// The source is failing (Snapshot's reason) after any of these, except a
+// truncated parse over a good copy: that copy is still served, and the stats
+// say Truncated. A change in the load's outcome is logged; repeats are not.
 func (p *Poller) Reload() error {
 	p.reloadMu.Lock()
 	defer p.reloadMu.Unlock()
 	fp := p.fingerprint()
 	routes, stats, err := p.read()
 	if err == nil && stats.Truncated {
-		err = errors.New("file truncated by an unclosed block")
+		err = errTruncated
 	}
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	if err == nil && len(routes) == 0 && len(p.routes) > 0 {
-		err = errors.New("no routes found")
+		err = errNoRoutes
 	}
-	if err != nil {
-		return err
+	prev := p.failed
+	switch {
+	case err == nil:
+		p.fp = fp
+		p.routes, p.stats, p.loaded = routes, stats, true
+		p.reason, p.failed = "", ""
+	case errors.Is(err, errTruncated) && p.loaded:
+		p.stats.Truncated = true
+		p.reason, p.failed = "", err.Error()
+	default:
+		p.reason, p.failed = err.Error(), err.Error()
 	}
-	if stats.Skipped > 0 || stats.Unverified > 0 {
-		slog.Warn("caddyfile routes skipped or unverified", "skipped", stats.Skipped, "unverified", stats.Unverified)
+	cur := p.failed
+	p.mu.Unlock()
+	switch {
+	case cur != "" && cur != prev:
+		p.log.Warn("caddyfile source unavailable", "reason", cur) // fixed strings only
+	case cur == "" && prev != "":
+		p.log.Info("caddyfile source recovered")
 	}
-	p.fp = fp
-	p.routes, p.stats = routes, stats
-	return nil
+	if err == nil && (stats.Skipped > 0 || stats.Unverified > 0) {
+		p.log.Warn("caddyfile routes skipped or unverified", "skipped", stats.Skipped, "unverified", stats.Unverified)
+	}
+	return err
 }
 
 func (p *Poller) read() ([]Route, Stats, error) {
@@ -95,18 +126,17 @@ func (p *Poller) read() ([]Route, Stats, error) {
 	return routes, stats, nil
 }
 
-// Snapshot returns a deep copy of the current routes and stats.
-func (p *Poller) Snapshot() ([]Route, Stats) {
+// Snapshot returns a deep copy of the current routes and stats, and the fixed
+// reason the source is failing ("" when it works).
+func (p *Poller) Snapshot() ([]Route, Stats, string) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	return append([]Route(nil), p.routes...), p.stats
+	return append([]Route(nil), p.routes...), p.stats, p.reason
 }
 
-// Run loads once, then polls until ctx is cancelled.
+// Run loads once, then polls until ctx is cancelled. Reload logs failures.
 func (p *Poller) Run(ctx context.Context) {
-	if err := p.Reload(); err != nil {
-		slog.Warn("caddyfile source unavailable", "reason", err.Error())
-	}
+	_ = p.Reload()
 	t := time.NewTicker(p.interval)
 	defer t.Stop()
 	for {
@@ -121,9 +151,7 @@ func (p *Poller) Run(ctx context.Context) {
 			if same {
 				continue
 			}
-			if err := p.Reload(); err != nil {
-				slog.Warn("caddyfile source unavailable", "reason", err.Error())
-			}
+			_ = p.Reload()
 		}
 	}
 }

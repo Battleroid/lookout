@@ -109,41 +109,59 @@ func TestRecovers(t *testing.T) {
 	}
 }
 
-// Only a 404 on inspect means the container is gone; any other inspect
-// failure fails the Docker fetch and keeps the last good containers.
+// Only a 404 on inspect means the container is gone. Any other inspect
+// failure keeps the container, built from its list row, and is counted in
+// the Docker status detail; Docker stays ok.
 func TestInspectErrors(t *testing.T) {
 	r := newRig(t)
 	i := New(r.deps())
 	ctx := context.Background()
 	i.refresh(ctx)
-	if n := len(stackOf(t, i.Snapshot(), "shop").Containers); n != 3 {
-		t.Fatalf("shop has %d containers", n)
+	shop := stackOf(t, i.Snapshot(), "shop")
+	if len(shop.Containers) != 3 {
+		t.Fatalf("shop has %d containers", len(shop.Containers))
 	}
-
-	r.docker.inspectCode.Store(http.StatusInternalServerError)
-	i.refresh(ctx)
-	s := i.Snapshot()
-	if st := sourceOf(s, NameDocker); st.State != StateDown || st.Error != reasonStatus {
-		t.Fatalf("docker after inspect 500: %+v", st)
-	}
-	if n := len(stackOf(t, s, "shop").Containers); n != 3 {
-		t.Fatalf("last good containers dropped on inspect 500: %d", n)
-	}
-
 	var dbID string
-	for _, c := range stackOf(t, s, "shop").Containers {
+	for _, c := range shop.Containers {
 		if c.Name == "shop-db" {
 			dbID = c.ID
 		}
 	}
+
+	r.docker.inspectID.Store(dbID)
+	r.docker.inspectCode.Store(http.StatusInternalServerError)
+	i.refresh(ctx)
+	s := i.Snapshot()
+	if st := sourceOf(s, NameDocker); st.State != StateOK || st.Error != "" || st.Detail != "1 container not inspected" {
+		t.Fatalf("docker after one inspect 500: %+v", st)
+	}
+	shop = stackOf(t, s, "shop")
+	db, ok := containerOf(shop, "shop-db")
+	if !ok || len(shop.Containers) != 3 || db.State != "running" || db.Service != "db" || db.Image == "" || len(db.EnvKeys) != 0 {
+		t.Fatalf("shop-db not kept from its list row: %+v", shop.Containers)
+	}
+	if api, _ := containerOf(shop, "shop-api"); len(api.EnvKeys) == 0 {
+		t.Fatalf("other containers lost their inspect data: %+v", api)
+	}
+
+	r.docker.inspectID.Store("")
+	i.refresh(ctx)
+	s = i.Snapshot()
+	if st := sourceOf(s, NameDocker); st.State != StateOK || st.Detail != "6 containers not inspected" {
+		t.Fatalf("docker after every inspect 500: %+v", st)
+	}
+	if n := len(stackOf(t, s, "shop").Containers); n != 3 {
+		t.Fatalf("shop has %d containers", n)
+	}
+
 	r.docker.inspectID.Store(dbID)
 	r.docker.inspectCode.Store(http.StatusNotFound)
 	i.refresh(ctx)
 	s = i.Snapshot()
-	if st := sourceOf(s, NameDocker); st.State != StateOK {
+	if st := sourceOf(s, NameDocker); st.State != StateOK || st.Detail != "" {
 		t.Fatalf("docker after one inspect 404: %+v", st)
 	}
-	shop := stackOf(t, s, "shop")
+	shop = stackOf(t, s, "shop")
 	if _, ok := containerOf(shop, "shop-db"); ok || len(shop.Containers) != 2 {
 		t.Fatalf("removed container kept: %+v", shop.Containers)
 	}

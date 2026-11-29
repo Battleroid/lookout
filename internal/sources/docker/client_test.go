@@ -32,7 +32,7 @@ func (t *countingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 
 func counted(t *testing.T, host string) (*Client, *countingTransport) {
 	t.Helper()
-	c, err := New(host)
+	c, err := New(host, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +131,7 @@ func TestNoUpgradeHeaders(t *testing.T) {
 		_, _ = w.Write([]byte(`{}`))
 	}))
 	defer srv.Close()
-	c, _ := New("tcp://" + strings.TrimPrefix(srv.URL, "http://"))
+	c, _ := New("tcp://"+strings.TrimPrefix(srv.URL, "http://"), nil)
 	if _, err := c.Version(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -349,7 +349,7 @@ func TestUnixAndTCP(t *testing.T) {
 	t.Run("tcp", func(t *testing.T) {
 		srv := httptest.NewServer(fakeDocker())
 		defer srv.Close()
-		c, err := New("tcp://" + strings.TrimPrefix(srv.URL, "http://"))
+		c, err := New("tcp://"+strings.TrimPrefix(srv.URL, "http://"), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -364,7 +364,7 @@ func TestUnixAndTCP(t *testing.T) {
 		srv := &http.Server{Handler: fakeDocker()}
 		go func() { _ = srv.Serve(l) }()
 		defer func() { _ = srv.Close() }()
-		c, err := New("unix://" + sock)
+		c, err := New("unix://"+sock, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -374,7 +374,7 @@ func TestUnixAndTCP(t *testing.T) {
 
 func TestNewRejectsBadHosts(t *testing.T) {
 	for _, h := range []string{"unix://u@/x", "unix:///x?a=1", "unix:///x#f", "tcp://u:p@h:1", "tcp://h:1/path", "tcp://h:1?x=1", "tcp://hostonly", "", "http://x:1", "unix://relative", "unix://host/x", "tcp://", "ssh://x"} {
-		if _, err := New(h); err == nil {
+		if _, err := New(h, nil); err == nil {
 			t.Errorf("New(%q) accepted", h)
 		}
 	}
@@ -396,7 +396,7 @@ func TestBodyCapStatusRedirectAndErrors(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	c, _ := New("tcp://" + strings.TrimPrefix(srv.URL, "http://"))
+	c, _ := New("tcp://"+strings.TrimPrefix(srv.URL, "http://"), nil)
 	ctx := context.Background()
 	if _, err := c.Version(ctx); !errors.Is(err, ErrTooLarge) {
 		t.Errorf("big body: %v", err)
@@ -493,17 +493,17 @@ func rawServer(t *testing.T, resp string, hold bool) string {
 
 func TestTransportErrorsAreFixedReasons(t *testing.T) {
 	ctx := context.Background()
-	c, _ := New(rawServer(t, "HTTP/1.1 200 OK\r\nX hunter2\r\n\r\n", false))
+	c, _ := New(rawServer(t, "HTTP/1.1 200 OK\r\nX hunter2\r\n\r\n", false), nil)
 	_, err := c.Version(ctx)
 	if !errors.Is(err, ErrBadResponse) || strings.Contains(err.Error(), "hunter2") {
 		t.Errorf("malformed header: %v", err)
 	}
-	c, _ = New("unix://" + filepath.Join(t.TempDir(), "missing.sock"))
+	c, _ = New("unix://"+filepath.Join(t.TempDir(), "missing.sock"), nil)
 	_, err = c.Version(ctx)
 	if !errors.Is(err, ErrConnect) || strings.Contains(err.Error(), "missing.sock") {
 		t.Errorf("dial: %v", err)
 	}
-	c, _ = New(rawServer(t, "HTTP/1.1 200 OK\r\n", true))
+	c, _ = New(rawServer(t, "HTTP/1.1 200 OK\r\n", true), nil)
 	c.hc.Timeout = 150 * time.Millisecond
 	_, err = c.Version(ctx)
 	if !errors.Is(err, ErrTimeout) {
@@ -512,11 +512,11 @@ func TestTransportErrorsAreFixedReasons(t *testing.T) {
 }
 
 func TestRefuses101AndLargeContentLength(t *testing.T) {
-	c, _ := New(rawServer(t, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n", true))
+	c, _ := New(rawServer(t, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n", true), nil)
 	if _, err := c.Version(context.Background()); err == nil {
 		t.Error("101 accepted")
 	}
-	c, _ = New(rawServer(t, "HTTP/1.1 200 OK\r\nContent-Length: 20000000\r\n\r\n", true))
+	c, _ = New(rawServer(t, "HTTP/1.1 200 OK\r\nContent-Length: 20000000\r\n\r\n", true), nil)
 	if _, err := c.Version(context.Background()); !errors.Is(err, ErrTooLarge) {
 		t.Errorf("content-length precheck: %v", err)
 	}

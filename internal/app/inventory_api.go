@@ -10,7 +10,9 @@ import (
 	"github.com/Battleroid/lookout/internal/web"
 )
 
-var stackNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,62}$`)
+// stackNameRE bounds a requested name. Compose sets no length limit on
+// project names; 255 is a sanity cap.
+var stackNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,254}$`)
 
 type stackSummary struct {
 	Name       string   `json:"name"`
@@ -35,9 +37,11 @@ type unmatchedCounts struct {
 }
 
 type sourcesResponse struct {
-	Loading   bool                     `json:"loading"`
-	Sources   []inventory.SourceStatus `json:"sources"`
-	Unmatched unmatchedCounts          `json:"unmatched"`
+	Loading          bool                        `json:"loading"`
+	Sources          []inventory.SourceStatus    `json:"sources"`
+	Unmatched        unmatchedCounts             `json:"unmatched"`
+	ManifestProblems []inventory.ManifestProblem `json:"manifest_problems"`
+	Caddyfile        inventory.CaddyfileStats    `json:"caddyfile"`
 }
 
 func summarize(s inventory.Stack) stackSummary {
@@ -83,7 +87,7 @@ func registerInventoryAPI(rt *web.Router, inv *inventory.Inventory) {
 	})})
 	rt.Handle(web.Route{Pattern: "GET /api/sources", Access: web.AccessReader, Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		snap := inv.Snapshot()
-		web.JSON(w, http.StatusOK, sourcesResponse{
+		out := sourcesResponse{
 			Loading: snap.BuiltAt.IsZero(),
 			Sources: snap.Sources,
 			Unmatched: unmatchedCounts{
@@ -91,6 +95,12 @@ func registerInventoryAPI(rt *web.Router, inv *inventory.Inventory) {
 				Routes:         len(snap.Unmatched.Routes),
 				RouteConflicts: len(snap.Unmatched.RouteConflicts),
 			},
-		})
+			ManifestProblems: snap.ManifestProblems,
+			Caddyfile:        snap.Caddyfile,
+		}
+		if out.ManifestProblems == nil {
+			out.ManifestProblems = []inventory.ManifestProblem{} // before the first build
+		}
+		web.JSON(w, http.StatusOK, out)
 	})})
 }

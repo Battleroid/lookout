@@ -14,54 +14,74 @@ import (
 // PollInterval is how often the directory's entry mtimes are checked.
 const PollInterval = 30 * time.Second
 
+// ReasonUnreadable is the fixed reason a load failed: the directory itself
+// cannot be read. Invalid files are Problems, not a failed load.
+const ReasonUnreadable = "cannot read manifest dir"
+
 // Poller keeps the latest loaded manifests, reloading when the directory's
 // entries change (name, size or mtime).
 type Poller struct {
 	dir      string
 	interval time.Duration
+	log      *slog.Logger
 
-	mu    sync.RWMutex
-	ms    map[string]Manifest
-	probs []Problem
-	fp    string
+	mu     sync.RWMutex
+	ms     map[string]Manifest
+	probs  []Problem
+	fp     string
+	reason string // why the last load failed; "" when it worked
 }
 
-// NewPoller returns a Poller for dir. Call Reload or Run to populate it.
-func NewPoller(dir string) *Poller {
-	return &Poller{dir: dir, interval: PollInterval, ms: map[string]Manifest{}}
+// NewPoller returns a Poller for dir that logs to log (nil: slog.Default()).
+// Call Reload or Run to populate it.
+func NewPoller(dir string, log *slog.Logger) *Poller {
+	if log == nil {
+		log = slog.Default()
+	}
+	return &Poller{dir: dir, interval: PollInterval, log: log, ms: map[string]Manifest{}}
 }
 
 // Reload loads the directory now. On error the last good snapshot is kept and
 // the failed state is fingerprinted, so Run does not retry until it changes.
+// A change between failing and working is logged; repeats are not.
 func (p *Poller) Reload() error {
 	fp := fingerprint(p.dir)
 	ms, probs, err := Load(p.dir)
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.fp = fp
+	reason := ""
 	if err != nil {
-		return err
+		reason = ReasonUnreadable
 	}
-	p.ms, p.probs = ms, probs
-	return nil
+	p.mu.Lock()
+	prev := p.reason
+	p.fp, p.reason = fp, reason
+	if err == nil {
+		p.ms, p.probs = ms, probs
+	}
+	p.mu.Unlock()
+	switch {
+	case reason != "" && reason != prev:
+		p.log.Warn("manifest source unavailable", "reason", reason)
+	case reason == "" && prev != "":
+		p.log.Info("manifest source recovered")
+	}
+	return err
 }
 
-// Snapshot returns a deep copy of the current manifests and problems.
-func (p *Poller) Snapshot() (map[string]Manifest, []Problem) {
+// Snapshot returns a deep copy of the current manifests and problems, and the
+// fixed reason the last load failed ("" when it worked).
+func (p *Poller) Snapshot() (map[string]Manifest, []Problem, string) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	ms := make(map[string]Manifest, len(p.ms))
 	for k, m := range p.ms {
 		ms[k] = m.clone()
 	}
-	return ms, append([]Problem(nil), p.probs...)
+	return ms, append([]Problem(nil), p.probs...), p.reason
 }
 
-// Run loads once, then polls until ctx is cancelled.
+// Run loads once, then polls until ctx is cancelled. Reload logs failures.
 func (p *Poller) Run(ctx context.Context) {
-	if err := p.Reload(); err != nil {
-		slog.Warn("manifest source unavailable", "reason", "cannot read manifest dir")
-	}
+	_ = p.Reload()
 	t := time.NewTicker(p.interval)
 	defer t.Stop()
 	for {
@@ -76,9 +96,7 @@ func (p *Poller) Run(ctx context.Context) {
 			if same {
 				continue
 			}
-			if err := p.Reload(); err != nil {
-				slog.Warn("manifest source unavailable", "reason", "cannot read manifest dir")
-			}
+			_ = p.Reload()
 		}
 	}
 }

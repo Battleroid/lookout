@@ -63,6 +63,7 @@ type rig struct {
 	cp                 *caddyfile.Poller
 	manifestDir        string
 	logs               *syncBuffer
+	log                *slog.Logger // writes to logs; shared by the clients, pollers and inventory
 }
 
 type syncBuffer struct {
@@ -87,6 +88,7 @@ func newRig(t *testing.T) *rig {
 	w := fakes.New()
 	d, p, _, a := w.Handlers()
 	r := &rig{w: w, docker: &switchable{h: d}, prom: &switchable{h: p}, am: &switchable{h: a}, logs: &syncBuffer{}}
+	r.log = slog.New(slog.NewTextHandler(r.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	r.dockerSrv = httptest.NewServer(r.docker)
 	r.promSrv = httptest.NewServer(r.prom)
 	amSrv := httptest.NewServer(r.am)
@@ -96,7 +98,7 @@ func newRig(t *testing.T) *rig {
 		r.promSrv.Close()
 		amSrv.Close()
 	})
-	dc, err := docker.New("tcp://" + strings.TrimPrefix(r.dockerSrv.URL, "http://"))
+	dc, err := docker.New("tcp://"+strings.TrimPrefix(r.dockerSrv.URL, "http://"), r.log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +110,7 @@ func newRig(t *testing.T) *rig {
 	if err := w.WriteManifestDir(r.manifestDir); err != nil {
 		t.Fatal(err)
 	}
-	r.mp = manifest.NewPoller(r.manifestDir)
+	r.mp = manifest.NewPoller(r.manifestDir, r.log)
 	if err := r.mp.Reload(); err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +118,7 @@ func newRig(t *testing.T) *rig {
 	if err := fakes.WriteCaddyfile(cf); err != nil {
 		t.Fatal(err)
 	}
-	r.cp = caddyfile.NewPoller(cf, nil)
+	r.cp = caddyfile.NewPoller(cf, nil, r.log)
 	if err := r.cp.Reload(); err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +138,7 @@ func (r *rig) addManifest(t *testing.T, m map[string]any) {
 	if err := r.mp.Reload(); err != nil {
 		t.Fatal(err)
 	}
-	if _, probs := r.mp.Snapshot(); len(probs) > 0 {
+	if _, probs, _ := r.mp.Snapshot(); len(probs) > 0 {
 		t.Fatalf("manifest problems %+v", probs)
 	}
 }
@@ -144,7 +146,7 @@ func (r *rig) addManifest(t *testing.T, m map[string]any) {
 func (r *rig) deps() Deps {
 	return Deps{
 		Docker: r.dc, Prom: r.pc, AM: r.ac, Manifests: r.mp, Caddy: r.cp,
-		Log: slog.New(slog.NewTextHandler(r.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		Log: r.log,
 	}
 }
 

@@ -117,14 +117,14 @@ func Load(dir string) (map[string]Manifest, []Problem, error) {
 		}
 		m, reason := loadFile(dir, name)
 		if reason != "" {
-			probs = append(probs, Problem{File: name, Reason: reason})
+			probs = append(probs, Problem{File: printable(name), Reason: reason})
 			continue
 		}
 		out[m.Stack] = m
 		for i, r := range m.Routes {
 			k := routeKey(r)
 			if o, ok := owner[k]; ok {
-				probs = append(probs, Problem{File: name, Reason: fmt.Sprintf("routes[%d] duplicates a route in %s", i, o)})
+				probs = append(probs, Problem{File: printable(name), Reason: fmt.Sprintf("routes[%d] duplicates a route in %s", i, printable(o))})
 				continue
 			}
 			owner[k] = name
@@ -203,7 +203,7 @@ func loadFile(dir, name string) (Manifest, string) {
 	if err := dec.Decode(&m); err != nil {
 		var te *json.UnmarshalTypeError
 		if errors.As(err, &te) && te.Field != "" {
-			return zero, "wrong type for field " + te.Field
+			return zero, "wrong type for field " + fieldPath(te.Field)
 		}
 		if strings.HasPrefix(err.Error(), "json: unknown field") {
 			return zero, "unknown field"
@@ -286,6 +286,39 @@ func secretPath(v any, n *node, prefix string) string {
 		}
 	}
 	return ""
+}
+
+// fieldPath rewrites a decoder field path ("routes.0.static") so that only
+// contract field names and indices remain; a caller-chosen key (a pools
+// entry) and anything under it becomes "<key>".
+func fieldPath(f string) string {
+	segs := strings.Split(f, ".")
+	n := rootNode
+	for i, s := range segs {
+		switch {
+		case n == nil || n.free:
+			segs[i], n = keyPlaceholder, nil
+		case n.fields[s] != nil:
+			n = n.fields[s]
+		case n.items != nil && s != "" && strings.Trim(s, "0123456789") == "":
+			n = n.items
+		default:
+			segs[i], n = keyPlaceholder, nil
+		}
+	}
+	return strings.Join(segs, ".")
+}
+
+// printable replaces every byte outside printable ASCII in a file name with
+// "?", so a name never carries control sequences into output.
+func printable(name string) string {
+	b := []byte(name)
+	for i, c := range b {
+		if c < 0x20 || c > 0x7e {
+			b[i] = '?'
+		}
+	}
+	return string(b)
 }
 
 // exactKeys reports whether every object key is one the contract defines,

@@ -38,7 +38,7 @@ func newRig(t *testing.T) *rig {
 	d, p, l, a := w.Handlers()
 	ds, ps, ls, as := httptest.NewServer(d), httptest.NewServer(p), httptest.NewServer(l), httptest.NewServer(a)
 	t.Cleanup(func() { ds.CloseClientConnections(); ds.Close(); ps.Close(); ls.Close(); as.Close() })
-	dc, err := docker.New("tcp://" + strings.TrimPrefix(ds.URL, "http://"))
+	dc, err := docker.New("tcp://"+strings.TrimPrefix(ds.URL, "http://"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -467,11 +467,11 @@ func TestManifestAndCaddyfile(t *testing.T) {
 	if err := WriteCaddyfile(cf); err != nil {
 		t.Fatal(err)
 	}
-	p := caddyfile.NewPoller(cf, nil)
+	p := caddyfile.NewPoller(cf, nil, nil)
 	if err := p.Reload(); err != nil {
 		t.Fatal(err)
 	}
-	routes, _ := p.Snapshot()
+	routes, _, _ := p.Snapshot()
 	if len(routes) == 0 {
 		t.Fatal("no routes")
 	}

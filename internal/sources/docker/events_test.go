@@ -24,7 +24,7 @@ func fastClient(t *testing.T, h http.Handler) *Client {
 	t.Helper()
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
-	c, err := New("tcp://" + strings.TrimPrefix(srv.URL, "http://"))
+	c, err := New("tcp://"+strings.TrimPrefix(srv.URL, "http://"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,7 +367,7 @@ func TestHealthyStreamResetsBackoff(t *testing.T) {
 }
 
 func TestEventsDownAtStartAndStatus(t *testing.T) {
-	c, err := New("tcp://127.0.0.1:1")
+	c, err := New("tcp://127.0.0.1:1", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

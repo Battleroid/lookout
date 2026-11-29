@@ -67,7 +67,7 @@ func TestRunServesAndStopsCleanly(t *testing.T) {
 	}
 
 	c := context.Background()
-	dc, err := docker.New(env["LOOKOUT_DOCKER_HOST"])
+	dc, err := docker.New(env["LOOKOUT_DOCKER_HOST"], nil)
 	if err != nil {
 		t.Fatal(err)
 	}

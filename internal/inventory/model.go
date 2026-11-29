@@ -79,9 +79,30 @@ type Snapshot struct {
 	// unmanaged containers: everything that belongs to the host overview.
 	HostTargets []MetricTarget `json:"host_targets"`
 	// HostAlerts are alerts no rule placed in a stack.
-	HostAlerts []Alert        `json:"host_alerts"`
-	Unmatched  Unmatched      `json:"unmatched"`
-	Sources    []SourceStatus `json:"sources"`
+	HostAlerts []Alert   `json:"host_alerts"`
+	Unmatched  Unmatched `json:"unmatched"`
+	// ManifestProblems are the manifest files skipped as invalid.
+	ManifestProblems []ManifestProblem `json:"manifest_problems"`
+	// Caddyfile counts what the route source parsed.
+	Caddyfile CaddyfileStats `json:"caddyfile"`
+	Sources   []SourceStatus `json:"sources"`
+}
+
+// ManifestProblem is one skipped manifest file. Reason is the manifest
+// package's fixed message, which names fields, never content; File has its
+// non-printable bytes replaced.
+type ManifestProblem struct {
+	File   string `json:"file"`
+	Reason string `json:"reason"`
+}
+
+// CaddyfileStats are the Caddyfile route counts. Truncated means the current
+// file ends inside an unclosed block and the last good copy is being served.
+type CaddyfileStats struct {
+	Routes     int  `json:"routes"`
+	Skipped    int  `json:"skipped"`
+	Unverified int  `json:"unverified"`
+	Truncated  bool `json:"truncated"`
 }
 
 // Unmatched lists what could not be joined or does not agree, for
@@ -124,12 +145,15 @@ type RouteConflict struct {
 }
 
 // SourceStatus is one source's state. Error is a fixed reason, never raw
-// error text. Since is when the state last changed.
+// error text. Detail is a fixed-format note on a working source, such as
+// Docker's count of containers it could not inspect. Since is when the state
+// last changed.
 type SourceStatus struct {
-	Name  string    `json:"name"`
-	State string    `json:"state"`
-	Error string    `json:"error,omitempty"`
-	Since time.Time `json:"since"`
+	Name   string    `json:"name"`
+	State  string    `json:"state"`
+	Error  string    `json:"error,omitempty"`
+	Detail string    `json:"detail,omitempty"`
+	Since  time.Time `json:"since"`
 }
 
 // Stack is one Compose project, a manifest, or both.
@@ -315,6 +339,7 @@ func (s Snapshot) clone() Snapshot {
 		c.Exposures = slices.Clone(c.Exposures)
 		return c
 	})
+	out.ManifestProblems = slices.Clone(s.ManifestProblems)
 	out.Sources = slices.Clone(s.Sources)
 	return out
 }

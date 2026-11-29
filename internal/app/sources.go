@@ -34,7 +34,7 @@ func NewSources(cfg config.Config, log *slog.Logger) (*Sources, error) {
 	s := &Sources{}
 	d := inventory.Deps{Log: log, ZFSPrefix: sc.ZFSMetricsPrefix}
 	if sc.DockerHost != "" {
-		c, err := docker.New(sc.DockerHost)
+		c, err := docker.New(sc.DockerHost, log)
 		if err != nil {
 			return nil, err
 		}
@@ -47,11 +47,11 @@ func NewSources(cfg config.Config, log *slog.Logger) (*Sources, error) {
 		d.AM = alertmanager.New(sc.Alertmanager, httpx.New(sourceTimeout, 2<<20))
 	}
 	if sc.ManifestDir != "" {
-		s.manifests = manifest.NewPoller(sc.ManifestDir)
+		s.manifests = manifest.NewPoller(sc.ManifestDir, log)
 		d.Manifests = s.manifests
 	}
 	if sc.Caddyfile != "" {
-		s.caddy = caddyfile.NewPoller(sc.Caddyfile, sc.LANOnlySuffixes)
+		s.caddy = caddyfile.NewPoller(sc.Caddyfile, sc.LANOnlySuffixes, log)
 		d.Caddy = s.caddy
 	}
 	s.Inv = inventory.New(d)
@@ -59,14 +59,14 @@ func NewSources(cfg config.Config, log *slog.Logger) (*Sources, error) {
 }
 
 // Prime loads the manifest directory and the Caddyfile once, so the first
-// build sees them. Failures leave the sources empty; the inventory reports
-// them.
+// build sees them. A failed load is logged by its poller, which keeps the
+// fixed reason; the inventory reports it as that source's status.
 func (s *Sources) Prime() {
 	if s.manifests != nil {
-		_ = s.manifests.Reload()
+		_ = s.manifests.Reload() // logged and kept as the poller's status
 	}
 	if s.caddy != nil {
-		_ = s.caddy.Reload()
+		_ = s.caddy.Reload() // logged and kept as the poller's status
 	}
 }
 

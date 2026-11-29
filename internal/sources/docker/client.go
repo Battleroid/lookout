@@ -70,15 +70,19 @@ type Client struct {
 	ev     streamCfg
 }
 
-// New returns a Client for host: unix:///abs/path or tcp://host:port.
-func New(host string) (*Client, error) {
+// New returns a Client for host (unix:///abs/path or tcp://host:port) that
+// logs to log (nil: slog.Default()).
+func New(host string, log *slog.Logger) (*Client, error) {
+	if log == nil {
+		log = slog.Default()
+	}
 	u, err := url.Parse(host)
 	if err != nil {
 		return nil, errors.New("docker: invalid host")
 	}
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Proxy = nil // dialed directly; HTTP(S)_PROXY never carries Docker traffic
-	c := &Client{log: slog.Default(), ev: defaultStreamCfg}
+	c := &Client{log: log, ev: defaultStreamCfg}
 	if u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 		return nil, errors.New("docker: host must not carry userinfo, query or fragment")
 	}

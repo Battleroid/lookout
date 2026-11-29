@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -48,14 +49,16 @@ type AlertSource interface {
 	Alerts(ctx context.Context) ([]alertmanager.Alert, error)
 }
 
-// ManifestSource is a manifest poller.
+// ManifestSource is a manifest poller. Snapshot's string is the fixed reason
+// the source is failing, "" when it works.
 type ManifestSource interface {
-	Snapshot() (map[string]manifest.Manifest, []manifest.Problem)
+	Snapshot() (map[string]manifest.Manifest, []manifest.Problem, string)
 }
 
-// RouteSource is a Caddyfile poller.
+// RouteSource is a Caddyfile poller. Snapshot's string is the fixed reason
+// the source is failing, "" when it works.
 type RouteSource interface {
-	Snapshot() ([]caddyfile.Route, caddyfile.Stats)
+	Snapshot() ([]caddyfile.Route, caddyfile.Stats, string)
 }
 
 // Deps configures an Inventory. A nil source (including a typed nil pointer)
@@ -116,11 +119,12 @@ type Inventory struct {
 	buildMu sync.Mutex // one build at a time
 	in      inputs     // last good data per source; guarded by buildMu
 
-	mu         sync.RWMutex
-	snap       Snapshot
-	status     [nSources]SourceStatus
-	dockerErr  string // last Docker API reason, "" when the last fetch worked
-	streamDown bool
+	mu           sync.RWMutex
+	snap         Snapshot
+	status       [nSources]SourceStatus
+	dockerErr    string // last Docker API reason, "" when the last fetch worked
+	dockerDetail string // the last working fetch's detail, "" if none
+	streamDown   bool
 }
 
 // New returns an Inventory. Nothing is fetched until Run.
@@ -283,22 +287,33 @@ func signal(ch chan struct{}) {
 // deadline, merges the results once all have returned, keeps last good data
 // for any that failed, and publishes a new build. A cancelled parent ctx
 // publishes nothing; a passed deadline is a "timeout" on that source only.
+// When the parent has a deadline, each source's deadline is cut to fall
+// strictly before it, so the build is still published.
 func (i *Inventory) refresh(parent context.Context) {
 	i.buildMu.Lock()
 	defer i.buildMu.Unlock()
 	now := i.d.Clock()
 	var (
-		wg         sync.WaitGroup
-		reasons    [nSources]string
-		containers []docker.Container
-		networks   []docker.Network
-		targets    []prom.Target
-		datasets   prom.Vector
-		alerts     []alertmanager.Alert
+		wg           sync.WaitGroup
+		reasons      [nSources]string
+		containers   []docker.Container
+		networks     []docker.Network
+		notInspected int
+		targets      []prom.Target
+		datasets     prom.Vector
+		alerts       []alertmanager.Alert
 	)
+	budget := time.Duration(-1)
+	if dl, ok := parent.Deadline(); ok {
+		left := time.Until(dl)
+		budget = left - left/10 // a tenth of what is left is kept to publish
+	}
 	// fetch runs f under its own deadline; each goroutine writes only its
 	// own variables and reasons slot.
 	fetch := func(slot int, timeout time.Duration, f func(ctx context.Context) error) {
+		if budget >= 0 && timeout > budget {
+			timeout = budget
+		}
 		wg.Go(func() {
 			ctx, cancel := context.WithTimeout(parent, timeout)
 			defer cancel()
@@ -307,7 +322,7 @@ func (i *Inventory) refresh(parent context.Context) {
 	}
 	if i.d.Docker != nil {
 		fetch(iDocker, i.d.DockerTimeout, func(ctx context.Context) (err error) {
-			containers, networks, err = i.fetchDocker(ctx)
+			containers, networks, notInspected, err = i.fetchDocker(ctx)
 			return err
 		})
 	}
@@ -347,12 +362,14 @@ func (i *Inventory) refresh(parent context.Context) {
 	if i.d.AM != nil && reasons[iAM] == "" {
 		i.in.alerts = alerts
 	}
+	// The pollers keep their own last good copy; their reasons are fixed
+	// strings.
 	if i.d.Manifests != nil {
-		i.in.manifests, _ = i.d.Manifests.Snapshot()
+		i.in.manifests, i.in.problems, reasons[iManifests] = i.d.Manifests.Snapshot()
 	}
 	i.in.caddyEnabled = i.d.Caddy != nil
 	if i.d.Caddy != nil {
-		i.in.routes, _ = i.d.Caddy.Snapshot()
+		i.in.routes, i.in.caddyStats, reasons[iCaddy] = i.d.Caddy.Snapshot()
 	}
 	snap := build(i.in, now)
 
@@ -360,7 +377,10 @@ func (i *Inventory) refresh(parent context.Context) {
 	defer i.mu.Unlock()
 	i.snap = snap
 	if i.d.Docker != nil {
-		i.dockerErr = reasons[iDocker]
+		i.dockerErr, i.dockerDetail = reasons[iDocker], ""
+		if reasons[iDocker] == "" && notInspected > 0 {
+			i.dockerDetail = plural(notInspected, "container") + " not inspected"
+		}
 		i.setDockerStatus()
 	}
 	for _, n := range []int{iProm, iDatasets, iAM, iManifests, iCaddy} {
@@ -372,30 +392,58 @@ func (i *Inventory) refresh(parent context.Context) {
 
 var errInconsistent = errors.New("inventory: every listed container vanished on inspect")
 
-func (i *Inventory) fetchDocker(ctx context.Context) ([]docker.Container, []docker.Network, error) {
+// fetchDocker lists and inspects every container. A container whose inspect
+// fails (other than "not found") is kept from its list row and counted, so
+// one bad container never hides the rest; a failed list or networks call, or
+// a passed deadline, fails the whole fetch.
+func (i *Inventory) fetchDocker(ctx context.Context) ([]docker.Container, []docker.Network, int, error) {
 	list, err := i.d.Docker.Containers(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	cs := make([]docker.Container, 0, len(list))
+	failed := 0
 	for _, s := range list {
 		c, err := i.d.Docker.Inspect(ctx, s.ID)
 		switch {
 		case errors.Is(err, docker.ErrNotFound):
 			continue // removed between list and inspect
+		case err != nil && ctx.Err() != nil:
+			return nil, nil, 0, err
 		case err != nil:
-			return nil, nil, err
+			failed++
+			c = fromSummary(s)
 		}
 		cs = append(cs, c)
 	}
 	if len(list) > 0 && len(cs) == 0 {
-		return nil, nil, errInconsistent
+		return nil, nil, 0, errInconsistent
 	}
 	ns, err := i.d.Docker.Networks(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
-	return cs, ns, nil
+	return cs, ns, failed, nil
+}
+
+// fromSummary is the container as far as its list row tells: the client has
+// already cleaned the image reference and filtered the labels.
+func fromSummary(s docker.ContainerSummary) docker.Container {
+	c := docker.Container{
+		ID: s.ID, Image: s.Image, ImageID: s.ImageID, State: s.State,
+		Project: s.Project, Service: s.Service, Labels: s.Labels,
+	}
+	if len(s.Names) > 0 {
+		c.Name = s.Names[0]
+	}
+	return c
+}
+
+func plural(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
+	}
+	return strconv.Itoa(n) + " " + noun + "s"
 }
 
 // reason maps an error to a fixed reason; "" for nil.
@@ -425,6 +473,7 @@ func (i *Inventory) setDockerStatus() {
 		r = reasonStream
 	}
 	i.setStatus(iDocker, r)
+	i.status[iDocker].Detail = i.dockerDetail
 }
 
 // setStatus records a source's reason ("" for ok). Since moves only when the

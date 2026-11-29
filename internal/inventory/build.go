@@ -3,6 +3,7 @@ package inventory
 import (
 	"cmp"
 	"net"
+	"net/url"
 	"path"
 	"reflect"
 	"slices"
@@ -24,7 +25,9 @@ type inputs struct {
 	datasets     []prom.Sample // the dataset-usage instant query
 	alerts       []alertmanager.Alert
 	manifests    map[string]manifest.Manifest
+	problems     []manifest.Problem
 	routes       []caddyfile.Route
+	caddyStats   caddyfile.Stats
 	caddyEnabled bool // whether manifest routes can be checked against the Caddyfile
 }
 
@@ -56,6 +59,11 @@ func build(in inputs, now time.Time) Snapshot {
 		usage: newDatasetUsage(in.datasets),
 	}
 	b.snap.BuiltAt = now
+	for _, p := range in.problems {
+		b.snap.ManifestProblems = append(b.snap.ManifestProblems, ManifestProblem{File: p.File, Reason: p.Reason})
+	}
+	st := in.caddyStats
+	b.snap.Caddyfile = CaddyfileStats{Routes: st.Routes, Skipped: st.Skipped, Unverified: st.Unverified, Truncated: st.Truncated}
 	for i := range in.containers {
 		b.byName[in.containers[i].Name] = &in.containers[i]
 	}
@@ -498,9 +506,37 @@ func maskLabels(in map[string]string) map[string]string {
 		if rest, ok := strings.CutPrefix(k, "container_label_"); ok {
 			v = docker.CleanLabelValue(dockerLabelKey(rest), v)
 		}
+		if k == "instance" {
+			v = scrubInstance(v)
+		}
 		out[k] = v
 	}
 	return out
+}
+
+// scrubInstance removes userinfo, query and fragment from an instance label,
+// which can be a probed URL (blackbox). A URL that does not parse becomes
+// "[url]".
+func scrubInstance(v string) string {
+	if strings.Contains(v, "://") {
+		u, err := url.Parse(v)
+		if err != nil {
+			return "[url]"
+		}
+		u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, "", false, "", ""
+		return u.String()
+	}
+	if j := strings.IndexAny(v, "?#"); j >= 0 {
+		v = v[:j]
+	}
+	host, rest, hasPath := strings.Cut(v, "/")
+	if j := strings.LastIndex(host, "@"); j >= 0 {
+		v = host[j+1:]
+		if hasPath {
+			v += "/" + rest
+		}
+	}
+	return v
 }
 
 // dockerLabelKey maps a Prometheus-sanitized label name back to a Docker key

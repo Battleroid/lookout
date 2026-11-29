@@ -397,7 +397,7 @@ func TestValidHostPortSchemaParity(t *testing.T) {
 func TestPollerConcurrent(t *testing.T) {
 	dir := t.TempDir()
 	write(t, dir, "a.json", `{"version":1,"stack":"a","pools":{"k":"v"}}`)
-	p := NewPoller(dir)
+	p := NewPoller(dir, nil)
 	var wg sync.WaitGroup
 	for i := 0; i < 4; i++ {
 		wg.Add(2)
@@ -410,7 +410,7 @@ func TestPollerConcurrent(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for j := 0; j < 50; j++ {
-				ms, _ := p.Snapshot()
+				ms, _, _ := p.Snapshot()
 				for _, m := range ms {
 					m.Pools["k"] = "x"
 				}
@@ -418,4 +418,32 @@ func TestPollerConcurrent(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+// A type error inside pools names the map key in Go's error; the reason must
+// not echo it.
+func TestTypeErrorHidesFreeKeys(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "a.json", `{"version":1,"stack":"a","pools":{"zzUniqueKey":1}}`)
+	write(t, dir, "b.json", `{"version":1,"stack":"b","routes":[{"fqdn":"b.example.com","exposure":"public","static":"yes"}]}`)
+	_, probs, _ := Load(dir)
+	if len(probs) != 2 {
+		t.Fatalf("probs=%v", probs)
+	}
+	if probs[0].Reason != "wrong type for field pools.<key>" {
+		t.Errorf("pools reason = %q", probs[0].Reason)
+	}
+	if probs[1].Reason != "wrong type for field routes.0.static" {
+		t.Errorf("routes reason = %q", probs[1].Reason)
+	}
+}
+
+// File names come from the directory listing; control bytes never pass on.
+func TestProblemFileNameIsPrintable(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "bad\x1b[31m\n.json", `{`)
+	_, probs, _ := Load(dir)
+	if len(probs) != 1 || probs[0].File != "bad?[31m?.json" {
+		t.Fatalf("probs=%q", probs)
+	}
 }

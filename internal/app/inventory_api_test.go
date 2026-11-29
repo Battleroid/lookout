@@ -65,7 +65,7 @@ func TestStacksAPI(t *testing.T) {
 	if code, body := get("/api/stacks/shop"); code != 200 || !strings.Contains(body, `"name":"shop"`) {
 		t.Errorf("shop: %d %s", code, body)
 	}
-	for _, p := range []string{"/api/stacks/nope", "/api/stacks/Shop", "/api/stacks/-x", "/api/stacks/" + strings.Repeat("a", 64)} {
+	for _, p := range []string{"/api/stacks/nope", "/api/stacks/Shop", "/api/stacks/-x", "/api/stacks/" + strings.Repeat("a", 256)} {
 		if code, _ := get(p); code != 404 {
 			t.Errorf("%s: %d, want 404", p, code)
 		}
@@ -87,8 +87,10 @@ func TestSourcesAPI(t *testing.T) {
 		t.Fatalf("%d %s", code, body)
 	}
 	var v struct {
-		Sources   []struct{ Name, State string }
-		Unmatched map[string]int
+		Sources          []struct{ Name, State string }
+		Unmatched        map[string]int
+		ManifestProblems []struct{ File, Reason string } `json:"manifest_problems"`
+		Caddyfile        struct{ Routes int }
 	}
 	if err := json.Unmarshal([]byte(body), &v); err != nil {
 		t.Fatal(err)
@@ -97,8 +99,11 @@ func TestSourcesAPI(t *testing.T) {
 	for _, s := range v.Sources {
 		states[s.Name] = s.State
 	}
-	if states["docker"] != "ok" || states["prometheus"] != "ok" || len(v.Unmatched) != 3 {
+	if states["docker"] != "ok" || states["prometheus"] != "ok" || states["manifests"] != "ok" || states["caddyfile"] != "ok" || len(v.Unmatched) != 3 {
 		t.Errorf("sources = %v, unmatched = %v", states, v.Unmatched)
+	}
+	if v.ManifestProblems == nil || len(v.ManifestProblems) != 0 || v.Caddyfile.Routes == 0 {
+		t.Errorf("problems = %v, caddyfile = %+v\n%s", v.ManifestProblems, v.Caddyfile, body)
 	}
 }
 
@@ -114,6 +119,10 @@ func TestStacksAPILoading(t *testing.T) {
 
 func TestStacksAPINoSecrets(t *testing.T) {
 	_, get := apiServer(t)
+	// Positive control: the planted container is really there.
+	if code, body := get("/api/stacks/shop"); code != 200 || !strings.Contains(body, "DB_PASSWORD") || !strings.Contains(body, "shop-api") {
+		t.Fatalf("shop lacks the planted container; the test proves nothing: %d %s", code, body)
+	}
 	for _, p := range []string{"/api/stacks/shop", "/api/stacks", "/api/sources", "/"} {
 		_, body := get(p)
 		for _, secret := range []string{"hunter2", "fakehash", "not-a-real-token"} {
