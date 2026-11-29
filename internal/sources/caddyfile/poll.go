@@ -1,6 +1,7 @@
 package caddyfile
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -25,6 +26,8 @@ type Poller struct {
 	suffixes []string
 	interval time.Duration
 
+	reloadMu sync.Mutex // serializes Reload end to end
+
 	mu     sync.RWMutex
 	routes []Route
 	stats  Stats
@@ -36,20 +39,30 @@ func NewPoller(path string, lanSuffixes []string) *Poller {
 	return &Poller{path: path, suffixes: lanSuffixes, interval: PollInterval}
 }
 
-// Reload reads the file now. On error the last good snapshot is kept and the
-// failed state is fingerprinted, so Run does not retry until it changes.
+// Reload reads the file now. A failed read, a truncated parse (an unclosed
+// heredoc or handle), or a parse with no routes when the last good copy had
+// some all keep that copy and return an error. The fingerprint is stored only
+// on success, so Run retries a failure on its next tick.
 func (p *Poller) Reload() error {
+	p.reloadMu.Lock()
+	defer p.reloadMu.Unlock()
 	fp := p.fingerprint()
 	routes, stats, err := p.read()
-	if err == nil && (stats.Skipped > 0 || stats.Unverified > 0) {
-		slog.Warn("caddyfile routes skipped or unverified", "skipped", stats.Skipped, "unverified", stats.Unverified)
+	if err == nil && stats.Truncated {
+		err = errors.New("file truncated by an unclosed block")
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.fp = fp
+	if err == nil && len(routes) == 0 && len(p.routes) > 0 {
+		err = errors.New("no routes found")
+	}
 	if err != nil {
 		return err
 	}
+	if stats.Skipped > 0 || stats.Unverified > 0 {
+		slog.Warn("caddyfile routes skipped or unverified", "skipped", stats.Skipped, "unverified", stats.Unverified)
+	}
+	p.fp = fp
 	p.routes, p.stats = routes, stats
 	return nil
 }
@@ -71,7 +84,14 @@ func (p *Poller) read() ([]Route, Stats, error) {
 	if fi.Size() > MaxFileBytes {
 		return nil, Stats{}, errors.New("file exceeds 4 MiB")
 	}
-	routes, stats := Parse(io.LimitReader(f, MaxFileBytes), p.suffixes)
+	data, err := io.ReadAll(io.LimitReader(f, MaxFileBytes+1))
+	if err != nil {
+		return nil, Stats{}, errors.New("cannot read file")
+	}
+	if len(data) > MaxFileBytes {
+		return nil, Stats{}, errors.New("file exceeds 4 MiB")
+	}
+	routes, stats := Parse(bytes.NewReader(data), p.suffixes)
 	return routes, stats, nil
 }
 

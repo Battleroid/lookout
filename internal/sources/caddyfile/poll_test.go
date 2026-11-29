@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -28,7 +29,7 @@ func waitFor(t *testing.T, cond func() bool) {
 	t.Fatal("condition not met")
 }
 
-const oneRoute = "\t# a: h.example.com -> a:1\n\thandle @m {\n\t\treverse_proxy a:1\n\t}\n"
+const oneRoute = "\t# a: h.example.com -> a:1\n\t@m {\n\t\thost h.example.com\n\t}\n\thandle @m {\n\t\treverse_proxy a:1\n\t}\n"
 
 func TestPollerReloadAndDeepCopy(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "Caddyfile")
@@ -112,4 +113,66 @@ func TestPollerRefusesNonRegularAndOversize(t *testing.T) {
 	if err := NewPoller(big, nil).Reload(); err == nil {
 		t.Fatal("oversize accepted")
 	}
+}
+
+func TestPollerRefusesFIFO(t *testing.T) {
+	fifo := filepath.Join(t.TempDir(), "fifo")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- NewPoller(fifo, nil).Reload() }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("fifo accepted")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Reload hung on a fifo")
+	}
+}
+
+func TestPollerTruncatedKeepsLastGood(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "Caddyfile")
+	writeCF(t, path, oneRoute)
+	p := NewPoller(path, nil)
+	if err := p.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	writeCF(t, path, oneRoute+"(x) {\n\trespond <<EOT\n\t# b: b.example.com -> b:1\n")
+	if err := p.Reload(); err == nil {
+		t.Fatal("truncated parse accepted")
+	}
+	if rs, _ := p.Snapshot(); len(rs) != 1 || rs[0].Stack != "a" {
+		t.Fatalf("last good lost: %+v", rs)
+	}
+}
+
+func TestPollerEmptyParseKeepsLastGood(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "Caddyfile")
+	writeCF(t, path, oneRoute)
+	p := NewPoller(path, nil)
+	if err := p.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	writeCF(t, path, "# nothing here\n")
+	if err := p.Reload(); err == nil {
+		t.Fatal("empty parse accepted over a good copy")
+	}
+	if rs, _ := p.Snapshot(); len(rs) != 1 {
+		t.Fatal("last good lost")
+	}
+}
+
+func TestPollerRetriesAfterFailure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "Caddyfile")
+	p := NewPoller(path, nil)
+	p.interval = 10 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { p.Run(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+	time.Sleep(50 * time.Millisecond) // file absent: first loads fail
+	writeCF(t, path, oneRoute)
+	waitFor(t, func() bool { rs, _ := p.Snapshot(); return len(rs) == 1 })
 }

@@ -122,7 +122,7 @@ func TestParseRouteWithoutHandleIsUnverified(t *testing.T) {
 
 func TestParseQuotedAndHeredocBraces(t *testing.T) {
 	in := "(x) {\n\trespond \"}}}\" 200\n\trespond <<EOT\n\t\t}}}\n\t\t# shop: ghost.example.com -> g:1\n\t\tEOT 200\n}\n" +
-		"\t# a: h.example.com -> a:1\n\thandle @m {\n\t\treverse_proxy a:1\n\t}\n"
+		"\t# a: h.example.com -> a:1\n\t@m {\n\t\thost h.example.com\n\t}\n\thandle @m {\n\t\treverse_proxy a:1\n\t}\n"
 	rs, st := Parse(strings.NewReader(in), nil)
 	if len(rs) != 1 || !rs[0].Verified || st.Skipped != 0 {
 		t.Fatalf("%+v %+v", rs, st)
@@ -154,5 +154,141 @@ func TestParseMangledVariants(t *testing.T) {
 		if len(rs) != 0 || st.Skipped != 1 {
 			t.Errorf("%q: %+v %+v", l, rs, st)
 		}
+	}
+}
+
+func route(name, host, path, comment, handle string) string {
+	m := "\t@" + name + " {\n\t\thost " + host + "\n"
+	if path != "" {
+		m += "\t\tpath " + path + " " + path + "/*\n"
+	}
+	return "\t# " + comment + "\n" + m + "\t}\n\thandle @" + name + " {\n\t\t" + handle + "\n\t}\n"
+}
+
+func TestParseMangledZoneHeaderIsUnknownNotLAN(t *testing.T) {
+	in := "# ---- internal.example.com (sub-zone of example.com; LAN only)\n" +
+		route("a", "a.example.com", "", "a: a.example.com -> a:1", "reverse_proxy a:1") +
+		"# ---- other.example.com (default\n" +
+		route("b", "b.example.com", "", "b: b.example.com -> b:1", "reverse_proxy b:1") +
+		route("c", "c.example.com", "", "c: c.example.com -> c:1 [basic auth: true]", "reverse_proxy c:1") +
+		"# ---- ok.example.com (default)\n" +
+		route("d", "d.example.com", "", "d: d.example.com -> d:1", "reverse_proxy d:1")
+	rs, st := Parse(strings.NewReader(in), nil)
+	m := byKey(rs)
+	if m["a.example.com"].Exposure != LANOnly {
+		t.Errorf("a: %+v", m["a.example.com"])
+	}
+	if b := m["b.example.com"]; b.Exposure != ExposureUnknown || b.Verified {
+		t.Errorf("b: %+v", b)
+	}
+	if c := m["c.example.com"]; c.Exposure != BasicAuth || c.Verified {
+		t.Errorf("c: %+v", c)
+	}
+	if d := m["d.example.com"]; d.Exposure != Public || !d.Verified {
+		t.Errorf("d: %+v", d)
+	}
+	if st.Skipped != 1 {
+		t.Errorf("%+v", st)
+	}
+}
+
+func TestParseLANOnlyCaseInsensitive(t *testing.T) {
+	in := "# ---- x.example.com (sub-zone of example.com; Lan Only)\n" +
+		route("a", "a.example.com", "", "a: a.example.com -> a:1", "reverse_proxy a:1")
+	rs, _ := Parse(strings.NewReader(in), nil)
+	if rs[0].Exposure != LANOnly {
+		t.Fatalf("%+v", rs[0])
+	}
+}
+
+func TestParseSuffixBoundaryAndCase(t *testing.T) {
+	in := route("a", "notexample.com", "", "a: notexample.com -> a:1", "reverse_proxy a:1") +
+		route("b", "B.Example.COM", "", "b: B.Example.COM -> b:1", "reverse_proxy b:1") +
+		route("c", "example.com", "", "c: example.com -> c:1", "reverse_proxy c:1")
+	rs, _ := Parse(strings.NewReader(in), []string{".EXAMPLE.com"})
+	m := byKey(rs)
+	if m["notexample.com"].Exposure != Public {
+		t.Errorf("notexample.com: %+v", m["notexample.com"])
+	}
+	if m["B.Example.COM"].Exposure != LANOnly || m["example.com"].Exposure != LANOnly {
+		t.Errorf("%+v", rs)
+	}
+}
+
+func TestParseStalePendingDoesNotPairWithUnrelatedHandle(t *testing.T) {
+	in := "\t# a: a.example.com -> a:1\n" +
+		"\thandle {\n\t\treverse_proxy a:1\n\t}\n" +
+		"\thandle @other {\n\t\treverse_proxy a:1\n\t}\n"
+	rs, st := Parse(strings.NewReader(in), nil)
+	if len(rs) != 1 || rs[0].Verified || st.Unverified != 1 {
+		t.Fatalf("%+v %+v", rs, st)
+	}
+	// And across a zone header.
+	in = "\t# a: a.example.com -> a:1\n# ---- z.example.com (default)\n" +
+		"\t@m {\n\t\thost a.example.com\n\t}\n\thandle @m {\n\t\treverse_proxy a:1\n\t}\n"
+	rs, _ = Parse(strings.NewReader(in), nil)
+	if rs[0].Verified {
+		t.Fatalf("%+v", rs)
+	}
+}
+
+func TestParseMatcherMustAgreeWithComment(t *testing.T) {
+	cases := []struct {
+		name, in string
+		ok       bool
+	}{
+		{"host mismatch", route("m", "other.example.com", "", "a: a.example.com -> a:1", "reverse_proxy a:1"), false},
+		{"host case", route("m", "A.example.com", "", "a: a.example.com -> a:1", "reverse_proxy a:1"), true},
+		{"path present", route("m", "a.example.com", "/ws", "a: a.example.com/ws -> a:1", "reverse_proxy a:1"), true},
+		{"path missing", route("m", "a.example.com", "", "a: a.example.com/ws -> a:1", "reverse_proxy a:1"), false},
+		{"path other", route("m", "a.example.com", "/x", "a: a.example.com/ws -> a:1", "reverse_proxy a:1"), false},
+		{"no matcher", "\t# a: a.example.com -> a:1\n\thandle @m {\n\t\treverse_proxy a:1\n\t}\n", false},
+	}
+	for _, c := range cases {
+		rs, _ := Parse(strings.NewReader(c.in), nil)
+		if len(rs) != 1 || rs[0].Verified != c.ok {
+			t.Errorf("%s: %+v", c.name, rs)
+		}
+	}
+}
+
+func TestParseUnclosedHandleSwallowsAreCounted(t *testing.T) {
+	in := "\t# a: a.example.com -> a:1\n\t@m {\n\t\thost a.example.com\n\t}\n\thandle @m {\n\t\treverse_proxy a:1\n" +
+		"\t# b: b.example.com -> b:1\n\t# c: c.example.com -> c:1 [lan-only]\n"
+	rs, st := Parse(strings.NewReader(in), nil)
+	if len(rs) != 1 || rs[0].Verified || st.Skipped != 2 || !st.Truncated {
+		t.Fatalf("%+v %+v", rs, st)
+	}
+}
+
+func TestParseZoneHeaderClosesOpenHandle(t *testing.T) {
+	in := "\t# a: a.example.com -> a:1\n\t@m {\n\t\thost a.example.com\n\t}\n\thandle @m {\n\t\treverse_proxy a:1\n" +
+		"# ---- z.example.com (default)\n" +
+		route("n", "b.example.com", "", "b: b.example.com -> b:1", "reverse_proxy b:1")
+	rs, st := Parse(strings.NewReader(in), nil)
+	if len(rs) != 2 || rs[0].Verified || !rs[1].Verified || st.Truncated {
+		t.Fatalf("%+v %+v", rs, st)
+	}
+}
+
+func TestParseUnclosedHeredocIsTruncated(t *testing.T) {
+	in := route("m", "a.example.com", "", "a: a.example.com -> a:1", "reverse_proxy a:1") +
+		"(x) {\n\trespond <<EOT\n\t# b: b.example.com -> b:1\n\t# c: c.example.com -> c:1 [bad]\n\tplain\n"
+	rs, st := Parse(strings.NewReader(in), nil)
+	if len(rs) != 1 || !st.Truncated || st.Skipped != 2 {
+		t.Fatalf("%+v %+v", rs, st)
+	}
+}
+
+func TestParseMultipleUpstreamsAndHandleComment(t *testing.T) {
+	in := route("m", "a.example.com", "", "a: a.example.com -> a:1", "reverse_proxy a:1 b:2")
+	rs, _ := Parse(strings.NewReader(in), nil)
+	if rs[0].Verified {
+		t.Errorf("multi upstream verified: %+v", rs[0])
+	}
+	in = "\t# a: a.example.com -> a:1\n\t@m {\n\t\thost a.example.com\n\t}\n\thandle @m { # generated\n\t\treverse_proxy a:1\n\t}\n"
+	rs, _ = Parse(strings.NewReader(in), nil)
+	if !rs[0].Verified {
+		t.Errorf("trailing comment on handle: %+v", rs[0])
 	}
 }
