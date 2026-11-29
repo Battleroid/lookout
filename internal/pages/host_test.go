@@ -1,8 +1,10 @@
 package pages_test
 
 import (
+	"log/slog"
 	"math"
 	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"strings"
 	"testing"
@@ -12,6 +14,7 @@ import (
 	"github.com/Battleroid/lookout/internal/pages"
 	"github.com/Battleroid/lookout/internal/readings"
 	"github.com/Battleroid/lookout/internal/testutil"
+	"github.com/Battleroid/lookout/internal/web"
 )
 
 func fp(v float64) *float64 { return &v }
@@ -152,6 +155,95 @@ func TestHostViewNotices(t *testing.T) {
 	}
 }
 
+// renderHost renders the host page for hp, as the handler would.
+func renderHost(t *testing.T, hp pages.HostPage) string {
+	t.Helper()
+	assets, err := web.NewAssets()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rd, err := web.NewRenderer(assets, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	rd.Page(rec, httptest.NewRequest(http.MethodGet, "/", nil), http.StatusOK, "pages/host", web.View{Path: "/", Data: hp})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("render: %d %s", rec.Code, rec.Body.String())
+	}
+	return rec.Body.String()
+}
+
+// A pool's badge follows Healthy alone, with the health label as its text
+// when there is one. A pool with unknown usage draws no bar.
+func TestHostPagePools(t *testing.T) {
+	r := readings.Readings{Host: readings.Host{Pools: []readings.Pool{
+		{Name: "fast", Health: "ONLINE", Healthy: true, Size: fp(1000), Allocated: fp(250)},
+		{Name: "nolabel", Healthy: true, Size: fp(1000), Allocated: fp(500)},
+		{Name: "nosample"},
+		{Name: "degraded", Health: "DEGRADED", Size: fp(1000), Allocated: fp(100)},
+	}}}
+	hp := pages.HostView(inventory.Snapshot{BuiltAt: time.Now()}, r)
+	for i, want := range []string{"online", "healthy", "unhealthy", "degraded"} {
+		if got := hp.Pools[i].Health; got != want {
+			t.Errorf("%s health text = %q, want %q", hp.Pools[i].Name, got, want)
+		}
+	}
+	body := renderHost(t, hp)
+	pools := map[string]string{}
+	for _, part := range strings.Split(body, `<div class="pb-storage pb-storage--compact"`)[1:] {
+		name := regexp.MustCompile(`pb-storage__name">([^<]*)<`).FindStringSubmatch(part)
+		if name == nil {
+			t.Fatalf("pool without a name: %s", part)
+		}
+		pools[name[1]] = part
+	}
+	for name, status := range map[string]string{"fast": "ok", "nolabel": "ok", "nosample": "down", "degraded": "down"} {
+		if !strings.Contains(pools[name], `<span class="pb-badge" data-status="`+status+`">`) {
+			t.Errorf("%s: badge is not %s: %s", name, status, pools[name])
+		}
+	}
+	// The kit's data-storage hook needs a bar, so a bar-less pool has no hook.
+	if p := pools["nosample"]; strings.Contains(p, "pb-storage__bar") || strings.HasPrefix(p, " data-storage") || !strings.Contains(p, "—") {
+		t.Errorf("pool with unknown usage: %s", p)
+	}
+	if p := pools["fast"]; !strings.Contains(p, "pb-storage__bar") || !strings.HasPrefix(p, " data-storage>") {
+		t.Errorf("pool with usage has no bar or hook: %s", p)
+	}
+}
+
+// Docker down and Prometheus unreachable are two outages: two notices, and
+// the sources notice names Docker alone.
+func TestHostPageDockerAndPromDown(t *testing.T) {
+	snap := inventory.Snapshot{BuiltAt: time.Now(), Sources: []inventory.SourceStatus{
+		{Name: inventory.NameDocker, State: inventory.StateDown, Error: "unreachable"},
+		{Name: inventory.NamePrometheus, State: inventory.StateDown, Error: "unreachable"},
+		{Name: inventory.NameDatasets, State: inventory.StateDown, Error: "unreachable"},
+	}}
+	body := renderHost(t, pages.HostView(snap, readings.Readings{Problems: []string{"host metrics unavailable"}}))
+	if got := noticeTitles(t, body); len(got) != 2 || got[0] != "Some sources are down." || got[1] != "Metrics unavailable" {
+		t.Errorf("notices = %q, want the sources and metrics notices", got)
+	}
+	if !strings.Contains(body, "docker: unreachable") || strings.Contains(body, "prometheus: unreachable") || strings.Contains(body, "prometheus_datasets: unreachable") {
+		t.Errorf("sources notice lists the wrong sources")
+	}
+}
+
+// With Docker down and nothing listed, the host page says Docker is
+// unreachable, not that there are no stacks yet.
+func TestHostPageDockerDownEmpty(t *testing.T) {
+	snap := inventory.Snapshot{BuiltAt: time.Now(), Sources: []inventory.SourceStatus{{Name: inventory.NameDocker, State: inventory.StateDown, Error: "unreachable"}}}
+	body := get(newRouter(t, snap, true), "/").Body.String()
+	if !strings.Contains(body, "Docker is unreachable") || strings.Contains(body, "No stacks yet") {
+		t.Errorf("docker down, no stacks: wrong empty state")
+	}
+	snap.Sources = nil
+	body = get(newRouter(t, snap, true), "/").Body.String()
+	if strings.Contains(body, "Docker is unreachable") || !strings.Contains(body, "No stacks yet") {
+		t.Errorf("docker up, no stacks: wrong empty state")
+	}
+}
+
 // hostServer starts the app on the fake world and waits for the first build.
 func hostServer(t *testing.T, opts ...testutil.Option) (*testutil.Server, *http.Client) {
 	t.Helper()
@@ -187,6 +279,14 @@ func TestHostPageRenders(t *testing.T) {
 	}
 	if strings.Contains(body, "DiskSpaceLow") {
 		t.Errorf("silenced alert shown")
+	}
+	// The kit sorts by the number a cell starts with, which misorders mixed
+	// units ("900 MiB" above "1.5 GiB"): Memory is not sortable, CPU is.
+	if !strings.Contains(body, "<th>Memory</th>") || strings.Contains(body, `pb-th-sort">Memory<`) {
+		t.Errorf("memory column is sortable")
+	}
+	if !strings.Contains(body, `<button type="button" class="pb-th-sort">CPU</button>`) {
+		t.Errorf("cpu column is not sortable")
 	}
 	if strings.Contains(body, "Metrics unavailable") || strings.Contains(body, "not configured") {
 		t.Errorf("metrics notice with metrics up")

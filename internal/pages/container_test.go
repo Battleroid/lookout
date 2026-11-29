@@ -56,7 +56,7 @@ func TestContainerView(t *testing.T) {
 	if len(cp.Labels) != 2 || cp.Labels[0][0] != "com.docker.compose.service" || cp.Labels[1][0] != "org.opencontainers.image.version" {
 		t.Errorf("labels = %v", cp.Labels)
 	}
-	if len(cp.Mounts) != 2 || cp.Mounts[0].Destination != "/cfg" || cp.Mounts[1].Kind != "tmpfs" {
+	if len(cp.Mounts) != 2 || cp.Mounts[0].Destination != "/cfg" || cp.Mounts[1].Type != "tmpfs" {
 		t.Errorf("mounts = %+v", cp.Mounts)
 	}
 	if len(cp.Depends) != 2 || cp.Depends[0] != (pages.Dependency{Service: "db", Container: "shop-db"}) || cp.Depends[1] != (pages.Dependency{Service: "cache"}) {

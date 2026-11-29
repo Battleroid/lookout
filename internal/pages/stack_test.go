@@ -313,11 +313,13 @@ func TestStackPageNoSecrets(t *testing.T) {
 // escaped on every page that shows it.
 func TestPagesEscapeText(t *testing.T) {
 	const evil = "<script>x</script>"
+	const evilAttr = `img"><script>y</script>` // breaks out of an attribute unless escaped
 	snap := inventory.Snapshot{
 		BuiltAt: time.Now(),
 		HostAlerts: []inventory.Alert{{Name: evil, Severity: "warning", State: "active",
 			Annotations: map[string]string{"summary": evil}}},
 		Stacks: []inventory.Stack{{Name: "shop", Description: evil, Health: "ok",
+			Containers: []inventory.Container{{Name: "shop-api", State: "running", Image: evilAttr}},
 			Alerts: []inventory.Alert{{Name: evil, Severity: "critical", State: "active",
 				Annotations: map[string]string{"summary": evil}}}}},
 	}
@@ -333,6 +335,16 @@ func TestPagesEscapeText(t *testing.T) {
 	}
 	if body := get(rt, "/stacks/shop").Body.String(); strings.Count(body, "&lt;script&gt;") < 2 {
 		t.Errorf("stack page: description and alert not both shown escaped")
+	}
+	// The image name sits in the midtrunc's title attribute, too.
+	for _, p := range []string{"/stacks/shop", "/stacks/shop/c/shop-api"} {
+		body := get(rt, p).Body.String()
+		if strings.Contains(body, `"><script>y`) || strings.Contains(body, "<script>y") {
+			t.Errorf("%s: image name breaks out of its attribute", p)
+		}
+		if !strings.Contains(body, `title="img&#34;&gt;&lt;script&gt;y&lt;/script&gt;"`) {
+			t.Errorf("%s: no escaped image title", p)
+		}
 	}
 }
 
@@ -428,16 +440,17 @@ func TestNetworkRows(t *testing.T) {
 	if len(sp.Networks) != 2 || sp.Networks[0].Name != "shop_default" || sp.Networks[1].Name != "proxy" {
 		t.Fatalf("networks = %+v", sp.Networks)
 	}
-	if len(sp.Networks[0].External) != 0 {
-		t.Errorf("own network external = %+v", sp.Networks[0].External)
+	proxy := sp.Networks[1]
+	var own []string
+	for _, m := range proxy.Members {
+		if proxy.Own(m) {
+			own = append(own, m.Container)
+		}
 	}
-	ext := sp.Networks[1].External
-	if len(ext) != 2 || ext[0].Container != "wiki-web" || ext[1].Container != "loose-one" || ext[1].Stack != "" {
-		t.Errorf("external = %+v", ext)
+	if len(proxy.Members) != 3 || strings.Join(own, ",") != "shop-api" {
+		t.Errorf("proxy members %+v, own %v", proxy.Members, own)
 	}
-	if !sp.Networks[1].Own(inventory.NetMember{Container: "shop-api", Stack: "shop"}) || sp.Networks[1].Own(ext[1]) {
-		t.Errorf("Own is wrong")
-	}
+
 }
 
 func TestStorageRows(t *testing.T) {
@@ -450,7 +463,7 @@ func TestStorageRows(t *testing.T) {
 		t.Fatalf("storage = %d rows", len(sp.Storage))
 	}
 	db := sp.Storage[0]
-	if db.Kind != "dataset" || db.Quota == nil || *db.Quota != 500 || db.UsedPct == nil || *db.UsedPct != 50 || *db.Used != 250 {
+	if db.Quota == nil || *db.Quota != 500 || db.UsedPct == nil || *db.UsedPct != 50 || *db.Used != 250 {
 		t.Errorf("db (reading quota beats the manifest's 1000, reading used beats 100) = %+v", db)
 	}
 	// Without a reading the manifest quota and the mount's used bytes apply.
@@ -464,19 +477,19 @@ func TestStorageRows(t *testing.T) {
 		t.Errorf("clamp: %v", p)
 	}
 	cfg := sp.Storage[1]
-	if cfg.Kind != "dataset" || cfg.Quota != nil || cfg.UsedPct != nil {
+	if cfg.Dataset == "" || cfg.Quota != nil || cfg.UsedPct != nil {
 		t.Errorf("no quota: %+v", cfg)
 	}
-	if k := sp.Storage[2].Kind; k != "bind" {
-		t.Errorf("bind kind = %q", k)
+	if b := sp.Storage[2]; b.Dataset != "" || b.Quota != nil || b.Used != nil {
+		t.Errorf("bind = %+v", b)
 	}
-	if v := sp.Storage[3]; v.Kind != "volume" || v.Dataset != "" || v.Quota != nil {
+	if v := sp.Storage[3]; v.Type != "volume" || v.Dataset != "" || v.Quota != nil {
 		t.Errorf("volume = %+v", v)
 	}
-	if k := sp.Storage[4].Kind; k != "tmpfs" {
-		t.Errorf("tmpfs kind = %q", k)
+	if m := sp.Storage[4]; m.Type != "tmpfs" || m.Mode() != "rw" {
+		t.Errorf("tmpfs = %+v", m)
 	}
-	if d := sp.Storage[5]; d.Kind != "data" || d.Quota != nil || d.Used != nil {
+	if d := sp.Storage[5]; !d.DataMount || d.Mode() != "ro" || d.Quota != nil || d.Used != nil {
 		t.Errorf("data mount (zero quota, NaN used ignored) = %+v", d)
 	}
 	var names []string
@@ -519,6 +532,26 @@ func TestStackPageNetworksStorageRender(t *testing.T) {
 	}
 	if strings.Contains(row, "pb-storage") || strings.Contains(row, "inferred") {
 		t.Errorf("bind row has a bar or pill: %s", row)
+	}
+}
+
+// A manifest data mount shows ro only when the manifest says read_only.
+func TestDataMountMode(t *testing.T) {
+	snap := inventory.Snapshot{BuiltAt: time.Now(), Stacks: []inventory.Stack{{Name: "shop", Mounts: []inventory.MountRef{
+		{Source: "/srv/data/writable", DataMount: true},
+		{Source: "/srv/data/media", DataMount: true, ReadOnly: true},
+	}}}}
+	body := get(newRouter(t, snap, true), "/stacks/shop").Body.String()
+	for src, mode := range map[string]string{"/srv/data/writable": "rw", "/srv/data/media": "ro"} {
+		var row string
+		for _, tr := range strings.Split(body, "<tr>") {
+			if strings.Contains(tr, `title="`+src+`"`) {
+				row = tr
+			}
+		}
+		if !strings.Contains(row, `<span class="pb-pill">`+mode+`</span>`) {
+			t.Errorf("%s: mode is not %s: %s", src, mode, row)
+		}
 	}
 }
 

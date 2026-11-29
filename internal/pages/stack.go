@@ -208,12 +208,11 @@ func safeLink(raw string) string {
 	return raw
 }
 
-// NetworkRow is one network of the stack. External lists the members that
-// belong to other stacks or to none.
+// NetworkRow is one network of the stack. Own tells its members apart from
+// those of other stacks or of none.
 type NetworkRow struct {
 	inventory.NetworkRef
-	External []inventory.NetMember
-	stack    string
+	stack string
 }
 
 // Own reports whether m is one of this stack's containers.
@@ -231,13 +230,7 @@ func isOwnMember(stack string, m inventory.NetMember) bool {
 func networkRows(st inventory.Stack) []NetworkRow {
 	rows := make([]NetworkRow, 0, len(st.Networks))
 	for _, n := range st.Networks {
-		row := NetworkRow{NetworkRef: n, stack: st.Name}
-		for _, m := range n.Members {
-			if !isOwnMember(st.Name, m) {
-				row.External = append(row.External, m)
-			}
-		}
-		rows = append(rows, row)
+		rows = append(rows, NetworkRow{NetworkRef: n, stack: st.Name})
 	}
 	sort.SliceStable(rows, func(i, j int) bool {
 		if rows[i].Shared != rows[j].Shared {
@@ -248,16 +241,30 @@ func networkRows(st inventory.Stack) []NetworkRow {
 	return rows
 }
 
-// StorageRow is one mount with its quota, usage and newest snapshot. Kind is
-// dataset, bind (no dataset), volume, tmpfs or data. UsedPct is nil unless
-// both Used and Quota are known.
+// StorageRow is one mount with its quota, usage and newest snapshot. UsedPct
+// is nil unless both Used and Quota are known.
 type StorageRow struct {
 	inventory.MountRef
 	Used           *float64
 	Quota          *float64
 	UsedPct        *float64
 	NewestSnapshot *time.Time
-	Kind           string
+}
+
+// Mode is "ro" or "rw". A manifest data mount takes it from the manifest's
+// read_only alone (one no container uses has no Docker mode); any other mount
+// is ro unless Docker mounts it read-write.
+func (r StorageRow) Mode() string {
+	if r.DataMount {
+		if r.ReadOnly {
+			return "ro"
+		}
+		return "rw"
+	}
+	if r.RW {
+		return "rw"
+	}
+	return "ro"
 }
 
 // Width is UsedPct as the number the bar's --w takes, or "" without one.
@@ -273,20 +280,6 @@ type VolumeRow struct{ inventory.Volume }
 
 func positive(v *float64) bool { return v != nil && finite(*v) && *v > 0 }
 
-func mountKind(m inventory.MountRef) string {
-	switch {
-	case m.DataMount:
-		return "data"
-	case m.Type == "tmpfs":
-		return "tmpfs"
-	case m.Type == "volume":
-		return "volume"
-	case m.Dataset != "":
-		return "dataset"
-	}
-	return "bind"
-}
-
 // storageRows builds the storage table and the list of manifest volumes
 // nothing mounts. A positive dataset quota wins over the manifest volume's.
 func storageRows(st inventory.Stack, r readings.Readings) ([]StorageRow, []VolumeRow) {
@@ -299,7 +292,7 @@ func storageRows(st inventory.Stack, r readings.Readings) ([]StorageRow, []Volum
 	datasets := map[string]bool{} // Dataset values some mount has
 	named := map[string]bool{}    // manifest volume names some mount carries
 	for _, m := range st.Mounts {
-		row := StorageRow{MountRef: m, Kind: mountKind(m)}
+		row := StorageRow{MountRef: m}
 		sources[m.Source] = true
 		datasets[m.Dataset] = true
 		named[m.Volume] = true

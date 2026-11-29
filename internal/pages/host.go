@@ -19,8 +19,10 @@ type Tile struct {
 	Of     *float64 // a total shown as "of <bytes>"
 }
 
-// PoolRow is one ZFS pool. UsedPct is 0 to 100 and sets the bar's width;
-// HaveUsage is false when the pool's size or allocation is unknown.
+// PoolRow is one ZFS pool. Healthy alone sets the badge; Health is its text:
+// the pool's health label, or healthy or unhealthy without one. UsedPct is 0
+// to 100 and sets the bar's width; HaveUsage is false when the pool's size or
+// allocation is unknown, and the pool then has no bar.
 type PoolRow struct {
 	Name, Health    string
 	Healthy         bool
@@ -68,7 +70,10 @@ type HostPage struct {
 	Stacks  []StackRow
 	Notices []Notice // at most one: the metrics notice
 	Down    []DownSource
-	BuiltAt time.Time
+	// DockerDown is true while Docker is down: with no stacks to list, the
+	// page says so instead of "no stacks yet".
+	DockerDown bool
+	BuiltAt    time.Time
 }
 
 // HostView builds the host overview from a snapshot and the readings. Missing
@@ -84,6 +89,9 @@ func HostView(s inventory.Snapshot, r readings.Readings) HostPage {
 		Down:    downSources(s, r),
 		BuiltAt: s.BuiltAt,
 	}
+	hp.DockerDown = slices.ContainsFunc(s.Sources, func(st inventory.SourceStatus) bool {
+		return st.Name == inventory.NameDocker && st.State == inventory.StateDown
+	})
 	hp.Notices = metricsNotices(r)
 	for _, p := range r.Host.Pools {
 		hp.Pools = append(hp.Pools, poolRow(p))
@@ -122,7 +130,10 @@ func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
 func poolRow(p readings.Pool) PoolRow {
 	row := PoolRow{Name: p.Name, Health: strings.ToLower(p.Health), Healthy: p.Healthy, Allocated: p.Allocated, Size: p.Size}
 	if row.Health == "" {
-		row.Health = "unknown"
+		row.Health = "unhealthy"
+		if p.Healthy {
+			row.Health = "healthy"
+		}
 	}
 	if p.Size != nil && p.Allocated != nil && finite(*p.Size) && finite(*p.Allocated) && *p.Size > 0 {
 		row.HaveUsage = true

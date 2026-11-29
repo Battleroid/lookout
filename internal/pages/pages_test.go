@@ -42,7 +42,7 @@ func newRouter(t *testing.T, snap inventory.Snapshot, signedIn bool) *web.Router
 		p = &auth.Principal{Username: "ann", Role: auth.RoleReader, SessionID: "s1"}
 	}
 	rt.SetAuthenticator(authn{p: p})
-	pages.New(pages.Deps{Log: log, Render: rd, Errors: errs, Inv: snapInv{snap}}).Register(rt)
+	pages.New(pages.Deps{Render: rd, Errors: errs, Inv: snapInv{snap}}).Register(rt)
 	return rt
 }
 

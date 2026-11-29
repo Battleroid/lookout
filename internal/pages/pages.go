@@ -3,7 +3,6 @@
 package pages
 
 import (
-	"log/slog"
 	"net/http"
 	"regexp"
 
@@ -19,7 +18,6 @@ type InventoryReader interface {
 
 // Deps are the pages' dependencies.
 type Deps struct {
-	Log      *slog.Logger
 	Render   *web.Renderer
 	Errors   *web.ErrorPages
 	Inv      InventoryReader

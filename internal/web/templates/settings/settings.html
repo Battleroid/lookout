@@ -23,22 +23,24 @@ imports webauthn.js.
     <section class="pb-stack pb-stack--sm" id="account" aria-labelledby="account-h">
       <h2 id="account-h">Account</h2>
       <p>You sign in as <span class="pb-mono">{{.User.Username}}</span>. Usernames can't be changed.</p>
-      <form class="pb-fieldset" data-settings-email>
-        <div class="pb-fieldset__body pb-form">
-          <div class="pb-field"><label class="pb-field__label" for="set-email">Email address</label><span class="pb-input"><input id="set-email" name="email" type="email" required autocomplete="email" value="{{.User.Email}}"></span><p class="pb-field__help">Password-reset links and security notices go here. Changing it asks you to confirm it's you.</p></div>
-        </div>
-        <div class="pb-fieldset__foot"><span class="pb-foot__status" data-status-line></span><button type="submit" class="pb-btn pb-btn--primary">Change email</button></div>
-      </form>
-      {{if .User.HasPassword}}<form class="pb-form" data-settings-password>
-        <fieldset class="pb-fieldset">
-          <legend>Password</legend>
-          <p class="pb-fieldset__desc">Changing it signs you out everywhere else.</p>
-          <input type="text" name="username" value="{{.User.Username}}" autocomplete="username" hidden>
-          <div class="pb-field"><label class="pb-field__label" for="set-cur">Current password</label><span class="pb-input"><input id="set-cur" name="current" type="password" required autocomplete="current-password"></span></div>
-          <div class="pb-field"><label class="pb-field__label" for="set-new">New password</label><span class="pb-input"><input id="set-new" name="new" type="password" required minlength="10" autocomplete="new-password"><button type="button" class="pb-input__btn" data-reveal aria-label="Show password"><span class="pb-icon pb-icon--eye"></span></button></span><p class="pb-field__help">At least 10 characters.</p></div>
-          <div class="pb-fieldset__foot"><span class="pb-foot__status" data-status-line></span><button type="submit" class="pb-btn pb-btn--primary">Change password</button></div>
-        </fieldset>
-      </form>{{else}}<p class="pb-field__help" data-no-password>This account signs in with single sign-on and has no password.</p>{{end}}
+      <div class="pb-stack">
+        <form class="pb-fieldset" data-settings-email>
+          <div class="pb-fieldset__body pb-form">
+            <div class="pb-field"><label class="pb-field__label" for="set-email">Email address</label><span class="pb-input"><input id="set-email" name="email" type="email" required autocomplete="email" value="{{.User.Email}}"></span><p class="pb-field__help">Password-reset links and security notices go here. Changing it asks you to confirm it's you.</p></div>
+          </div>
+          <div class="pb-fieldset__foot"><span class="pb-foot__status" data-status-line></span><button type="submit" class="pb-btn pb-btn--primary">Change email</button></div>
+        </form>
+        {{if .User.HasPassword}}<form class="pb-form" data-settings-password>
+          <fieldset class="pb-fieldset">
+            <legend>Password</legend>
+            <p class="pb-fieldset__desc">Changing it signs you out everywhere else.</p>
+            <input type="text" name="username" value="{{.User.Username}}" autocomplete="username" hidden>
+            <div class="pb-field"><label class="pb-field__label" for="set-cur">Current password</label><span class="pb-input"><input id="set-cur" name="current" type="password" required autocomplete="current-password"></span></div>
+            <div class="pb-field"><label class="pb-field__label" for="set-new">New password</label><span class="pb-input"><input id="set-new" name="new" type="password" required minlength="10" autocomplete="new-password"><button type="button" class="pb-input__btn" data-reveal aria-label="Show password"><span class="pb-icon pb-icon--eye"></span></button></span><p class="pb-field__help">At least 10 characters.</p></div>
+            <div class="pb-fieldset__foot"><span class="pb-foot__status" data-status-line></span><button type="submit" class="pb-btn pb-btn--primary">Change password</button></div>
+          </fieldset>
+        </form>{{else}}<p class="pb-field__help" data-no-password>This account signs in with single sign-on and has no password.</p>{{end}}
+      </div>
     </section>
     {{template "settings.mfa" .}}
     {{if or .SSO.Enabled .SSO.Linked}}{{template "settings.sso" .}}{{end}}

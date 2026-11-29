@@ -15,18 +15,18 @@
 {{end}}
   <section class="pb-dash__panel" data-span="6">
     <div class="pb-dash__head"><h3>Pools</h3></div>
-{{range .Data.Pools}}    <div class="pb-storage pb-storage--compact" data-storage>
+{{range .Data.Pools}}    <div class="pb-storage pb-storage--compact"{{if .HaveUsage}} data-storage{{end}}>
       <div class="pb-storage__head">
         <span class="pb-storage__name">{{.Name}}</span>
         {{if .Healthy}}<span class="pb-badge" data-status="ok"><span class="pb-icon"></span>{{.Health}}</span>{{else}}<span class="pb-badge" data-status="down"><span class="pb-icon"></span>{{.Health}}</span>{{end}}
         <span class="pb-storage__total pb-mono">{{bytes .Allocated}} / {{bytes .Size}}</span>
       </div>
-      <div class="pb-storage__bar pb-storage__bar--joined" role="img" aria-label="{{.Name}}: {{if .HaveUsage}}{{printf "%.0f" .UsedPct}}% used{{else}}usage unknown{{end}}">
+{{if .HaveUsage}}      <div class="pb-storage__bar pb-storage__bar--joined" role="img" aria-label="{{.Name}}: {{printf "%.0f" .UsedPct}}% used">
         <span data-key="used" data-vars="--w:{{printf "%.1f" .UsedPct}}%;--c:var(--chart-1)"></span>
         <i class="pb-storage__mark" data-vars="--at:80%"></i>
         <i class="pb-storage__mark" data-status="down" data-vars="--at:95%"></i>
       </div>
-      <p class="pb-mono">{{if .HaveUsage}}{{printf "%.0f" .UsedPct}}% used{{else}}—{{end}} · scrubbed {{template "reltime" .LastScrub}}{{if gt .ScrubErrors 0}} · {{.ScrubErrors}} errors{{end}}</p>
+{{end}}      <p class="pb-mono">{{if .HaveUsage}}{{printf "%.0f" .UsedPct}}% used{{else}}—{{end}} · scrubbed {{template "reltime" .LastScrub}}{{if gt .ScrubErrors 0}} · {{.ScrubErrors}} errors{{end}}</p>
     </div>
 {{else}}    <p class="pb-mono">—</p>
 {{end}}  </section>
@@ -66,7 +66,7 @@
         <th>Exposure</th>
         <th class="pb-num" aria-sort="none"><button type="button" class="pb-th-sort">Routes</button></th>
         <th aria-sort="none"><button type="button" class="pb-th-sort">CPU</button></th>
-        <th aria-sort="none"><button type="button" class="pb-th-sort">Memory</button></th>
+        <th>Memory</th>
       </tr></thead>
       <tbody>
 {{range .Data.Stacks}}        <tr>
@@ -80,6 +80,13 @@
         </tr>
 {{end}}      </tbody>
     </table>
+  </div>
+</div>
+{{else if .Data.DockerDown}}<div class="pb-card">
+  <div class="pb-empty">
+    <span class="pb-empty__icon"><span class="pb-icon pb-icon--server" aria-hidden="true"></span></span>
+    <h3 class="pb-empty__title">Docker is unreachable</h3>
+    <p class="pb-empty__body">Lookout can't list stacks until it reaches Docker. It keeps trying; reload this page in a few seconds.</p>
   </div>
 </div>
 {{else}}<div class="pb-card">

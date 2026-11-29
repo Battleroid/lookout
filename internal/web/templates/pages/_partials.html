@@ -40,7 +40,7 @@ scripts. Sparkline paths are plain strings in d="" (the "spark" func).
             {{if $.Container}}<td>{{if .Container}}{{.Container}}{{else}}—{{end}}</td>{{end}}
             <td class="pb-mono">{{if .Destination}}{{.Destination}}{{else}}—{{end}}</td>
             <td class="pb-mono">{{if .Source}}<span class="pb-midtrunc pb-midtrunc--mono" data-midtrunc data-keep="24" title="{{.Source}}">{{.Source}}</span>{{else}}—{{end}}</td>
-            <td>{{if or .ReadOnly (not .RW)}}<span class="pb-pill">ro</span>{{else}}<span class="pb-pill">rw</span>{{end}}</td>
+            <td><span class="pb-pill">{{.Mode}}</span></td>
             <td class="pb-mono">{{if .Dataset}}{{.Dataset}}{{if .Inferred}} <span class="pb-pill">inferred</span>{{end}}{{else}}—{{end}}</td>
             <td>{{if and .Quota .UsedPct}}<div class="pb-storage pb-storage--compact" data-storage>
               <div class="pb-storage__bar pb-storage__bar--joined" role="img" aria-label="{{num .UsedPct}}% of quota used">
