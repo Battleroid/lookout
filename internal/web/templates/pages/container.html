@@ -1,7 +1,7 @@
 {{define "content"}}<header class="pb-pagehead">
   {{template "crumbs" .Data.Crumbs}}
   <h1 class="pb-pagehead__title">{{.Data.Row.Name}}</h1>
-  <div class="pb-pagehead__actions">{{template "state.badge" .Data.Row.Container}}</div>
+  <p class="pb-pagehead__meta">{{template "state.badge" .Data.Row.Container}}</p>
 </header>
 {{template "sources.notice" .Data.Down}}
 {{range .Data.Notices}}{{template "notice" .}}
@@ -15,7 +15,7 @@
 
 <div class="pb-card">
   <dl class="pb-dl pb-dl--grid">
-    <div><dt>Image</dt><dd class="pb-mono"><span class="pb-midtrunc pb-midtrunc--mono" data-midtrunc data-keep="24" title="{{.Image}}">{{.Image}}</span></dd></div>
+    <div><dt>Image</dt><dd class="pb-mono">{{if .Image}}<span class="pb-midtrunc pb-midtrunc--mono" data-midtrunc data-keep="24" title="{{.Image}}">{{.Image}}</span>{{else}}—{{end}}</dd></div>
     <div><dt>Image ID</dt><dd class="pb-mono">{{if .ImageID}}<span class="pb-midtrunc pb-midtrunc--mono" data-midtrunc data-keep="12" title="{{.ImageID}}">{{.ImageID}}</span>{{else}}—{{end}}</dd></div>
     <div><dt>Service</dt><dd>{{if .Service}}{{.Service}}{{else}}—{{end}}</dd></div>
     <div><dt>State</dt><dd>{{if .State}}{{.State}}{{else}}unknown{{end}}{{if eq .State "exited"}} <span class="pb-mono">(exit {{.ExitCode}})</span>{{end}}</dd></div>
@@ -46,7 +46,7 @@
       </table>
     </div>
   </div>
-{{else}}  <p class="pb-empty__body">No ports</p>
+{{else}}  <div class="pb-empty pb-empty--compact"><p class="pb-empty__body">No ports</p></div>
 {{end}}</div>
 
 <div class="pb-card">
@@ -65,20 +65,20 @@
       </table>
     </div>
   </div>
-{{else}}  <p class="pb-empty__body">No networks</p>
+{{else}}  <div class="pb-empty pb-empty--compact"><p class="pb-empty__body">No networks</p></div>
 {{end}}</div>
 
 <div class="pb-card">
   <div class="pb-card__head"><h2 class="pb-card__title">Mounts</h2></div>
 {{if $.Data.Mounts}}{{template "storage.table" (dict "Rows" $.Data.Mounts "Container" false)}}
-{{else}}  <p class="pb-empty__body">No mounts</p>
+{{else}}  <div class="pb-empty pb-empty--compact"><p class="pb-empty__body">No mounts</p></div>
 {{end}}</div>
 
 <div class="pb-card">
   <div class="pb-card__head"><h2 class="pb-card__title">Environment</h2></div>
-  <p class="pb-empty__body">Values are never read.</p>
+  <p class="lk-meta">Values are never read.</p>
 {{if .EnvKeys}}  <div>{{range .EnvKeys}}<span class="pb-pill pb-mono">{{.}}</span> {{end}}</div>
-{{else}}  <p class="pb-empty__body">No environment variables</p>
+{{else}}  <div class="pb-empty pb-empty--compact"><p class="pb-empty__body">No environment variables</p></div>
 {{end}}</div>
 
 <div class="pb-card">
@@ -86,6 +86,6 @@
 {{if $.Data.Labels}}  <dl class="pb-dl pb-dl--stack">
 {{range $.Data.Labels}}    <div><dt>{{index . 0}}</dt><dd class="pb-mono">{{index . 1}}</dd></div>
 {{end}}  </dl>
-{{else}}  <p class="pb-empty__body">No labels</p>
+{{else}}  <div class="pb-empty pb-empty--compact"><p class="pb-empty__body">No labels</p></div>
 {{end}}</div>
 {{end}}{{end}}

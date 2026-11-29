@@ -6,7 +6,7 @@ styles, scripts or handlers anywhere (templates_test.go).
 {{define "theme.switch"}}<div class="pb-seg pb-seg--icon pb-seg--sm pb-themeswitch" role="radiogroup" aria-label="Theme" data-theme-switch>
 <label title="Light"><input type="radio" name="theme" value="light" aria-label="Light"><span class="pb-icon pb-icon--sun"></span></label><label title="Dark"><input type="radio" name="theme" value="dark" aria-label="Dark"><span class="pb-icon pb-icon--moon"></span></label><label title="System"><input type="radio" name="theme" value="system" aria-label="System"><span class="pb-icon pb-icon--monitor"></span></label>
 </div>{{end}}
-{{define "user.menu"}}<button type="button" class="pb-btn pb-btn--ghost pb-btn--icon" popovertarget="usermenu" aria-label="Account menu for {{.P.Username}}"><span class="pb-avatar pb-avatar--sm" data-avatar data-name="{{.P.Username}}"></span></button>
+{{define "user.menu"}}<button type="button" class="pb-btn pb-btn--ghost pb-btn--icon" popovertarget="usermenu"><span class="pb-sr">Account menu for </span><span class="pb-avatar pb-avatar--sm" data-avatar data-name="{{.P.Username}}"></span></button>
 <div class="pb-menu" role="menu" id="usermenu" popover data-align="end">
   <div class="pb-menu__label">{{.P.Username}}</div>
   <a class="pb-menu__item" role="menuitem" href="/settings"><span class="pb-icon pb-icon--settings" aria-hidden="true"></span>Settings</a>

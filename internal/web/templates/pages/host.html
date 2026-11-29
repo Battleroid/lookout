@@ -5,6 +5,7 @@
 {{template "sources.notice" .Data.Down}}
 {{range .Data.Notices}}{{template "notice" .}}
 {{end}}
+<h2 class="pb-sr">Health</h2>
 <div class="pb-dash">
 {{range $t := .Data.Tiles}}  <div class="pb-tile" data-span="4">
     <div class="pb-tile__label">{{.Label}}</div>
@@ -54,6 +55,7 @@
     </div>
   </section>
 {{end}}</div>
+<h2 class="pb-sr">Stacks</h2>
 {{if .Data.Stacks}}<div class="pb-tablewrap">
   <div class="pb-tablescroll" data-stack>
     <table class="pb-table pb-table--compact">

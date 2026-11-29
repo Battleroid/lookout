@@ -42,7 +42,7 @@
   </div>
 {{else}}  <div class="pb-card">
     <div class="pb-empty pb-empty--compact">
-      <h3 class="pb-empty__title">No routes</h3>
+      <h2 class="pb-empty__title">No routes</h2>
       <p class="pb-empty__body">No routes. Nothing in the Caddyfile or the manifest points here.</p>
     </div>
   </div>
@@ -57,7 +57,7 @@
 {{range .Data.Containers}}          <tr>
             <td class="pb-table__name"><a class="pb-link" href="/stacks/{{$.Data.Stack.Name}}/c/{{.Name}}">{{.Name}}</a></td>
             <td>{{if .Service}}{{.Service}}{{else}}—{{end}}</td>
-            <td class="pb-mono"><span class="pb-midtrunc pb-midtrunc--mono" data-midtrunc data-keep="24" title="{{.Image}}">{{.Image}}</span></td>
+            <td class="pb-mono">{{if .Image}}<span class="pb-midtrunc pb-midtrunc--mono" data-midtrunc data-keep="24" title="{{.Image}}">{{.Image}}</span>{{else}}—{{end}}</td>
             <td>{{template "state.badge" .Container}}</td>
             <td>{{if eq .State "running"}}{{template "reltime" .StartedAt}}{{else}}—{{end}}</td>
             <td class="pb-num">{{.RestartCount}}{{if gt .RecentRestarts 0}} <span class="pb-mono">(+{{.RecentRestarts}} 24h)</span>{{end}}</td>
@@ -71,7 +71,7 @@
 {{else}}  <div class="pb-card">
     <div class="pb-empty">
       <span class="pb-empty__icon"><span class="pb-icon pb-icon--server" aria-hidden="true"></span></span>
-      <h3 class="pb-empty__title">No containers</h3>
+      <h2 class="pb-empty__title">No containers</h2>
       <p class="pb-empty__body">This stack is declared in a manifest but nothing is running.</p>
     </div>
   </div>
@@ -80,7 +80,7 @@
 <div class="pb-tabpanel" role="tabpanel" id="panel-networks" aria-labelledby="tab-networks" hidden>
 {{range $n := .Data.Networks}}  <div class="pb-card">
     <div class="pb-card__head">
-      <h3 class="pb-card__title pb-mono">{{.Name}}</h3>
+      <h2 class="pb-card__title pb-mono">{{.Name}}</h2>
       {{if .Internal}}<span class="pb-pill">internal</span>{{end}}{{if .Shared}} <span class="pb-badge" data-status="info"><span class="pb-icon"></span>shared</span>{{end}}
     </div>
     <dl class="pb-dl pb-dl--grid">
@@ -104,7 +104,7 @@
   </div>
 {{else}}  <div class="pb-card">
     <div class="pb-empty pb-empty--compact">
-      <h3 class="pb-empty__title">No networks</h3>
+      <h2 class="pb-empty__title">No networks</h2>
       <p class="pb-empty__body">No containers of this stack are attached to a network.</p>
     </div>
   </div>
@@ -113,12 +113,12 @@
 <div class="pb-tabpanel" role="tabpanel" id="panel-storage" aria-labelledby="tab-storage" hidden>
 {{if .Data.Storage}}{{template "storage.table" (dict "Rows" .Data.Storage "Container" true)}}{{else}}  <div class="pb-card">
     <div class="pb-empty pb-empty--compact">
-      <h3 class="pb-empty__title">No mounts</h3>
+      <h2 class="pb-empty__title">No mounts</h2>
       <p class="pb-empty__body">No containers of this stack mount storage.</p>
     </div>
   </div>
 {{end}}{{if .Data.Volumes}}  <div class="pb-card">
-    <div class="pb-card__head"><h3 class="pb-card__title">Declared volumes not mounted</h3></div>
+    <div class="pb-card__head"><h2 class="pb-card__title">Declared volumes not mounted</h2></div>
     <ul>
 {{range .Data.Volumes}}      <li><span class="pb-mono">{{.Name}}</span>{{if or .Path .Dataset}} <span class="pb-mono">{{if .Path}}{{.Path}}{{else}}{{.Dataset}}{{end}}</span>{{end}}</li>
 {{end}}    </ul>
