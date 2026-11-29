@@ -1,6 +1,6 @@
 {{define "content"}}<header class="pb-pagehead">
   <h1 class="pb-pagehead__title">Host</h1>
-  <div class="pb-pagehead__actions"><span class="pb-mono">Updated {{template "reltime" .Data.BuiltAt}}</span></div>
+  <div class="pb-pagehead__actions">{{if .Data.NodeURL}}<a class="pb-link" href="{{.Data.NodeURL}}" target="_blank" rel="noopener noreferrer">Host metrics in Grafana</a> {{end}}<span class="pb-mono">Updated {{template "reltime" .Data.BuiltAt}}</span></div>
 </header>
 {{template "sources.notice" .Data.Down}}
 {{range .Data.Notices}}{{template "notice" .}}
@@ -8,7 +8,7 @@
 <h2 class="pb-sr">Health</h2>
 <div class="pb-dash">
 {{range $t := .Data.Tiles}}  <div class="pb-tile" data-span="4">
-    <div class="pb-tile__label">{{if $.Data.NodeURL}}<a class="pb-link" href="{{$.Data.NodeURL}}" target="_blank" rel="noopener noreferrer" aria-label="Node dashboard: {{.Label}}">{{.Label}}</a>{{else}}{{.Label}}{{end}}</div>
+    <div class="pb-tile__label">{{.Label}}</div>
     <div class="pb-tile__value">{{if .Pct}}{{pct .Series}}{{else}}{{num .Series}}{{end}}{{if .Of}} <small>of {{bytes .Of}}</small>{{end}}</div>
     {{with $line := spark .Series 240 48}}<svg class="pb-tile__bg" viewBox="0 0 240 48" preserveAspectRatio="none" aria-hidden="true"><path class="pb-tile__area" d="{{sparkArea $t.Series 240 48}}"/><path d="{{$line}}"/></svg>{{end}}
   </div>
@@ -33,7 +33,7 @@
   <section class="pb-dash__panel" data-span="6">
     <div class="pb-dash__head"><h3>Disks and agents</h3></div>
     <dl class="pb-dl">
-      <div><dt>SMART</dt><dd>{{if .Data.Disks.FailedDisks}}<span class="pb-status" data-status="down"><span class="pb-icon"></span>failed: <span class="pb-mono">{{range $i, $d := .Data.Disks.FailedDisks}}{{if $i}}, {{end}}{{$d}}{{end}}</span></span>{{if .Data.Disks.PassedCount}} · {{.Data.Disks.PassedCount}} passed{{end}}{{else if .Data.Disks.PassedCount}}<span class="pb-status" data-status="ok"><span class="pb-icon"></span>{{.Data.Disks.PassedCount}} passed</span>{{else}}—{{end}}{{if .Data.SmartURL}} <a class="pb-link" href="{{.Data.SmartURL}}" target="_blank" rel="noopener noreferrer">SMART dashboard</a>{{end}}</dd></div>
+      <div><dt>SMART</dt><dd>{{if .Data.Disks.FailedDisks}}<span class="pb-status" data-status="down"><span class="pb-icon"></span>failed: <span class="pb-mono">{{range $i, $d := .Data.Disks.FailedDisks}}{{if $i}}, {{end}}{{$d}}{{end}}</span></span>{{if .Data.Disks.PassedCount}} · {{.Data.Disks.PassedCount}} passed{{end}}{{else if .Data.Disks.PassedCount}}<span class="pb-status" data-status="ok"><span class="pb-icon"></span>{{.Data.Disks.PassedCount}} passed</span>{{else}}—{{end}}</dd>{{if .Data.SmartURL}}<dd class="pb-dl__act"><a class="pb-link" href="{{.Data.SmartURL}}" target="_blank" rel="noopener noreferrer">SMART dashboard</a></dd>{{end}}</div>
 {{range .Data.Agents}}      <div><dt>{{.Job}}</dt><dd><span class="pb-mono">{{.Instance}}</span> {{if eq .Health "up"}}<span class="pb-status" data-status="ok"><span class="pb-icon"></span>up</span>{{else if eq .Health "down"}}<span class="pb-status" data-status="down"><span class="pb-icon"></span>down</span>{{else}}<span class="pb-status" data-status="unknown"><span class="pb-icon"></span>unknown</span>{{end}}</dd></div>
 {{end}}    </dl>
   </section>

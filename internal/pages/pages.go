@@ -84,8 +84,13 @@ func (p *Pages) stack(w http.ResponseWriter, r *http.Request) {
 		p.d.Errors.NotFound(w, r)
 		return
 	}
+	for i := range sp.Routes {
+		if sp.Routes[i].Host != "" {
+			sp.Routes[i].ProbeURL = p.dash(grafana.DashBlackbox, url.Values{"var-target": {"https://" + sp.Routes[i].Host + "/"}})
+		}
+	}
 	p.d.Render.Page(w, r, http.StatusOK, "pages/stack", web.View{Title: name, Path: r.URL.Path, Data: stackView{
-		StackPage: sp, ProbeURL: p.dash(grafana.DashBlackbox, nil), Crumbs: stackCrumbs(name, ""), Down: downSources(snap, rd),
+		StackPage: sp, Crumbs: stackCrumbs(name, ""), Down: downSources(snap, rd),
 	}})
 }
 

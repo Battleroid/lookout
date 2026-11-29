@@ -30,6 +30,9 @@ type RouteRow struct {
 	ReqRate *float64
 	Link    string // https URL of the route, or "" when it is not safe to link
 	Host    string // the host Link points to; "" without a link
+	// ProbeURL is the Grafana blackbox dashboard for this route, set by the
+	// handler; "" without Grafana or without a safe Link.
+	ProbeURL string
 }
 
 var plainHostRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`)

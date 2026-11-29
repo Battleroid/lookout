@@ -18,7 +18,7 @@ func grafanaSnap() inventory.Snapshot {
 		Stacks: []inventory.Stack{{
 			Name:       "shop",
 			Containers: []inventory.Container{{Name: "shop-api", State: "running"}},
-			Routes:     []inventory.Route{{FQDN: "shop.example.com", Exposure: "public"}},
+			Routes:     []inventory.Route{{FQDN: "shop.example.com", Exposure: "public"}, {FQDN: "api.example.com", Exposure: "public"}},
 		}},
 	}
 }
@@ -33,8 +33,9 @@ func TestGrafanaLinks(t *testing.T) {
 		path string
 		want []string
 	}{
-		{"/", []string{"https://grafana.example.com/g/d/node-exporter-full?", "https://grafana.example.com/g/d/smartctl?"}},
-		{"/stacks/shop", []string{"https://grafana.example.com/g/d/blackbox?", `aria-label="Probe dashboard for shop.example.com"`}},
+		{"/", []string{"https://grafana.example.com/g/d/node-exporter-full?", "https://grafana.example.com/g/d/smartctl?", "Host metrics in Grafana", `pb-dl__act`}},
+		{"/stacks/shop", []string{"https://grafana.example.com/g/d/blackbox?", `aria-label="Probe dashboard for shop.example.com"`,
+			"var-target=https%3A%2F%2Fshop.example.com%2F", "var-target=https%3A%2F%2Fapi.example.com%2F"}},
 		{"/stacks/shop/c/shop-api", []string{"https://grafana.example.com/g/d/cadvisor?", "var-container=shop-api", "Open in Grafana"}},
 	} {
 		body := get(rt, tc.path).Body.String()

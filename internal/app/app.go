@@ -5,6 +5,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -118,7 +119,7 @@ func New(cfg config.Config, log *slog.Logger, opts ...Option) (a *App, err error
 	}
 	links, err := grafana.New(cfg.Sources.Grafana)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("LOOKOUT_GRAFANA_URL: %w", err)
 	}
 	pages.New(pages.Deps{Render: rd, Errors: errs, Inv: src.Inv, Readings: src.Readings, Grafana: links}).Register(rt)
 	registerInventoryAPI(rt, src.Inv)
