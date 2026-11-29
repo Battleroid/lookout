@@ -36,6 +36,8 @@ func (s *Service) loginForm(w http.ResponseWriter, r *http.Request, status int, 
 		"NoUsers": n == 0,
 		// Passkeys: sign-in with one is offered (the server's address is a domain).
 		"Passkeys": s.passkeys,
+		// SSO: the button for the configured provider.
+		"SSO": s.oidc != nil, "SSOName": s.d.Cfg.OIDC.Name,
 	}})
 }
 

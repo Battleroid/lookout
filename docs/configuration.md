@@ -23,8 +23,8 @@ Every secret accepts `X` or `X_FILE` (the file's contents, trimmed). Setting bot
 | `LOOKOUT_OIDC_CLIENT_ID` | none | OIDC client id. Required with the issuer. |
 | `LOOKOUT_OIDC_CLIENT_SECRET` / `_FILE` | none | OIDC client secret. Required with the issuer. |
 | `LOOKOUT_OIDC_NAME` | `Gitea` | Label of the SSO button. |
-| `LOOKOUT_OIDC_ALLOWED_USERS` | none | Comma-separated `preferred_username` values allowed to sign in without an invite. Case is kept. |
-| `LOOKOUT_OIDC_ADMIN_SUBS` | none | Comma-separated OIDC `sub` values that are made `admin` on each sign-in. |
+| `LOOKOUT_OIDC_ALLOWED_USERS` | none | Comma-separated `preferred_username` values (falling back to `nickname`) allowed to sign in with SSO. Compared as the provider sends them, so case matters. A listed name gets a reader account on first sign-in. A linked account whose name is no longer listed is refused at its next sign-in and its sessions end. Someone who joined through an invite is linked like anyone else, so they must be listed to sign in again once the invite is used. SSO never creates the first account: finish setup first. |
+| `LOOKOUT_OIDC_ADMIN_SUBS` | none | Comma-separated OIDC `sub` values that are made `admin` on each SSO sign-in (audited, and the user is mailed). SSO never demotes anyone. |
 | `LOOKOUT_SMTP_HOST` | none | SMTP server. Setting it enables mail (invites, password reset, notices); `LOOKOUT_SMTP_FROM` is then required. |
 | `LOOKOUT_SMTP_TLS` | `tls` | `tls` (implicit TLS), `starttls` or `none`. `none` is for a loopback host or a trusted relay only, and is rejected when a username or password is set on a non-loopback host. |
 | `LOOKOUT_SMTP_PORT` | `465` for `tls`, `587` for `starttls`, `25` for `none` | SMTP port. |

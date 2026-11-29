@@ -55,6 +55,7 @@ type setup struct {
 	clock func() time.Time
 	mail  mail.Sender
 	base  string
+	oidc  *http.Client
 }
 
 // Env sets a LOOKOUT_* variable (without the prefix), e.g. Env("REQUIRE_MFA", "all").
@@ -68,6 +69,10 @@ func WithClock(now func() time.Time) Option { return func(s *setup) { s.clock = 
 
 // WithMail sends the app's mail to m (a *mail.Fake), with no queue.
 func WithMail(m mail.Sender) Option { return func(s *setup) { s.mail = m } }
+
+// OIDCClient is the HTTP client the app uses to reach the OIDC provider (the
+// stub's own, which trusts its certificate).
+func OIDCClient(c *http.Client) Option { return func(s *setup) { s.oidc = c } }
 
 // BaseURL sets LOOKOUT_BASE_URL (and so the WebAuthn RP ID and origin) to u
 // instead of the test listener's address, which is an IP and can't name a
@@ -158,6 +163,9 @@ func NewServer(t testing.TB, opts ...Option) *Server {
 	}
 	if s.mail != nil {
 		appOpts = append(appOpts, app.WithMail(s.mail))
+	}
+	if s.oidc != nil {
+		appOpts = append(appOpts, app.WithOIDCClient(s.oidc))
 	}
 	a, err := app.New(cfg, log, appOpts...)
 	if err != nil {

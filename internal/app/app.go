@@ -30,6 +30,7 @@ type App struct {
 type options struct {
 	clock func() time.Time
 	mail  mail.Sender
+	oidc  *http.Client
 }
 
 // Option adjusts New.
@@ -40,6 +41,9 @@ func WithClock(now func() time.Time) Option { return func(o *options) { o.clock 
 
 // WithMail replaces the mail sender, bypassing SMTP and the queue (tests).
 func WithMail(m mail.Sender) Option { return func(o *options) { o.mail = m } }
+
+// WithOIDCClient replaces the HTTP client used to reach the OIDC provider (tests).
+func WithOIDCClient(c *http.Client) Option { return func(o *options) { o.oidc = c } }
 
 // New opens the database, then builds the CSP from cfg's origin, the assets,
 // the renderer, the accounts service and the router. Close releases the
@@ -89,7 +93,7 @@ func New(cfg config.Config, log *slog.Logger, opts ...Option) (a *App, err error
 	default:
 		sender = mail.Disabled{}
 	}
-	acc, err := accounts.New(accounts.Deps{Cfg: cfg, Log: log, DB: d, Render: rd, Errors: errs, Mail: sender, Clock: o.clock})
+	acc, err := accounts.New(accounts.Deps{Cfg: cfg, Log: log, DB: d, Render: rd, Errors: errs, Mail: sender, Clock: o.clock, OIDCClient: o.oidc})
 	if err != nil {
 		return nil, err
 	}

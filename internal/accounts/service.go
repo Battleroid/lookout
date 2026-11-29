@@ -37,6 +37,9 @@ type Deps struct {
 	Errors *web.ErrorPages
 	Mail   mail.Sender      // nil: mail.Disabled{}
 	Clock  func() time.Time // nil: time.Now; tests move it
+	// OIDCClient is the HTTP client for the OIDC provider. Nil uses a client
+	// with a 15 second timeout; tests inject one that trusts the stub provider.
+	OIDCClient *http.Client
 }
 
 // Service is the accounts feature: the Authenticator plus its routes.
@@ -45,6 +48,8 @@ type Service struct {
 	store    *Store
 	sessions *Sessions
 	lim      limits
+	oidc     *oidcFlow // nil when SSO is not configured
+	invites  Invites   // noInvites until SetInvites
 
 	setupMu sync.Mutex // serializes writes and removal of the setup token file
 
@@ -62,6 +67,7 @@ type limits struct {
 	// its own: a correct password never refills it.
 	mfa          *ratelimit.Limiter
 	passkeyBegin *ratelimit.Limiter // passkey ceremonies started, per client address
+	oidc         *ratelimit.Limiter // SSO starts and callbacks, per client address
 }
 
 // New builds the service. Call Register to add its routes.
@@ -90,7 +96,18 @@ func New(d Deps) (*Service, error) {
 			password:     ratelimit.New(5, 15*time.Minute, 5),
 			mfa:          ratelimit.New(5, 15*time.Minute, 5),
 			passkeyBegin: ratelimit.New(30, time.Minute, 30),
+			oidc:         ratelimit.New(20, time.Minute, 20),
 		},
+		invites: noInvites{},
+	}
+	if d.Cfg.OIDCEnabled() {
+		var err error
+		if svc.oidc, err = newOIDCFlow(d.Cfg, d.OIDCClient, d.Clock); err != nil {
+			return nil, err
+		}
+		if len(d.Cfg.OIDC.AllowedUsers) == 0 {
+			d.Log.Info("LOOKOUT_OIDC_ALLOWED_USERS is empty: only invited people can sign in with " + d.Cfg.OIDC.Name)
+		}
 	}
 	svc.passkeys = svc.passkeysAvailable()
 	return svc, nil
@@ -113,7 +130,11 @@ func (s *Service) Register(r *web.Router) {
 	r.Handle(web.Route{Pattern: "GET /password", Access: web.AccessReader, PasswordChange: true, Handler: http.HandlerFunc(s.passwordPage)})
 	r.Handle(web.Route{Pattern: "POST /password", Access: web.AccessReader, PasswordChange: true, Handler: http.HandlerFunc(s.passwordSubmit)})
 	s.registerMFA(r)
+	s.registerSSO(r)
 }
+
+// OIDCEnabled reports whether single sign-on is configured.
+func (s *Service) OIDCEnabled() bool { return s.oidc != nil }
 
 // Run does the background work until ctx ends: it makes the first-run setup
 // token, writes batched session last-seen times every minute and sweeps dead
