@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Battleroid/lookout/internal/fakes"
+	"github.com/Battleroid/lookout/internal/inventory"
 	"github.com/Battleroid/lookout/internal/readings"
 	"github.com/Battleroid/lookout/internal/sources/httpx"
 	"github.com/Battleroid/lookout/internal/sources/prom"
@@ -49,5 +50,50 @@ func TestReaderAgainstFakeWorld(t *testing.T) {
 	}
 	if h := got.Hosts["shop.example.com"]; h.ProbeUp == nil || !*h.ProbeUp {
 		t.Fatalf("shop probe %+v", h)
+	}
+}
+
+// TestChartsAgainstFakeWorld runs the chart queries through the real client
+// against the fake Prometheus.
+func TestChartsAgainstFakeWorld(t *testing.T) {
+	_, p, _, _ := fakes.New().Handlers()
+	srv := httptest.NewServer(p)
+	t.Cleanup(srv.Close)
+	r, err := readings.New(prom.New(srv.URL, httpx.New(5*time.Second, 16<<20)), "", time.Now, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	w, err := readings.ParseWindow("", "", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := inventory.Stack{
+		Name:       "shop",
+		Containers: []inventory.Container{{Name: "shop-web"}, {Name: "shop-api"}, {Name: "shop-db"}},
+		Routes:     []inventory.Route{{FQDN: "shop.example.com"}, {FQDN: "api.example.com"}},
+	}
+	cs, problems := r.StackCharts(context.Background(), st, w)
+	if len(problems) != 0 || len(cs) != 6 {
+		t.Fatalf("charts %d problems %v", len(cs), problems)
+	}
+	for _, c := range cs {
+		if len(c.Series) == 0 || len(c.Series[0].Points) == 0 {
+			t.Errorf("chart %s has no points: %+v", c.ID, c)
+		}
+		for _, s := range c.Series {
+			if len(s.Points) > 241 {
+				t.Errorf("chart %s series %s has %d points", c.ID, s.Name, len(s.Points))
+			}
+		}
+	}
+	for _, c := range cs {
+		if c.ID == "status" && len(c.Series[2].Points) == 0 {
+			t.Error("fake world has no 4xx points")
+		}
+	}
+	cc, problems := r.ContainerCharts(context.Background(), inventory.Container{Name: "shop-web", MemLimit: 256 << 20}, w)
+	if len(problems) != 0 || len(cc) != 4 {
+		t.Fatalf("container charts %d problems %v", len(cc), problems)
 	}
 }

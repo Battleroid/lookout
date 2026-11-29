@@ -91,6 +91,9 @@ type Reader struct {
 	fetched time.Time
 	have    bool
 	flight  *flight
+
+	rmu    sync.Mutex // guards ranges, the chart range cache (charts.go)
+	ranges map[rangeKey]*rangeEntry
 }
 
 type flight struct {
