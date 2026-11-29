@@ -180,13 +180,15 @@ func promOK(rw http.ResponseWriter, data any) {
 }
 
 func promErr(rw http.ResponseWriter, code int, typ string) {
-	rw.Header().Set("Content-Type", "application/json")
-	rw.WriteHeader(code)
-	writeJSONBody(rw, map[string]any{"status": "error", "errorType": typ, "error": "bad request"})
+	writeJSONStatus(rw, code, map[string]any{"status": "error", "errorType": typ, "error": "bad request"})
 }
 
 func fnum(v float64) string { return strconv.FormatFloat(v, 'g', -1, 64) }
 
+// promHandler answers by metric name only. It ignores label matchers, regexp
+// matchers, aggregations and functions, so a test against it cannot prove that
+// a query selects the right series; selector correctness belongs to the
+// query-builder unit tests.
 func (w *World) promHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/query", func(rw http.ResponseWriter, r *http.Request) {
@@ -238,7 +240,7 @@ func (w *World) promHandler() http.Handler {
 		promOK(rw, map[string]any{"resultType": "matrix", "result": result})
 	})
 	mux.HandleFunc("GET /api/v1/targets", func(rw http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("state") != "active" {
+		if s := r.URL.Query().Get("state"); s != "" && s != "active" { // absent means active, as in the real API
 			promErr(rw, http.StatusBadRequest, "bad_data")
 			return
 		}

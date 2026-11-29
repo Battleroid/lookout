@@ -2,6 +2,7 @@ package fakes
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -141,7 +142,7 @@ func TestDockerRawCarriesPlantedSecrets(t *testing.T) {
 
 func TestDockerProtocol(t *testing.T) {
 	r := newRig(t)
-	for _, m := range []string{http.MethodPost, http.MethodPut, http.MethodDelete, http.MethodHead} {
+	for _, m := range []string{http.MethodPost, http.MethodPut, http.MethodDelete} {
 		req, _ := http.NewRequest(m, r.dockerS+"/v1.47/containers/json", nil)
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
@@ -151,6 +152,42 @@ func TestDockerProtocol(t *testing.T) {
 		if resp.StatusCode != http.StatusMethodNotAllowed {
 			t.Errorf("%s: %d", m, resp.StatusCode)
 		}
+	}
+	// HEAD behaves like GET without a body on allowed paths.
+	for p, want := range map[string]int{"/v1.47/containers/json": 200, "/v1.47/events": 200, "/v1.47/nope": 404} {
+		resp, err := http.Head(r.dockerS + p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("HEAD %s: %d", p, resp.StatusCode)
+		}
+	}
+	// /networks omits Containers; /networks/{id} has them.
+	var list []map[string]any
+	resp, err := http.Get(r.dockerS + "/v1.47/networks")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	for _, n := range list {
+		if _, has := n["Containers"]; has {
+			t.Errorf("network %v lists containers", n["Name"])
+		}
+	}
+	resp, err = http.Get(r.dockerS + "/v1.47/networks/" + hexID("network:proxy"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var one map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&one)
+	_ = resp.Body.Close()
+	if _, has := one["Containers"]; !has {
+		t.Error("network by id lacks containers")
 	}
 	for _, p := range []string{"/v1.47/nope", "/containers/json", "/v1.47/containers/abc/json", "/v1.47/exec"} {
 		resp, err := http.Get(r.dockerS + p)
@@ -200,7 +237,10 @@ func TestStopEmitsDie(t *testing.T) {
 	r.w.waitSubs(t, 1)
 	id := r.idOf(t, "shop-api")
 	r.w.Stop("shop-api")
-	e := next(t, evs)
+	k, e, st := next(t, evs), next(t, evs), next(t, evs)
+	if k.Action != "kill" || st.Action != "stop" || k.ID != id || st.ID != id {
+		t.Fatalf("order %s %s %s", k.Action, e.Action, st.Action)
+	}
 	if e.Type != "container" || e.Action != "die" || e.ID != id || e.Project != "shop" {
 		t.Fatalf("event %+v", e)
 	}
@@ -272,7 +312,7 @@ func TestDropEventsClosesStream(t *testing.T) {
 	evs, _ = r.dc.Events(ctx, time.Time{})
 	r.w.waitSubs(t, 1)
 	r.w.Stop("wiki-app")
-	if e := next(t, evs); e.Action != "die" {
+	if e := next(t, evs); e.Action != "kill" {
 		t.Fatalf("%+v", e)
 	}
 }
@@ -371,7 +411,7 @@ func TestAlertmanagerAndLoki(t *testing.T) {
 		proj = proj || a.Labels["compose_project"] == "shop"
 		inst = inst || a.Labels["instance"] == "https://wiki.example.com/"
 		name = name || a.Labels["name"] == "shop-web"
-		hostOnly = hostOnly || (a.Labels["compose_project"] == "" && a.Labels["name"] == "" && strings.HasPrefix(a.Labels["instance"], "192.0.2."))
+		hostOnly = hostOnly || (a.Labels["compose_project"] == "" && a.Labels["name"] == "" && a.Labels["instance"] == "host.docker.internal:9100")
 	}
 	if !proj || !inst || !name || !hostOnly {
 		t.Fatalf("alerts %+v", as)

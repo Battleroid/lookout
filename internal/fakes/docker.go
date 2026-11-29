@@ -4,27 +4,35 @@ import (
 	"encoding/json"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
 
 var created = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
-func writeJSON(rw http.ResponseWriter, v any) {
+func writeJSON(rw http.ResponseWriter, v any) { writeJSONStatus(rw, http.StatusOK, v) }
+
+// writeJSONStatus marshals before writing anything, so a marshal failure
+// becomes a 500 instead of a truncated body.
+func writeJSONStatus(rw http.ResponseWriter, code int, v any) {
 	b, err := json.Marshal(v)
 	if err != nil {
 		http.Error(rw, "marshal", http.StatusInternalServerError)
 		return
 	}
 	rw.Header().Set("Content-Type", "application/json")
+	rw.WriteHeader(code)
 	_, _ = rw.Write(b)
 }
 
 // dockerHandler enforces the read-only protocol: GET only, /v1.47 paths only.
 func (w *World) dockerHandler() http.Handler {
 	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			rw.Header().Set("Allow", http.MethodGet)
+		// HEAD answers like GET without a body (net/http drops it); the
+		// client never sends it, but the real API accepts it.
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			rw.Header().Set("Allow", "GET, HEAD")
 			http.Error(rw, `{"message":"method not allowed"}`, http.StatusMethodNotAllowed)
 			return
 		}
@@ -89,9 +97,17 @@ func (w *World) inspect(rw http.ResponseWriter, r *http.Request, id string) {
 		http.NotFound(rw, r)
 		return
 	}
-	state := map[string]any{"Status": c.state, "Running": c.running(), "StartedAt": created.Add(time.Hour).Format(time.RFC3339Nano)}
+	exit := 0
+	if !c.running() {
+		exit = 137
+	}
+	state := map[string]any{"Status": c.state, "Running": c.running(), "ExitCode": exit, "StartedAt": created.Add(time.Hour).Format(time.RFC3339Nano)}
 	if c.health != "" {
-		state["Health"] = map[string]any{"Status": c.health}
+		streak := 0
+		if c.health == "unhealthy" {
+			streak = 3
+		}
+		state["Health"] = map[string]any{"Status": c.health, "FailingStreak": streak}
 	}
 	cfg := map[string]any{"Image": c.image, "Env": c.env, "Cmd": c.cmd, "Entrypoint": nil, "Labels": c.labels()}
 	if len(c.healthTest) > 0 {
@@ -99,12 +115,12 @@ func (w *World) inspect(rw http.ResponseWriter, r *http.Request, id string) {
 	}
 	ports := map[string]any{}
 	for _, p := range c.ports {
-		key := itoa(p.private) + "/tcp"
+		key := strconv.Itoa(p.private) + "/tcp"
 		if p.public == 0 {
 			ports[key] = nil
 			continue
 		}
-		ports[key] = []map[string]string{{"HostIp": p.ip, "HostPort": itoa(p.public)}}
+		ports[key] = []map[string]string{{"HostIp": p.ip, "HostPort": strconv.Itoa(p.public)}}
 	}
 	nets := map[string]any{}
 	for _, a := range c.nets {
@@ -126,12 +142,9 @@ func (w *World) inspect(rw http.ResponseWriter, r *http.Request, id string) {
 	writeJSON(rw, doc)
 }
 
-func itoa(n int) string {
-	b, _ := json.Marshal(n)
-	return string(b)
-}
-
-func (w *World) networkDoc(name string) map[string]any {
+// networkDoc is the network document. Like the real API, only the by-id
+// endpoint lists the attached containers; /networks omits them.
+func (w *World) networkDoc(name string, withContainers bool) map[string]any {
 	members := map[string]any{}
 	for _, c := range w.containers {
 		if !c.running() {
@@ -143,10 +156,14 @@ func (w *World) networkDoc(name string) map[string]any {
 			}
 		}
 	}
-	return map[string]any{
+	doc := map[string]any{
 		"Id": hexID("network:" + name), "Name": name, "Driver": "bridge", "Scope": "local",
-		"Internal": false, "Labels": map[string]string{"com.docker.compose.network": name}, "Containers": members,
+		"Internal": false, "Labels": map[string]string{"com.docker.compose.network": name},
 	}
+	if withContainers {
+		doc["Containers"] = members
+	}
+	return doc
 }
 
 func (w *World) listNetworks(rw http.ResponseWriter) {
@@ -155,7 +172,7 @@ func (w *World) listNetworks(rw http.ResponseWriter) {
 	sort.Strings(names)
 	out := make([]map[string]any, 0, len(names))
 	for _, n := range names {
-		out = append(out, w.networkDoc(n))
+		out = append(out, w.networkDoc(n, false))
 	}
 	w.mu.Unlock()
 	writeJSON(rw, out)
@@ -166,7 +183,7 @@ func (w *World) network(rw http.ResponseWriter, r *http.Request, id string) {
 	var doc map[string]any
 	for _, n := range w.networks {
 		if hexID("network:"+n) == id {
-			doc = w.networkDoc(n)
+			doc = w.networkDoc(n, true)
 		}
 	}
 	w.mu.Unlock()
@@ -186,9 +203,13 @@ func (w *World) serveEvents(rw http.ResponseWriter, r *http.Request) {
 		http.Error(rw, "no streaming", http.StatusInternalServerError)
 		return
 	}
+	rw.Header().Set("Content-Type", "application/json")
+	if r.Method == http.MethodHead {
+		rw.WriteHeader(http.StatusOK)
+		return
+	}
 	s := w.subscribe()
 	defer w.unsubscribe(s)
-	rw.Header().Set("Content-Type", "application/json")
 	rw.WriteHeader(http.StatusOK)
 	fl.Flush()
 	for {
@@ -204,9 +225,4 @@ func (w *World) serveEvents(rw http.ResponseWriter, r *http.Request) {
 			fl.Flush()
 		}
 	}
-}
-
-func writeJSONBody(rw http.ResponseWriter, v any) {
-	b, _ := json.Marshal(v)
-	_, _ = rw.Write(b)
 }

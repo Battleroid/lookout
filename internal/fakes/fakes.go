@@ -181,13 +181,16 @@ func (w *World) find(name string) *container {
 	return nil
 }
 
-// Stop stops a container and emits a die event. Unknown names are ignored.
+// Stop stops a container and emits kill, die and stop events, in the order
+// the daemon does. Unknown names are ignored.
 func (w *World) Stop(name string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if c := w.find(name); c != nil && c.running() {
 		c.state, c.health = "exited", ""
+		w.emit("kill", c)
 		w.emit("die", c)
+		w.emit("stop", c)
 	}
 }
 

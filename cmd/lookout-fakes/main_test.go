@@ -4,9 +4,12 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"io"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -89,12 +92,31 @@ func TestRunServesAndStopsCleanly(t *testing.T) {
 	}
 
 	// An open events stream must not block shutdown.
-	evs, _ := dc.Events(c, time.Time{})
-	_ = evs
-	time.Sleep(50 * time.Millisecond)
-
+	// Do returns once the fake has registered the subscriber and flushed
+	// headers, so the stream is genuinely open when the server shuts down.
 	sock := strings.TrimPrefix(env["LOOKOUT_DOCKER_HOST"], "unix://")
+	tmp := filepath.Dir(sock)
+	if fi, err := os.Stat(tmp); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("temp dir %v mode %v", err, fi)
+	}
+	clientCtx, clientCancel := context.WithCancel(c)
+	defer clientCancel()
+	hcu := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "unix", sock)
+	}}}
+	defer hcu.CloseIdleConnections()
+	req, _ := http.NewRequestWithContext(clientCtx, http.MethodGet, "http://docker/v1.47/events", nil)
+	resp, err := hcu.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
 	cancel()
+	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+		t.Logf("stream ended with %v", err) // a reset is fine; hanging is not
+	}
+	_ = resp.Body.Close()
+	clientCancel()
 	select {
 	case err := <-done:
 		if err != nil {
@@ -103,7 +125,7 @@ func TestRunServesAndStopsCleanly(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("run did not return after cancel")
 	}
-	if _, err := os.Stat(sock); !os.IsNotExist(err) {
-		t.Fatalf("socket not cleaned up: %v", err)
+	if _, err := os.Stat(tmp); !os.IsNotExist(err) {
+		t.Fatalf("temp dir not removed: %v", err)
 	}
 }
