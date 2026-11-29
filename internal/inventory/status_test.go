@@ -143,3 +143,20 @@ func TestAlertInstanceScrubbed(t *testing.T) {
 		}
 	}
 }
+
+// scrubInstance never lets a password through, whatever the value's shape.
+func TestScrubInstanceNoPassword(t *testing.T) {
+	for in, want := range map[string]string{
+		"u:pass@host/a://b":        "host/a://b",
+		"u:pass@host:9100":         "host:9100",
+		"https://u:pass@h/x?t=1#f": "https://h/x",
+		"mailto:pass@h":            "h",
+		"HTTPS://u:pass@h/":        "https://h/",
+		"x:opaque://u:pass@h":      "[url]",
+	} {
+		got := scrubInstance(in)
+		if got != want || strings.Contains(got, "pass") {
+			t.Errorf("scrubInstance(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

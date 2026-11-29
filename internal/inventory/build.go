@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"path"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -515,12 +516,15 @@ func maskLabels(in map[string]string) map[string]string {
 }
 
 // scrubInstance removes userinfo, query and fragment from an instance label,
-// which can be a probed URL (blackbox). A URL that does not parse becomes
-// "[url]".
+// which can be a probed URL (blackbox). Only a value that starts with a
+// scheme and "://" is parsed as a URL; one that does not parse, or parses as
+// opaque, becomes "[url]". Anything else is cut at "?" or "#" and loses what
+// precedes the last "@" before the first "/"; if an "@" still remains, it
+// becomes "[url]" too.
 func scrubInstance(v string) string {
-	if strings.Contains(v, "://") {
+	if schemeRE.MatchString(v) {
 		u, err := url.Parse(v)
-		if err != nil {
+		if err != nil || u.Opaque != "" {
 			return "[url]"
 		}
 		u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, "", false, "", ""
@@ -536,8 +540,13 @@ func scrubInstance(v string) string {
 			v += "/" + rest
 		}
 	}
+	if strings.Contains(v, "@") {
+		return "[url]"
+	}
 	return v
 }
+
+var schemeRE = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
 
 // dockerLabelKey maps a Prometheus-sanitized label name back to a Docker key
 // when it starts with a kept prefix; other names are returned unchanged,
