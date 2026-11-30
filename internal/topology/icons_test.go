@@ -42,13 +42,22 @@ func TestIconFor(t *testing.T) {
 
 func TestLegend(t *testing.T) {
 	g := Graph{}
-	g.Edges = []Edge{{State: EdgeActive}, {State: EdgeNormal}}
+	g.Edges = []Edge{{State: EdgeActive}, {State: EdgeActive}}
 	if len(g.Legend()) != 0 {
-		t.Errorf("one non-empty state: legend %v", g.Legend())
+		t.Errorf("one style: legend %v", g.Legend())
+	}
+	// Plain edges are a style of their own.
+	g.Edges = append(g.Edges, Edge{State: EdgeNormal})
+	if l := g.Legend(); len(l) != 2 || l[1].Text != "link" || l[1].Dashed {
+		t.Errorf("active and plain: legend %v", l)
 	}
 	g.Edges = append(g.Edges, Edge{State: EdgeAsync}, Edge{State: EdgeDown})
 	l := g.Legend()
-	if len(l) != 3 || l[0].Text != "request path" || l[1].Text != "scheduled" || l[2].Text != "failing" {
+	if len(l) != 4 || l[0].Text != "request path" || l[1].Text != "link" || l[2].Text != "scheduled" || l[3].Text != "failing" {
 		t.Errorf("legend = %v", l)
+	}
+	g.PlainLegend, g.AsyncLegend = "depends on", "unknown"
+	if l := g.Legend(); l[1].Text != "depends on" || l[2].Text != "unknown" {
+		t.Errorf("builder texts: legend %v", l)
 	}
 }

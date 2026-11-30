@@ -38,7 +38,7 @@ func containerHref(st inventory.Stack, name string) string {
 // named volume it mounts, then to its ZFS dataset, the pool and the newest
 // snapshot. tmpfs mounts are skipped. The result is laid out.
 func Storage(st inventory.Stack, r readings.Readings, now time.Time) Graph {
-	g := Graph{}
+	g := Graph{PlainLegend: "data path"}
 	pools := map[string]readings.Pool{}
 	for _, p := range r.Host.Pools {
 		pools[p.Name] = p

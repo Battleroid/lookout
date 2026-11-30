@@ -62,7 +62,7 @@ func TestLoggingLokiDown(t *testing.T) {
 	if web, _ := find(g, KindContainer, "shop-web"); web.Host != "web" || web.HostLong != "" {
 		t.Fatalf("host %q %q without Loki", web.Host, web.HostLong)
 	}
-	if s, l := rateLabels(logs.Rate{LinesPerMin: fp(0.04), ErrorsPerMin: nil}); s != "0.04/min" || l != "0.04 lines/min" {
+	if s, l := rateLabels(logs.Rate{LinesPerMin: fp(0.04), ErrorsPerMin: nil}); s != "<0.1/min" || l != "0.04 lines/min" {
 		t.Fatal(s, l)
 	}
 	if s, l := rateLabels(logs.Rate{LinesPerMin: fp(8.2), ErrorsPerMin: fp(0.4)}); s != "8.2/min · 0.4 err" || l != "8.2 lines/min · 0.4 errors/min" {

@@ -148,8 +148,15 @@ func TestStackDiagramsPanel(t *testing.T) {
 			t.Errorf("no %s icon", want)
 		}
 	}
-	if strings.Contains(body, `class="pb-legend"`) {
-		t.Errorf("legend with one edge style")
+	// Traffic mixes the request path with a dependency, logging the request
+	// and alert paths; storage has plain mount edges only, so no legend.
+	if n := strings.Count(body, `class="pb-legend"`); n != 2 {
+		t.Errorf("%d legends, want traffic and logging", n)
+	}
+	for _, want := range []string{">depends on</span>", ">alert path</span>"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("no legend entry %s", want)
+		}
 	}
 	if !strings.Contains(body, `href="/stacks/crowd/c/crowd-web"`) {
 		t.Errorf("no container link")
@@ -242,9 +249,10 @@ func TestDiagramsEmptyStates(t *testing.T) {
 }
 
 func TestDiagramsLegend(t *testing.T) {
-	// An unknown exposure draws a scheduled edge beside the request path.
+	// An unknown exposure draws a dashed edge, named "unknown", beside the
+	// request path.
 	body := diagramsPage(t, diagramSnap(), nil, "odd")
-	for _, want := range []string{`<div class="pb-legend">`, "request path", "scheduled", `data-state="async"`} {
+	for _, want := range []string{`<div class="pb-legend">`, "request path", ">unknown</span>", `data-state="async"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("page lacks %q", want)
 		}

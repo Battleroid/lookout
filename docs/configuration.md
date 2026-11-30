@@ -52,7 +52,7 @@ Requests to sources time out after 5 seconds, never follow redirects, and cap th
 
 `lookout check-sources` shows which sources are reachable; see [deploy.md](deploy.md).
 
-The Diagrams tab of a stack's page labels its edges from Prometheus (route request rates, blackbox probes, ZFS usage and snapshots) and Loki (each container's log rate). With either source down or not configured, those edges are drawn without their labels, and a failing probe can't be shown.
+The Diagrams tab of a stack's page reads Prometheus for its traffic and storage diagrams (route request rates and blackbox probes on the edges, ZFS usage on the dataset nodes, the newest snapshot's age) and Loki for its logging diagram (each container's log and error rate, on the container's node). With Prometheus down or not configured, those edges have no labels and a failing probe can't be shown; with Loki down or not configured, the container nodes show their service name instead of a rate.
 
 ### Logs (Loki)
 

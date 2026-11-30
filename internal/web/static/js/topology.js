@@ -14,7 +14,9 @@ const LANES = 2; // lanes per column: the right margin is 48px, so further edges
 const GAP = 2; // space between an arrow tip and the node it points at
 
 // Per edge state (data-state; "" is a plain edge): its path modifier, its
-// marker suffix and the word pbDiagramText says for it.
+// marker suffix and the word pbDiagramText says for it. An async edge labelled
+// "unknown" is an entry of unknown exposure, not scheduled work: it says
+// "unknown".
 const STATES = {
   '': { cls: '', marker: 'arrow', word: '' },
   active: { cls: 'pb-edge--active', marker: 'arrow-accent', word: '' },
@@ -22,7 +24,7 @@ const STATES = {
   down: { cls: 'pb-edge--down', marker: 'arrow-down', word: 'down' },
 };
 const stateOf = (s) => (Object.hasOwn(STATES, s) ? STATES[s] : STATES['']);
-const stateWord = (s) => stateOf(s).word;
+const stateWord = (state, label) => (state === 'async' && label === 'unknown' ? 'unknown' : stateOf(state).word);
 
 const panel = document.getElementById('panel-diagrams');
 if (panel) init(panel);
@@ -110,7 +112,10 @@ function setup(diagram) {
         d,
         'marker-end': `url(#${prefix}-${st.marker})`,
       }));
-      if (e.label) {
+      // A dependency lane draws no text: lanes sit close together, so their
+      // labels would collide. The legend names them, and the spoken list
+      // keeps each edge's label.
+      if (e.label && end !== 'lane') {
         const text = svgEl('text', { class: 'pb-edge-label', ...label });
         text.textContent = e.label;
         labels.push({ text, room, full: e.label });
@@ -121,7 +126,7 @@ function setup(diagram) {
 
     if (!described) {
       described = true;
-      pbDiagramText(diagram, edges.map((e) => [e.from, e.to, e.state, e.label]), (e) => stateWord(e[2]));
+      pbDiagramText(diagram, edges.map((e) => [e.from, e.to, e.state, e.label]), (e) => stateWord(e[2], e[3]));
     }
   }
 
@@ -140,8 +145,8 @@ function setup(diagram) {
 // - "middle": centred on the path's midpoint, as many edges share both ends.
 // For end "lane" (b not to the right of a: both in one column, as with
 // depends_on), the path runs out LANE px (plus LANE_STEP on the column's
-// second lane) to the right of both nodes and back into b's
-// right-middle, with its label turned to run up just inside the lane.
+// second lane) to the right of both nodes and back into b's right-middle; it
+// has no label.
 function route(a, b, end, lane) {
   const n = (v) => Math.round(v * 10) / 10;
   const x1 = n(a.r);
@@ -149,16 +154,7 @@ function route(a, b, end, lane) {
   const y2 = n(b.cy);
   if (end === 'lane') {
     const x = n(Math.max(a.r, b.r) + LANE + LANE_STEP * lane);
-    // Turned to read upwards, the glyphs rise to the left of the baseline: the
-    // label sits just inside its lane, clear of the diagram's right edge and of
-    // the column's other lane.
-    const lx = n(x - 4);
-    const ly = n((y1 + y2) / 2);
-    return {
-      d: `M${x1} ${y1}H${x}V${y2}H${n(b.r + GAP)}`,
-      label: { x: lx, y: ly, 'text-anchor': 'middle', transform: `rotate(-90 ${lx} ${ly})` },
-      room: Math.abs(y2 - y1) - 2,
-    };
+    return { d: `M${x1} ${y1}H${x}V${y2}H${n(b.r + GAP)}` };
   }
   const x2 = n(b.l - GAP);
   const mx = n((x1 + x2) / 2);
@@ -171,16 +167,24 @@ function route(a, b, end, lane) {
 }
 
 // fit cuts a label that is wider than room px to fit, ending it with an
-// ellipsis, so no label runs under the next column's nodes. The full text
-// stays in a <title>, shown on hover (app.css lets labels take the pointer),
-// and in pbDiagramText's list.
+// ellipsis, so no label runs under the next column's nodes. It finds the
+// longest prefix that fits by binary search over code points (a few
+// measurements, and no split surrogate pair). The full text stays in a
+// <title>, shown on hover (app.css lets labels take the pointer), and in
+// pbDiagramText's list.
 function fit(text, full, room) {
   if (room <= 0 || text.getComputedTextLength() <= room) return;
-  let keep = full.length;
-  while (keep > 1 && text.getComputedTextLength() > room) {
-    keep--;
-    text.textContent = `${full.slice(0, keep).trimEnd()}…`;
+  const chars = Array.from(full);
+  const cut = (k) => `${chars.slice(0, k).join('').trimEnd()}…`;
+  let lo = 1; // the longest prefix known to fit, or 1 when none does
+  let hi = chars.length - 1; // the longest prefix that may still fit
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    text.textContent = cut(mid);
+    if (text.getComputedTextLength() <= room) lo = mid;
+    else hi = mid - 1;
   }
+  text.textContent = cut(lo);
   const title = document.createElementNS(NS, 'title');
   title.textContent = full;
   text.append(title);

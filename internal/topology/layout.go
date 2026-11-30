@@ -11,6 +11,9 @@ const (
 
 // Layout positions every node by Rank (column) and a row index, with one
 // left-to-right barycenter pass to reduce crossings. It is deterministic.
+// Leading empty columns are dropped (a stack without routes draws its
+// containers from the left), but empty columns between used ones stay, so an
+// edge across one still has room. Ranks themselves are left as built.
 func Layout(g *Graph) {
 	g.Width, g.Height = 0, 0
 	if len(g.Nodes) == 0 {
@@ -18,7 +21,7 @@ func Layout(g *Graph) {
 	}
 	// Columns hold node indexes; initial rows follow input order.
 	cols := map[int][]int{}
-	maxRank := 0
+	minRank, maxRank := -1, 0
 	for i := range g.Nodes {
 		r := g.Nodes[i].Rank
 		if r < 0 {
@@ -28,6 +31,9 @@ func Layout(g *Graph) {
 		cols[r] = append(cols[r], i)
 		if r > maxRank {
 			maxRank = r
+		}
+		if minRank < 0 || r < minRank {
+			minRank = r
 		}
 	}
 	ranks := make([]int, 0, len(cols))
@@ -86,13 +92,13 @@ func Layout(g *Graph) {
 	maxRows := 0
 	for i := range g.Nodes {
 		n := &g.Nodes[i]
-		n.X = n.Rank*colPitch + pad
+		n.X = (n.Rank-minRank)*colPitch + pad
 		n.Y = row[i]*rowPitch + pad
 		n.W = nodeW
 		if row[i]+1 > maxRows {
 			maxRows = row[i] + 1
 		}
 	}
-	g.Width = (maxRank+1)*colPitch - 48 + 2*pad
+	g.Width = (maxRank-minRank+1)*colPitch - 48 + 2*pad
 	g.Height = maxRows*rowPitch + 2*pad
 }

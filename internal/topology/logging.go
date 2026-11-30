@@ -28,7 +28,7 @@ const noContainers = "No containers."
 // edge to Docker has no label, since every container edge meets on one node.
 // Only the stack's own containers appear. The result is laid out.
 func Logging(st inventory.Stack, rates map[string]logs.Rate) Graph {
-	g := Graph{}
+	g := Graph{PlainLegend: "alert path"}
 	if len(st.Containers) == 0 {
 		g.Empty = noContainers
 		return g
@@ -64,8 +64,8 @@ func Logging(st inventory.Stack, rates map[string]logs.Rate) Graph {
 	return g
 }
 
-// rateLabels is a container's log rates, short ("12.3/min · 0.5 err", which
-// fits a node's host line) and long ("12.3 lines/min · 0.5 errors/min"), or
+// rateLabels is a container's log rates, short ("12.3/min · 0.5 err", "<0.1"
+// below 0.1, which fits a node's host line) and long ("12.3 lines/min · 0.5 errors/min"), or
 // both "" when the lines rate is unknown. An unknown errors rate is left out.
 func rateLabels(r logs.Rate) (short, long string) {
 	if r.LinesPerMin == nil {
@@ -75,10 +75,12 @@ func rateLabels(r logs.Rate) (short, long string) {
 	if !ok {
 		return "", ""
 	}
-	short, long = l+"/min", l+" lines/min"
+	ls, _ := shortRate(*r.LinesPerMin)
+	short, long = ls+"/min", l+" lines/min"
 	if r.ErrorsPerMin != nil {
 		if e, ok := sigDigits(*r.ErrorsPerMin); ok {
-			short += " · " + e + " err"
+			es, _ := shortRate(*r.ErrorsPerMin)
+			short += " · " + es + " err"
 			long += " · " + e + " errors/min"
 		}
 	}

@@ -217,8 +217,9 @@ async function edgeErrors(): Promise<string[]> {
   });
 }
 
-// labelErrors checks every edge label: it is not under any node, and it sits on its own edge, within 12px of the
-// edge's start or end height or of its midpoint (or, on a same-column lane, between the ends).
+// labelErrors checks every edge label: it is not under any node, it overlaps no other label, and it sits on its
+// own edge, within 12px of the edge's start or end height or of its midpoint. Same-column (dependency) lanes draw
+// no label at all.
 async function labelErrors(): Promise<string[]> {
   return page.evaluate(() => {
     const out: string[] = [];
@@ -229,8 +230,16 @@ async function labelErrors(): Promise<string[]> {
         const r = nodes.find((x) => x.dataset.id === id)!.getBoundingClientRect();
         return { l: r.left - o.left, r: r.right - o.left, t: r.top - o.top, b: r.bottom - o.top, cy: r.top - o.top + r.height / 2 };
       };
-      const labelled = [...d.querySelectorAll<HTMLElement>('ul[data-edges] > li')].filter((li) => li.textContent);
+      const lane = (li: HTMLElement) => box(li.dataset.to!).l < box(li.dataset.from!).r;
+      const labelled = [...d.querySelectorAll<HTMLElement>('ul[data-edges] > li')].filter((li) => li.textContent && !lane(li));
       const texts = [...d.querySelectorAll<SVGTextElement>('svg text.pb-edge-label')];
+      if (texts.length !== labelled.length) out.push(`${d.dataset.diagram}: ${texts.length} labels for ${labelled.length} labelled edges between columns`);
+      const rects = texts.map((t) => t.getBoundingClientRect());
+      rects.forEach((p, i) => rects.slice(i + 1).forEach((q, j) => {
+        if (p.left < q.right - 1 && p.right > q.left + 1 && p.top < q.bottom - 1 && p.bottom > q.top + 1) {
+          out.push(`${d.dataset.diagram} labels "${texts[i].textContent}" and "${texts[i + 1 + j].textContent}" overlap`);
+        }
+      }));
       texts.forEach((t, i) => {
         const li = labelled[i];
         const r = t.getBoundingClientRect();
@@ -240,11 +249,10 @@ async function labelErrors(): Promise<string[]> {
           const b = box(n.dataset.id!);
           if (l.l < b.r - 1 && l.r > b.l + 1 && l.t < b.b - 1 && l.b > b.t + 1) out.push(`${what} is under ${n.querySelector('.pb-node__name')?.textContent}`);
         }
+        if (!li) return;
         const a = box(li.dataset.from!);
         const c = box(li.dataset.to!);
-        const lane = c.l < a.r;
-        const near = lane ? l.cy > Math.min(a.cy, c.cy) && l.cy < Math.max(a.cy, c.cy)
-          : [a.cy, c.cy, (a.cy + c.cy) / 2].some((y) => Math.abs(l.cy - y) <= 12);
+        const near = [a.cy, c.cy, (a.cy + c.cy) / 2].some((y) => Math.abs(l.cy - y) <= 12);
         if (!near) out.push(`${what} is not on its edge ${li.dataset.from} -> ${li.dataset.to}`);
       });
     }
@@ -1082,8 +1090,14 @@ test('diagrams tab draws each of its three diagrams: one arrow per edge, between
     expect(svg.markers).toEqual([`${name}-arrow`, `${name}-arrow-accent`, `${name}-arrow-down`]);
     expect(svg.heads).toEqual(['pb-arrowhead', 'pb-arrowhead pb-arrowhead--accent', 'pb-arrowhead pb-arrowhead--down']);
     for (const end of svg.ends) expect(svg.markers.map((m) => `url(#${m})`), `${name}: marker-end ${end}`).toContain(end);
-    const labels = await d.locator('ul[data-edges] > li').evaluateAll((ls) => ls.map((l) => l.textContent).filter((t) => t));
-    expect(svg.labels, `${name}: one label per labelled edge`).toEqual(labels);
+    // Every labelled edge between columns shows its label; a same-column (dependency) lane shows none.
+    const labels = await d.evaluate((dg) => {
+      const at = (id: string) => [...dg.querySelectorAll<HTMLElement>('.pb-node')].find((n) => n.dataset.id === id)!.getBoundingClientRect();
+      return [...dg.querySelectorAll<HTMLElement>('ul[data-edges] > li')]
+        .filter((li) => li.textContent && at(li.dataset.to!).left >= at(li.dataset.from!).right)
+        .map((li) => li.textContent);
+    });
+    expect(svg.labels, `${name}: one label per labelled edge between columns`).toEqual(labels);
   }
   expect(await edgeErrors()).toEqual([]);
   expect(await labelErrors()).toEqual([]);
@@ -1150,39 +1164,100 @@ test('diagrams draw when their tab was hidden at load, and a resize redraws them
   }
 });
 
-test('a depends_on cycle draws its two edges on separate lanes', async () => {
-  // The fakes have one depends_on (shop-api on shop-db); serve the shop page with the reverse edge added too.
-  await page.route('**/stacks/shop', async (route) => {
+// servedWith opens path with its HTML passed through edit, for shapes the fakes don't have. The handler only
+// records and always fulfils; the caller checks what it recorded, so a broken edit fails with its message
+// instead of hanging the navigation.
+async function servedWith(path: string, edit: (html: string) => string): Promise<string[]> {
+  const bodies: string[] = [];
+  const glob = `**${path.split('#')[0]}`;
+  await page.route(glob, async (route) => {
     const res = await route.fetch();
-    const body = (await res.text()).replace(/(<li data-from="(n[0-9a-f]{12})" data-to="(n[0-9a-f]{12})" data-state="">depends on<\/li>)/,
-      '$1<li data-from="$3" data-to="$2" data-state="">depends on</li>');
-    expect(body.match(/>depends on<\/li>/g), 'the cycle is in the page').toHaveLength(2);
+    const body = edit(await res.text());
+    bodies.push(body);
     await route.fulfill({ response: res, body });
   });
   try {
-    await fresh('/stacks/shop#panel-diagrams');
-    await diagramsDrawn('shop with a cycle');
-    const lanes = await page.locator('#panel-diagrams .pb-diagram[data-diagram="traffic"]').evaluate((d) => {
-      const lis = [...d.querySelectorAll<HTMLElement>('ul[data-edges] > li')];
-      const paths = [...d.querySelectorAll('svg path.pb-edge')];
-      const labels = [...d.querySelectorAll('svg text.pb-edge-label')].filter((t) => t.textContent === 'depends on');
-      return {
-        // The lane is the x of the path's vertical run: its first H.
-        xs: lis.flatMap((li, i) => (li.textContent === 'depends on' ? [Number(/H(-?[\d.]+)/.exec(paths[i].getAttribute('d') || '')![1])] : [])),
-        labels: labels.map((t) => t.getAttribute('x')),
-        width: d.clientWidth,
-      };
-    });
-    expect(lanes.xs).toHaveLength(2);
-    expect(lanes.xs[0], 'a -> b and b -> a use different lanes').not.toBe(lanes.xs[1]);
-    expect(Math.abs(lanes.xs[0] - lanes.xs[1])).toBe(16);
-    expect(new Set(lanes.labels).size, 'their labels sit apart').toBe(2);
-    for (const x of lanes.xs) expect(x, 'each lane is inside the diagram').toBeLessThan(lanes.width);
-    expect(await edgeErrors()).toEqual([]);
-    expect(await labelErrors()).toEqual([]);
+    await fresh(path);
   } finally {
-    await page.unroute('**/stacks/shop');
+    await page.unroute(glob);
   }
+  return bodies;
+}
+
+// nodeIdOf is the data-id of the diagram node whose name links to container c of the shop stack.
+function nodeIdOf(html: string, c: string): string {
+  const m = new RegExp(`data-id="(n[0-9a-f]{12})"[^>]*>(?:(?!</div>).)*?href="/stacks/shop/c/${c}"`).exec(html);
+  return m ? m[1] : '';
+}
+
+// laneXs is the x of each "depends on" edge's vertical run (its path's first H) in shop's traffic diagram.
+async function laneXs() {
+  return page.locator('#panel-diagrams .pb-diagram[data-diagram="traffic"]').evaluate((d) => {
+    const lis = [...d.querySelectorAll<HTMLElement>('ul[data-edges] > li')];
+    const paths = [...d.querySelectorAll('svg path.pb-edge')];
+    return {
+      xs: lis.flatMap((li, i) => (li.textContent === 'depends on' ? [Number(/H(-?[\d.]+)/.exec(paths[i].getAttribute('d') || '')![1])] : [])),
+      texts: [...d.querySelectorAll('svg text.pb-edge-label')].filter((t) => (t.textContent || '').startsWith('dep')).length,
+      width: d.clientWidth,
+    };
+  });
+}
+
+test('a depends_on cycle draws its two edges on separate lanes, without text', async () => {
+  // The fakes have one depends_on (shop-api on shop-db); serve the shop page with the reverse edge added too.
+  const re = /(<li data-from="(n[0-9a-f]{12})" data-to="(n[0-9a-f]{12})" data-state="">depends on<\/li>)/;
+  const bodies = await servedWith('/stacks/shop#panel-diagrams', (html) => html.replace(re, '$1<li data-from="$3" data-to="$2" data-state="">depends on</li>'));
+  expect(bodies).toHaveLength(1);
+  expect(bodies[0].match(/>depends on<\/li>/g), 'the cycle is in the page').toHaveLength(2);
+  await diagramsDrawn('shop with a cycle');
+  const lanes = await laneXs();
+  expect(lanes.xs).toHaveLength(2);
+  expect(Math.abs(lanes.xs[0] - lanes.xs[1]), 'a -> b and b -> a use different lanes').toBe(16);
+  for (const x of lanes.xs) expect(x, 'each lane is inside the diagram').toBeLessThan(lanes.width);
+  expect(lanes.texts, 'no lane draws text').toBe(0);
+  expect(await edgeErrors()).toEqual([]);
+  expect(await labelErrors()).toEqual([]);
+});
+
+test('three dependencies all draw, with no lane text, the legend naming them and the spoken list keeping them', async () => {
+  // web -> api and web -> db, beside the fakes' api -> db.
+  const bodies = await servedWith('/stacks/shop#panel-diagrams', (html) => {
+    const web = nodeIdOf(html, 'shop-web');
+    const api = nodeIdOf(html, 'shop-api');
+    const db = nodeIdOf(html, 'shop-db');
+    if (!web || !api || !db) return html;
+    return html.replace(/(<li data-from="n[0-9a-f]{12}" data-to="n[0-9a-f]{12}" data-state="">depends on<\/li>)/,
+      `$1<li data-from="${web}" data-to="${api}" data-state="">depends on</li><li data-from="${web}" data-to="${db}" data-state="">depends on</li>`);
+  });
+  expect(bodies).toHaveLength(1);
+  expect(bodies[0].match(/>depends on<\/li>/g), 'three dependencies are in the page').toHaveLength(3);
+  await diagramsDrawn('shop with three dependencies');
+  const traffic = page.locator('#panel-diagrams .pb-diagram[data-diagram="traffic"]');
+  const lanes = await laneXs();
+  expect(lanes.xs, 'every dependency is drawn').toHaveLength(3);
+  expect(lanes.texts, 'no lane draws text').toBe(0);
+  await expect(traffic.locator('svg text.pb-edge-label', { hasText: 'depends on' })).toHaveCount(0);
+  const legend = page.locator('#panel-diagrams section:has(.pb-diagram[data-diagram="traffic"]) .pb-legend');
+  await expect(legend, 'the legend names the dependency lanes').toContainText('depends on');
+  await expect(traffic.locator('ul.pb-sr > li', { hasText: 'depends on' }), 'each dependency is spoken').toHaveCount(3);
+  expect(await edgeErrors()).toEqual([]);
+  expect(await labelErrors()).toEqual([]);
+});
+
+test('an entry of unknown exposure is spoken as unknown, not scheduled', async () => {
+  // The fakes' routes all have a known exposure: serve shop with its Internet -> Router edge marked unknown, as
+  // the server marks it for a route whose exposure is unknown.
+  const bodies = await servedWith('/stacks/shop#panel-diagrams', (html) => html.replace(
+    /(<div class="pb-diagram" data-flow data-diagram="traffic"(?:(?!<\/ul>).)*?<li data-from="n[0-9a-f]{12}" data-to="n[0-9a-f]{12}" data-state=")active(">)(<\/li>)/s,
+    '$1async$2unknown$3'));
+  expect(bodies).toHaveLength(1);
+  expect(bodies[0], 'an unknown entry edge is in the page').toMatch(/data-state="async">unknown<\/li>/);
+  await diagramsDrawn('shop with an unknown entry');
+  const spoken = await page.locator('#panel-diagrams .pb-diagram[data-diagram="traffic"] ul.pb-sr > li').allTextContents();
+  const unknown = spoken.filter((l) => l.includes(', unknown'));
+  expect(unknown, 'the edge says unknown').toHaveLength(1);
+  expect(unknown[0]).toMatch(/, unknown, unknown$/);
+  expect(spoken.filter((l) => l.includes('scheduled')), 'nothing is called scheduled').toEqual([]);
 });
 
 test('a container link in a diagram shows its focus ring on its node', async () => {

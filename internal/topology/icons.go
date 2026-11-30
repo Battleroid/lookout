@@ -71,24 +71,42 @@ type LegendItem struct {
 	Dashed bool
 }
 
-// Legend lists the swatches for the edge states the graph uses, or nothing
-// unless more than one non-empty state is in use.
+// Legend lists the swatches for the edge states the graph uses, plain edges
+// included. It is empty unless more than one style is in use or an edge joins
+// two nodes of one column: such a (dependency) edge is drawn without text, so
+// the legend is what names it.
 func (g Graph) Legend() []LegendItem {
 	used := map[EdgeState]bool{}
-	for _, e := range g.Edges {
-		if e.State != EdgeNormal {
-			used[e.State] = true
-		}
+	rank := make(map[string]int, len(g.Nodes))
+	for _, n := range g.Nodes {
+		rank[n.ID] = n.Rank
 	}
-	if len(used) < 2 {
+	sameColumn := false
+	for _, e := range g.Edges {
+		used[e.State] = true
+		fromRank, okF := rank[e.From]
+		toRank, okT := rank[e.To]
+		sameColumn = sameColumn || (okF && okT && fromRank == toRank)
+	}
+	if len(used) < 2 && !sameColumn {
 		return nil
+	}
+	plain, async := g.PlainLegend, g.AsyncLegend
+	if plain == "" {
+		plain = "link"
+	}
+	if async == "" {
+		async = "scheduled"
 	}
 	var out []LegendItem
 	if used[EdgeActive] {
 		out = append(out, LegendItem{Text: "request path", Color: "--c:var(--accent)"})
 	}
+	if used[EdgeNormal] {
+		out = append(out, LegendItem{Text: plain, Color: "--c:var(--ink-muted)"})
+	}
 	if used[EdgeAsync] {
-		out = append(out, LegendItem{Text: "scheduled", Color: "--c:var(--ink-muted)", Dashed: true})
+		out = append(out, LegendItem{Text: async, Color: "--c:var(--ink-muted)", Dashed: true})
 	}
 	if used[EdgeDown] {
 		out = append(out, LegendItem{Text: "failing", Color: "--c:var(--down)", Dashed: true})

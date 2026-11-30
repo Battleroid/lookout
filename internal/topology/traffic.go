@@ -2,7 +2,6 @@ package topology
 
 import (
 	"math"
-	"net/url"
 	"strconv"
 	"strings"
 
@@ -30,17 +29,13 @@ const noRoutes = "No routes point at this stack."
 // edges between containers. Every container of the stack appears. The result
 // is laid out.
 func Traffic(st inventory.Stack, r readings.Readings) Graph {
-	g := Graph{}
+	g := Graph{PlainLegend: "depends on", AsyncLegend: "unknown"}
 	// Containers first, so every one appears.
 	svc := map[string][]string{} // service -> container node ids
 	byName := map[string]string{}
 	for _, c := range st.Containers {
-		n := Node{ID: NodeID(KindContainer, c.Name), Kind: KindContainer, Name: c.Name, Host: c.Service,
-			Rank: rankContainer}
-		if st.Name != inventory.UnmanagedStack && inventory.ValidStackName(st.Name) && inventory.ValidContainerName(c.Name) {
-			n.Href = "/stacks/" + url.PathEscape(st.Name) + "/c/" + url.PathEscape(c.Name)
-		}
-		id := g.AddNode(n)
+		id := g.AddNode(Node{ID: NodeID(KindContainer, c.Name), Kind: KindContainer, Name: c.Name, Host: c.Service,
+			Href: containerHref(st, c.Name), Rank: rankContainer})
 		byName[c.Name] = id
 		if c.Service != "" {
 			svc[c.Service] = append(svc[c.Service], id)
@@ -139,14 +134,23 @@ func addRoutes(g *Graph, st inventory.Stack, r readings.Readings, byName map[str
 	}
 }
 
-// reqLabel formats a request rate with three significant digits, or "" when
-// the value is not a usable rate.
+// reqLabel formats a request rate with three significant digits, "<0.1"
+// below 0.1, or "" when the value is not a usable rate.
 func reqLabel(v float64) string {
-	s, ok := sigDigits(v)
+	s, ok := shortRate(v)
 	if !ok {
 		return ""
 	}
 	return s + " req/s"
+}
+
+// shortRate is sigDigits, but "<0.1" for a rate above 0 and below 0.1, so a
+// label stays short enough to fit between two columns.
+func shortRate(v float64) (string, bool) {
+	if v > 0 && v < 0.1 {
+		return "<0.1", true
+	}
+	return sigDigits(v)
 }
 
 // sigDigits formats v with three significant digits and no trailing zeros. It
