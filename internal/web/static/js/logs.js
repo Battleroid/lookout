@@ -1,12 +1,18 @@
 // The stack page's Logs tab: a LogExplorer filled from /api/stacks/{name}/logs
 // for the TimeRange, an optional live tail over EventSource, and a link to
-// Grafana Explore. Nothing is fetched until the tab is first shown. Log text
-// is untrusted: it only ever reaches the page through the kit's pbAppend (which
-// escapes it) and Notice text is fixed or the server's fixed sentence.
+// Grafana Explore. Nothing is fetched until the tab is first shown. A
+// "contains" (|=) line filter, applied with Enter or by leaving the box, is
+// sent to the server so the fetch and the tail search the whole window, not
+// only the newest 1000 lines; the other operators filter the fetched lines in
+// the explorer. Log text is untrusted: it only ever reaches the page through
+// the kit's pbAppend (which escapes it) and Notice text is fixed or the
+// server's fixed sentence.
 import pbInit, { pbNoticeInto } from '/static/vendor/patchbay/patchbay.mjs';
 import { api } from './lib.js';
 
 const HIDDEN_CLOSE_MS = 60 * 1000; // a tail left unseen this long is closed
+const MAX_LINE_FILTER = 200; // runes; the API refuses a longer filter
+const CONTROL = /[\u0000-\u001f\u007f-\u009f]/; // the API refuses these in a filter
 
 const panel = document.getElementById('panel-logs');
 if (panel) init(panel);
@@ -33,6 +39,7 @@ function init(panel) {
   let source = null; // the open EventSource
   let unseenTimer = 0;
   let shown = ''; // what the Notice slot holds: "", "fetch" or "tail"
+  let applied = ''; // the line filter sent with the last fetch and tail; "" for none
 
   function showNotice(kind, title, body) {
     pbNoticeInto(slot, { status: 'warn', title, body });
@@ -71,6 +78,7 @@ function init(panel) {
     fresh.append(seed);
     const text = explorer.querySelector('[data-logx-line]');
     const op = explorer.querySelector('[data-logx-op] input:checked');
+    const focused = text && text === document.activeElement;
     if (text) fresh.querySelector('[data-logx-line]').value = text.value;
     if (op) {
       for (const r of fresh.querySelectorAll('[data-logx-op] input')) r.checked = r.value === op.value;
@@ -78,13 +86,29 @@ function init(panel) {
     explorer.replaceWith(fresh);
     explorer = fresh;
     pbInit(explorer);
+    if (focused) fresh.querySelector('[data-logx-line]').focus(); // an applied filter keeps the caret in the box
   }
+
+  // serverFilter is the line filter the API should apply: the box's text for
+  // the |= operator when the API accepts it, else "" (the explorer alone
+  // filters the fetched lines).
+  function serverFilter() {
+    const text = explorer.querySelector('[data-logx-line]');
+    const op = explorer.querySelector('[data-logx-op] input:checked');
+    const v = text ? text.value : '';
+    if (!op || op.value !== '|=' || !v || [...v].length > MAX_LINE_FILTER || CONTROL.test(v)) return '';
+    return v;
+  }
+  const tailURL = () => (applied ? `${path}/tail?${new URLSearchParams({ q: applied })}` : `${path}/tail`);
 
   const endsNow = () => range.pbRange().to === 'now';
   function syncLive() {
     const ok = endsNow();
     live.disabled = !ok;
     hint.hidden = ok;
+    // The hint describes the switch only while it explains why it is off.
+    if (ok) live.removeAttribute('aria-describedby');
+    else live.setAttribute('aria-describedby', hint.id);
     if (!ok && live.checked) live.checked = false;
   }
 
@@ -94,12 +118,15 @@ function init(panel) {
     syncLive();
     const r = range.pbRange();
     const qs = new URLSearchParams({ from: String(Math.round(r.fromMs)), to: String(Math.round(r.toMs)) });
+    applied = serverFilter();
+    if (applied) qs.set('q', applied);
     let res;
     try {
       res = await api('GET', `${path}?${qs}`);
     } catch (err) {
       if (mine !== seq) return;
       swap([]); // the previous range's lines must not stay on screen
+      newest = 0n; // nothing is shown, so the tail must not skip any line
       truncated.hidden = true;
       showNotice('fetch', 'Logs unavailable', err.message);
       if (live.checked) startTail();
@@ -147,7 +174,7 @@ function init(panel) {
 
   function startTail() {
     if (source) return;
-    const es = new EventSource(`${path}/tail`);
+    const es = new EventSource(tailURL());
     source = es;
     es.addEventListener('lines', (e) => {
       let lines;
@@ -187,7 +214,7 @@ function init(panel) {
   async function tailRefused() {
     const ctl = new AbortController();
     try {
-      const res = await fetch(`${path}/tail`, { credentials: 'same-origin', signal: ctl.signal });
+      const res = await fetch(tailURL(), { credentials: 'same-origin', signal: ctl.signal });
       const type = res.headers.get('Content-Type') || '';
       if (res.status === 429) return 'Too many live tails are open. Close one and try again.';
       if (res.status === 401 || res.status === 403 || (res.ok && !type.startsWith('text/event-stream'))) return 'Your session ended. Reload the page.';
@@ -231,6 +258,15 @@ function init(panel) {
     else syncLive();
   });
   live.addEventListener('change', () => (live.checked ? startTail() : stopTail()));
+  // Applying a line filter (Enter, leaving the box, or another operator)
+  // refetches when what the server should filter on has changed.
+  function applyFilter(e) {
+    if (!started || !e.target.closest('[data-logx]')) return;
+    if (e.type === 'keydown' && (e.key !== 'Enter' || !e.target.matches('[data-logx-line]'))) return;
+    if (serverFilter() !== applied) load();
+  }
+  panel.addEventListener('change', applyFilter);
+  panel.addEventListener('keydown', applyFilter);
   syncLive();
   document.addEventListener('pb:tabchange', () => {
     activate();
