@@ -60,7 +60,8 @@ function init(panel) {
 
   // swap replaces the explorer with a fresh copy of the page-load markup,
   // seeded with lines as a data block (set through textContent, never run),
-  // and carries the line filter and its operator over.
+  // and carries the line filter and its operator over. Matchers, level
+  // toggles, open details, Pause and any held lines reset.
   function swap(lines) {
     const fresh = pristine.cloneNode(true);
     for (const old of fresh.querySelectorAll('script[type="application/json"]')) old.remove();
@@ -97,7 +98,11 @@ function init(panel) {
     try {
       res = await api('GET', `${path}?${qs}`);
     } catch (err) {
-      if (mine === seq) showNotice('fetch', 'Logs unavailable', err.message);
+      if (mine !== seq) return;
+      swap([]); // the previous range's lines must not stay on screen
+      truncated.hidden = true;
+      showNotice('fetch', 'Logs unavailable', err.message);
+      if (live.checked) startTail();
       return;
     }
     if (mine !== seq) return;

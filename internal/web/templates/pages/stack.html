@@ -100,11 +100,11 @@
         </div>
       </div>
     </div>
-    <label class="pb-choice"><span>Live</span><input type="checkbox" role="switch" class="pb-switch" data-logs-live></label>
-    <span class="pb-note" data-logs-live-hint hidden>Live needs a range ending now</span>
+    <label class="pb-choice"><span>Live</span><input type="checkbox" role="switch" class="pb-switch" data-logs-live aria-describedby="logs-live-hint"></label>
+    <span class="pb-note" id="logs-live-hint" data-logs-live-hint hidden>Live needs a range ending now</span>
   </div>
   <div data-logs-notice hidden></div>
-  <p class="pb-note" data-logs-truncated hidden>Showing the newest 1000 lines. Narrow the range or add a filter.</p>
+  <p class="pb-note" data-logs-truncated hidden>Showing the newest 1000 lines. Narrow the time range to see older ones.</p>
   <div class="pb-log pb-logx" data-logx data-tags="container,level" data-max="1000" data-vars="--log-h:360px">
     <div class="pb-logx__query">
       <div class="pb-logx__matchers"><span class="pb-logx__brace" aria-hidden="true">{</span><input class="pb-logx__add" placeholder='add label matcher: container="shop-api"' aria-label="Add label matcher" spellcheck="false"><span class="pb-logx__brace" aria-hidden="true">}</span></div>
