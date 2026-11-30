@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"regexp"
 	"time"
 
 	"github.com/Battleroid/lookout/internal/grafana"
@@ -52,9 +51,6 @@ func New(d Deps) *Pages {
 
 // loadingRefresh is how often the loading page reloads itself, in seconds.
 const loadingRefresh = 5
-
-// containerNameRE bounds a requested container name.
-var containerNameRE = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,254}$`)
 
 // Register adds the pages' routes and the logs and metrics APIs, all for signed-in readers.
 func (p *Pages) Register(r *web.Router) {
@@ -148,7 +144,7 @@ func (p *Pages) errorRateTile(ctx context.Context, stack string) StackTile {
 
 func (p *Pages) container(w http.ResponseWriter, r *http.Request) {
 	name, cname := r.PathValue("name"), r.PathValue("container")
-	if !validStack(name) || !containerNameRE.MatchString(cname) {
+	if !validStack(name) || !inventory.ValidContainerName(cname) {
 		p.d.Errors.NotFound(w, r)
 		return
 	}

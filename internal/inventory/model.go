@@ -189,6 +189,12 @@ var stackNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,254}$`)
 // ValidStackName reports whether name can be a compose project's stack name.
 func ValidStackName(name string) bool { return stackNameRE.MatchString(name) }
 
+// containerNameRE bounds a requested container name.
+var containerNameRE = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,254}$`)
+
+// ValidContainerName reports whether name can be a container's detail page name.
+func ValidContainerName(name string) bool { return containerNameRE.MatchString(name) }
+
 // Stack returns a deep copy of the named stack. For UnmanagedStack it builds
 // a synthetic stack from the unmanaged containers, and reports false when
 // there are none.

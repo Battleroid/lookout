@@ -1,0 +1,169 @@
+package topology
+
+import (
+	"math"
+	"net/url"
+	"strconv"
+	"strings"
+
+	"github.com/Battleroid/lookout/internal/inventory"
+	"github.com/Battleroid/lookout/internal/readings"
+)
+
+// Traffic ranks, left to right.
+const (
+	rankEntry = iota
+	rankRouter
+	rankProxy
+	rankRoute
+	rankContainer
+)
+
+// noRoutes is the note shown when no route points at the stack.
+const noRoutes = "No routes point at this stack."
+
+// Traffic builds the request path of a stack: internet and LAN through the
+// router and Caddy to each route, then to its container, plus depends_on
+// edges between containers. Every container of the stack appears. The result
+// is laid out.
+func Traffic(st inventory.Stack, r readings.Readings) Graph {
+	g := Graph{}
+	// Containers first, so every one appears.
+	svc := map[string][]string{} // service -> container node ids
+	byName := map[string]string{}
+	for _, c := range st.Containers {
+		n := Node{ID: NodeID(KindContainer, c.Name), Kind: KindContainer, Name: c.Name, Host: c.Service,
+			Icon: "server", Rank: rankContainer}
+		if st.Name != inventory.UnmanagedStack && inventory.ValidStackName(st.Name) && inventory.ValidContainerName(c.Name) {
+			n.Href = "/stacks/" + url.PathEscape(st.Name) + "/c/" + url.PathEscape(c.Name)
+		}
+		id := g.AddNode(n)
+		byName[c.Name] = id
+		if c.Service != "" {
+			svc[c.Service] = append(svc[c.Service], id)
+		}
+	}
+
+	if len(st.Routes) > 0 {
+		addRoutes(&g, st, r, byName)
+	} else {
+		g.Empty = noRoutes
+	}
+
+	for _, c := range st.Containers {
+		from := byName[c.Name]
+		for _, dep := range c.DependsOn {
+			for _, to := range svc[dep] {
+				g.AddEdge(from, to, "depends on", EdgeNormal)
+			}
+		}
+	}
+	Layout(&g)
+	return g
+}
+
+// addRoutes adds the entry points, Caddy, the routes and their container edges.
+func addRoutes(g *Graph, st inventory.Stack, r readings.Readings, byName map[string]string) {
+	var inet, lan, unknown bool
+	for _, rt := range st.Routes {
+		switch rt.Exposure {
+		case "public", "basic_auth", "basic_auth_external":
+			inet = true
+		case "lan_only":
+			lan = true
+		default:
+			unknown = true
+		}
+	}
+	caddy := g.AddNode(Node{ID: NodeID(KindProxy, string(KindProxy)), Kind: KindProxy, Name: "Caddy",
+		Icon: "server", Role: "core", Rank: rankProxy})
+	if inet || unknown {
+		in := g.AddNode(Node{ID: NodeID(KindInternet, string(KindInternet)), Kind: KindInternet, Name: "Internet",
+			Icon: "cloud", Role: "edge", Rank: rankEntry})
+		router := g.AddNode(Node{ID: NodeID(KindRouter, string(KindRouter)), Kind: KindRouter, Name: "Router",
+			Icon: "server", Role: "edge", Rank: rankRouter})
+		if inet {
+			g.AddEdge(in, router, "", EdgeActive)
+		} else {
+			g.AddEdge(in, router, "unknown", EdgeAsync)
+		}
+		g.AddEdge(router, caddy, "", EdgeActive)
+	}
+	if lan || unknown {
+		l := g.AddNode(Node{ID: NodeID(KindLAN, string(KindLAN)), Kind: KindLAN, Name: "LAN",
+			Icon: "server", Role: "edge", Rank: rankEntry})
+		if lan {
+			g.AddEdge(l, caddy, "", EdgeActive)
+		} else {
+			g.AddEdge(l, caddy, "unknown", EdgeAsync)
+		}
+	}
+
+	for _, rt := range st.Routes {
+		path := rt.Path
+		if path == "" {
+			path = "/"
+		}
+		exp := rt.Exposure
+		if exp == "" {
+			exp = "unknown"
+		}
+		n := Node{ID: NodeID(KindRoute, rt.FQDN+"\x00"+rt.Path), Kind: KindRoute, Name: rt.FQDN,
+			Host: path + " · " + exp, Icon: "cloud", Rank: rankRoute}
+		var hr readings.HostReading
+		if k, ok := readings.HostKey(rt.FQDN); ok {
+			hr = r.Hosts[k]
+		}
+		state := EdgeActive
+		if hr.ProbeUp != nil && !*hr.ProbeUp {
+			n.Status = "down"
+			state = EdgeDown
+		}
+		id := g.AddNode(n)
+		label := ""
+		if v, ok := hr.Requests.Last(); ok {
+			label = reqLabel(v)
+		}
+		g.AddEdge(caddy, id, label, state)
+		if c, ok := byName[rt.Container]; ok {
+			g.AddEdge(id, c, portLabel(rt.Upstream), EdgeActive)
+		}
+	}
+}
+
+// reqLabel formats a request rate with three significant digits, or "" when
+// the value is not a usable rate.
+func reqLabel(v float64) string {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+		return ""
+	}
+	dec := 2
+	if v > 0 {
+		dec = 2 - int(math.Floor(math.Log10(v)))
+	}
+	dec = max(0, min(dec, 12))
+	s := strconv.FormatFloat(v, 'f', dec, 64)
+	if dec > 0 && strings.Contains(s, ".") {
+		s = strings.TrimRight(strings.TrimRight(s, "0"), ".")
+	}
+	return s + " req/s"
+}
+
+// portLabel is the part of upstream after the last ":", or "" when that is
+// not a number.
+func portLabel(upstream string) string {
+	i := strings.LastIndexByte(upstream, ':')
+	if i < 0 {
+		return ""
+	}
+	p := upstream[i+1:]
+	if p == "" || len(p) > 5 {
+		return ""
+	}
+	for _, c := range p {
+		if c < '0' || c > '9' {
+			return ""
+		}
+	}
+	return p
+}
