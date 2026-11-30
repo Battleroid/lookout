@@ -240,7 +240,7 @@ func TestDiagramsDegraded(t *testing.T) {
 			t.Errorf("reading label %q", e[4])
 		}
 	}
-	if strings.Contains(body, "/min") {
+	if strings.Contains(diagramsPanel(body), "/min") {
 		t.Errorf("a log rate with Loki not configured")
 	}
 	// Without Prometheus configured at all, too.
@@ -329,6 +329,16 @@ func TestDiagramsHeadingOrder(t *testing.T) {
 	}
 }
 
+// diagramsPanel is the Diagrams tab's markup in a stack page.
+func diagramsPanel(body string) string {
+	i := strings.Index(body, `id="panel-diagrams"`)
+	if i < 0 {
+		return ""
+	}
+	panel := body[i:]
+	return panel[:strings.Index(panel, `id="panel-networks"`)]
+}
+
 // lokiStub is a Loki that fails every query, or, with stall, answers none
 // until the caller gives up.
 type lokiStub struct{ stall bool }
@@ -353,6 +363,25 @@ func (l lokiStub) QueryMatrix(ctx context.Context, _ string, _, _ time.Time, _ t
 	return loki.Matrix{}, l.wait(ctx)
 }
 
+// With Loki configured but failing, the page still answers, the logging
+// diagram shows each container's service, and no rate appears.
+func TestDiagramsLokiFailing(t *testing.T) {
+	rec := apiGet(newSnapRouterLoki(t, diagramSnap(), nil, lokiStub{}), "/stacks/crowd", "")
+	if rec.Code != 200 {
+		t.Fatalf("status %d", rec.Code)
+	}
+	panel := diagramsPanel(rec.Body.String())
+	if strings.Contains(panel, "/min") || strings.Contains(panel, "lines/min") {
+		t.Errorf("a log rate with Loki failing")
+	}
+	logging := panel[strings.Index(panel, `data-diagram="logging"`):]
+	for _, want := range []string{`title="web">web</span>`, `title="api">api</span>`} {
+		if !strings.Contains(logging, want) {
+			t.Errorf("logging diagram lacks the service host line %s", want)
+		}
+	}
+}
+
 // A stalled Loki holds the stack page for one Loki timeout, not one per
 // lookup: the error tile and the container rates are fetched together.
 func TestStackPageLokiStalled(t *testing.T) {
@@ -365,5 +394,29 @@ func TestStackPageLokiStalled(t *testing.T) {
 	}
 	if took > 6*time.Second {
 		t.Errorf("page took %v with Loki stalled, want under 6s", took)
+	}
+}
+
+// Inventory strings that reach the diagrams (a mount destination, a volume
+// name and a dataset name) render as escaped text only.
+func TestDiagramsHostileStorageText(t *testing.T) {
+	snap := diagramSnap()
+	st := &snap.Stacks[0]
+	st.Mounts = []inventory.MountRef{
+		{Container: "crowd-api", Type: "bind", Source: "/srv/crowd/x", Destination: `/<img src=x>"d`, RW: true, Dataset: `tank/<img>"ds`},
+		{Container: "crowd-web", Type: "volume", Source: `vol<img>"v`, Volume: `vol<img>"v`, Destination: "/v", RW: true},
+	}
+	panel := diagramsPanel(diagramsPage(t, snap, nil, "crowd"))
+	if strings.Contains(panel, "<img") {
+		t.Errorf("unescaped <img in the panel")
+	}
+	for _, want := range []string{
+		`>rw /&lt;img src=x&gt;&#34;d</li>`,                              // the mount edge label
+		`title="tank/&lt;img&gt;&#34;ds">tank/&lt;img&gt;&#34;ds</span>`, // the dataset node name
+		`title="vol&lt;img&gt;&#34;v">vol&lt;img&gt;&#34;v</span>`,       // the volume host line
+	} {
+		if !strings.Contains(panel, want) {
+			t.Errorf("panel lacks %s", want)
+		}
 	}
 }
