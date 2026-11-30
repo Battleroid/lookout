@@ -1,0 +1,97 @@
+package topology
+
+import "sort"
+
+// fallbackIcon is the icon of a node whose kind or name is not in the maps.
+const fallbackIcon = "server"
+
+// kindIcons maps a node kind to a kit icon. Icons are never taken from
+// inventory strings.
+var kindIcons = map[Kind]string{
+	KindInternet:  "cloud",
+	KindLAN:       "home",
+	KindRouter:    "network",
+	KindProxy:     "lock",
+	KindRoute:     "link",
+	KindContainer: "server",
+	KindPath:      "folder",
+	KindVolume:    "database",
+	KindDataset:   "database",
+	KindPool:      "database",
+	KindSnapshots: "refresh",
+}
+
+// pipelineIcons maps the fixed pipeline node names to a kit icon.
+var pipelineIcons = map[string]string{
+	"Docker":       "server",
+	"Vector":       "activity",
+	"Loki":         "file",
+	"Grafana":      "chart",
+	"Rules":        "shield",
+	"Alertmanager": "bell",
+	"Notify":       "inbox",
+}
+
+// iconFor is the icon of a node: by kind, and by name for pipeline nodes.
+func iconFor(k Kind, name string) string {
+	if k == KindPipeline {
+		if i, ok := pipelineIcons[name]; ok {
+			return i
+		}
+		return fallbackIcon
+	}
+	if i, ok := kindIcons[k]; ok {
+		return i
+	}
+	return fallbackIcon
+}
+
+// Icons lists every icon name the maps can produce, sorted and without
+// duplicates, so a test can check them against the kit.
+func Icons() []string {
+	set := map[string]bool{fallbackIcon: true}
+	for _, i := range kindIcons {
+		set[i] = true
+	}
+	for _, i := range pipelineIcons {
+		set[i] = true
+	}
+	out := make([]string, 0, len(set))
+	for i := range set {
+		out = append(out, i)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// LegendItem is one swatch of a diagram's legend. Text is fixed.
+type LegendItem struct {
+	Text   string
+	Color  string // CSS custom property value for the swatch, from a fixed set
+	Dashed bool
+}
+
+// Legend lists the swatches for the edge states the graph uses, or nothing
+// unless more than one non-empty state is in use.
+func (g Graph) Legend() []LegendItem {
+	used := map[EdgeState]bool{}
+	for _, e := range g.Edges {
+		if e.State != EdgeNormal {
+			used[e.State] = true
+		}
+	}
+	if len(used) < 2 {
+		return nil
+	}
+	var out []LegendItem
+	if used[EdgeActive] {
+		out = append(out, LegendItem{Text: "request path", Color: "--c:var(--accent)"})
+	}
+	if used[EdgeAsync] {
+		out = append(out, LegendItem{Text: "scheduled", Color: "--c:var(--ink-muted)", Dashed: true})
+	}
+	if used[EdgeDown] {
+		out = append(out, LegendItem{Text: "failing", Color: "--c:var(--down)", Dashed: true})
+	}
+	return out
+}

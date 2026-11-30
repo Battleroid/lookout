@@ -1,0 +1,252 @@
+package pages_test
+
+import (
+	"context"
+	"errors"
+	"html"
+	"io"
+	"log/slog"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Battleroid/lookout/internal/inventory"
+	"github.com/Battleroid/lookout/internal/pages"
+	"github.com/Battleroid/lookout/internal/readings"
+	"github.com/Battleroid/lookout/internal/sources/prom"
+	"github.com/Battleroid/lookout/internal/web"
+)
+
+// failProm is a Prometheus that answers nothing.
+type failProm struct{}
+
+func (failProm) Query(context.Context, string, time.Time) (prom.Vector, error) {
+	return prom.Vector{}, errors.New("prom: down")
+}
+
+func (failProm) QueryRange(context.Context, string, time.Time, time.Time, time.Duration) (prom.Matrix, error) {
+	return prom.Matrix{}, errors.New("prom: down")
+}
+
+// newSnapRouter serves the pages over snap, with Prometheus api (nil: not
+// configured) and no Loki.
+func newSnapRouter(t *testing.T, snap inventory.Snapshot, api readings.PromAPI) *web.Router {
+	t.Helper()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	assets, err := web.NewAssets()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rd, err := web.NewRenderer(assets, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	errs := &web.ErrorPages{R: rd}
+	rt := web.NewRouter(log, "", false, web.RouterOptions{CSRF: web.NewCSRF([]byte(strings.Repeat("k", 32)))})
+	rt.SetErrorPages(errs)
+	rt.SetAuthenticator(sessionAuthn{})
+	var rdr *readings.Reader
+	if api != nil {
+		if rdr, err = readings.New(api, "", time.Now, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pages.New(pages.Deps{Render: rd, Errors: errs, Inv: snapInv{snap}, Readings: rdr}).Register(rt)
+	return rt
+}
+
+const hostileFQDN = "<img>.crowd.example.com"
+
+// diagramSnap is a stack shaped like the crowd stack: containers, a hostile
+// route host, a depends_on edge, mounts with a dataset and a volume.
+func diagramSnap() inventory.Snapshot {
+	return inventory.Snapshot{
+		BuiltAt: time.Now(),
+		Stacks: []inventory.Stack{{
+			Name: "crowd",
+			Containers: []inventory.Container{
+				{Name: "crowd-web", Service: "web", DependsOn: []string{"api"}},
+				{Name: "crowd-api", Service: "api"},
+			},
+			Routes: []inventory.Route{
+				{FQDN: hostileFQDN, Path: "/", Exposure: "public", Container: "crowd-web", Upstream: "crowd-web:8080"},
+				{FQDN: "lan.crowd.example.com", Path: "/", Exposure: "lan_only", Container: "crowd-api", Upstream: "crowd-api:8081"},
+			},
+			Mounts: []inventory.MountRef{
+				{Container: "crowd-api", Type: "bind", Source: "/srv/crowd/data", Destination: "/data", RW: true, Dataset: "tank/crowd"},
+				{Container: "crowd-web", Type: "volume", Source: "crowd_cache", Volume: "crowd_cache", Destination: "/cache", RW: true},
+			},
+		}, {Name: "odd", Containers: []inventory.Container{{Name: "odd-web", Service: "web"}},
+			Routes: []inventory.Route{{FQDN: "odd.example.com", Path: "/", Container: "odd-web"}}},
+			{Name: "bare", Containers: []inventory.Container{{Name: "bare-one", Service: "one"}}}},
+		Unmanaged: []inventory.Container{{Name: "loose-one"}},
+	}
+}
+
+var (
+	nodeRE    = regexp.MustCompile(`<div class="pb-node"[^>]*>`)
+	dataIDRE  = regexp.MustCompile(`data-id="([^"]*)"`)
+	safeIDRE  = regexp.MustCompile(`^n[0-9a-f]{12}$`)
+	styleRE   = regexp.MustCompile(`data-style="([^"]*)"`)
+	styleOKRE = regexp.MustCompile(`^(left|top|width|height|min-width):\d+px(;(left|top|width|height|min-width):\d+px)*$`)
+	edgeLIRE  = regexp.MustCompile(`<li data-from="([^"]*)" data-to="([^"]*)" data-state="([^"]*)">([^<]*)</li>`)
+)
+
+func diagramsPage(t *testing.T, snap inventory.Snapshot, api readings.PromAPI, stack string) string {
+	t.Helper()
+	rec := apiGet(newSnapRouter(t, snap, api), "/stacks/"+stack, "")
+	if rec.Code != 200 {
+		t.Fatalf("%s: %d", stack, rec.Code)
+	}
+	return rec.Body.String()
+}
+
+func TestStackDiagramsPanel(t *testing.T) {
+	body := diagramsPage(t, diagramSnap(), nil, "crowd")
+	for _, want := range []string{`id="tab-diagrams"`, `id="panel-diagrams"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("page lacks %q", want)
+		}
+	}
+	if i, j, k := strings.Index(body, `id="tab-metrics"`), strings.Index(body, `id="tab-diagrams"`), strings.Index(body, `id="tab-networks"`); i > j || j > k {
+		t.Errorf("Diagrams tab is not between Metrics and Networks")
+	}
+	for _, p := range []string{"traffic", "logging", "storage"} {
+		if n := strings.Count(body, `data-diagram="`+p+`"`); n != 1 {
+			t.Errorf("%s: %d diagrams", p, n)
+		}
+	}
+	nodes := nodeRE.FindAllString(body, -1)
+	// traffic: 2 containers + Caddy, Internet, Router, LAN, 2 routes = 8;
+	// logging: 7 pipeline + 2 containers = 9; storage: 2 containers, path,
+	// volume, dataset, pool = 6.
+	if len(nodes) != 8+9+6 {
+		t.Errorf("%d nodes, want 23", len(nodes))
+	}
+	for _, n := range nodes {
+		m := dataIDRE.FindStringSubmatch(n)
+		if m == nil || !safeIDRE.MatchString(m[1]) {
+			t.Errorf("node id in %q", n)
+		}
+	}
+	if n := strings.Count(body, `<ul hidden data-edges>`); n != 3 {
+		t.Errorf("%d edge lists, want 3", n)
+	}
+	for _, e := range edgeLIRE.FindAllStringSubmatch(body, -1) {
+		if !safeIDRE.MatchString(e[1]) || !safeIDRE.MatchString(e[2]) {
+			t.Errorf("edge ids %q %q", e[1], e[2])
+		}
+		switch e[3] {
+		case "", "active", "async", "down":
+		default:
+			t.Errorf("edge state %q", e[3])
+		}
+	}
+	for _, want := range []string{`pb-icon--cloud`, `pb-icon--network`, `pb-icon--lock`, `pb-icon--link`, `pb-icon--folder`, `pb-icon--database`, `pb-icon--activity`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("no %s icon", want)
+		}
+	}
+	if strings.Contains(body, `class="pb-legend"`) {
+		t.Errorf("legend with one edge style")
+	}
+	if !strings.Contains(body, `href="/stacks/crowd/c/crowd-web"`) {
+		t.Errorf("no container link")
+	}
+}
+
+func TestDiagramsDataStyleNumeric(t *testing.T) {
+	body := diagramsPage(t, diagramSnap(), nil, "crowd")
+	// Only diagram and node attributes: other panels may carry their own.
+	panel := body[strings.Index(body, `id="panel-diagrams"`):]
+	panel = panel[:strings.Index(panel, `id="panel-networks"`)]
+	ms := styleRE.FindAllStringSubmatch(panel, -1)
+	if len(ms) != 3+23 {
+		t.Errorf("%d data-style attributes, want 26", len(ms))
+	}
+	for _, m := range ms {
+		if !styleOKRE.MatchString(m[1]) {
+			t.Errorf("data-style %q", m[1])
+		}
+	}
+	if strings.Contains(panel, ` style=`) {
+		t.Errorf("inline style in the panel")
+	}
+}
+
+func TestDiagramsHostileText(t *testing.T) {
+	body := diagramsPage(t, diagramSnap(), nil, "crowd")
+	if strings.Contains(body, "<img>") {
+		t.Errorf("unescaped hostile host")
+	}
+	if !strings.Contains(body, html.EscapeString(hostileFQDN)) && !strings.Contains(body, "&lt;img&gt;.crowd.example.com") {
+		t.Errorf("hostile host does not appear as text")
+	}
+	panel := body[strings.Index(body, `id="panel-diagrams"`):]
+	panel = panel[:strings.Index(panel, `id="panel-networks"`)]
+	if !strings.Contains(panel, `pb-node__name">&lt;img&gt;.crowd.example.com<`) {
+		t.Errorf("hostile host is not escaped text in a node name")
+	}
+}
+
+func TestDiagramsUnmanaged(t *testing.T) {
+	body := diagramsPage(t, diagramSnap(), nil, "_unmanaged")
+	if strings.Contains(body, "tab-diagrams") || strings.Contains(body, "panel-diagrams") {
+		t.Errorf("_unmanaged has a Diagrams tab")
+	}
+}
+
+func TestDiagramsDegraded(t *testing.T) {
+	snap := inventory.Snapshot{
+		BuiltAt: time.Now(),
+		Stacks: []inventory.Stack{{
+			Name:       "plain",
+			Containers: []inventory.Container{{Name: "plain-web", Service: "web"}},
+			Routes:     []inventory.Route{{FQDN: "plain.example.com", Path: "/", Exposure: "public", Container: "plain-web"}},
+			Mounts:     []inventory.MountRef{{Container: "plain-web", Type: "bind", Source: "/srv/plain", Destination: "/data", Dataset: "tank/plain"}},
+		}},
+	}
+	body := diagramsPage(t, snap, failProm{}, "plain")
+	edges := edgeLIRE.FindAllStringSubmatch(body, -1)
+	if len(edges) == 0 {
+		t.Fatalf("no edges")
+	}
+	for _, e := range edges {
+		if e[4] != "" && !strings.Contains(e[4], "·") {
+			// The mount edges carry their destination and mode, not a reading.
+			t.Errorf("edge label %q with Prometheus and Loki down", e[4])
+		}
+		if strings.Contains(e[4], "req/s") || strings.Contains(e[4], "lines/min") {
+			t.Errorf("reading label %q", e[4])
+		}
+	}
+	// Without Prometheus configured at all, too.
+	body = diagramsPage(t, snap, nil, "plain")
+	if strings.Contains(body, "req/s") || strings.Contains(body, "lines/min") {
+		t.Errorf("reading label without sources")
+	}
+}
+
+func TestDiagramsEmptyStates(t *testing.T) {
+	body := diagramsPage(t, diagramSnap(), nil, "bare")
+	if !strings.Contains(body, "No mounts.") || !strings.Contains(body, "No routes point at this stack.") {
+		t.Errorf("empty states missing")
+	}
+	if n := strings.Count(body, `data-diagram="`); n != 2 {
+		t.Errorf("%d diagrams, want traffic and logging", n)
+	}
+}
+
+func TestDiagramsLegend(t *testing.T) {
+	// An unknown exposure draws a scheduled edge beside the request path.
+	body := diagramsPage(t, diagramSnap(), nil, "odd")
+	for _, want := range []string{`<div class="pb-legend">`, "request path", "scheduled", `data-state="async"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("page lacks %q", want)
+		}
+	}
+	if strings.Contains(body, "failing") {
+		t.Errorf("legend names a state no edge has")
+	}
+}

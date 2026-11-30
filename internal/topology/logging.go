@@ -32,7 +32,7 @@ func Logging(st inventory.Stack, rates map[string]logs.Rate) Graph {
 		return g
 	}
 	pipe := func(name string, rank int) string {
-		return g.AddNode(Node{ID: NodeID(KindPipeline, name), Kind: KindPipeline, Name: name, Icon: "server",
+		return g.AddNode(Node{ID: NodeID(KindPipeline, name), Kind: KindPipeline, Name: name,
 			Role: "core", Rank: rank})
 	}
 	docker := pipe("Docker", rankDocker)
@@ -45,7 +45,7 @@ func Logging(st inventory.Stack, rates map[string]logs.Rate) Graph {
 
 	for _, c := range st.Containers {
 		id := g.AddNode(Node{ID: NodeID(KindContainer, c.Name), Kind: KindContainer, Name: c.Name, Host: c.Service,
-			Icon: "server", Href: containerHref(st, c.Name), Rank: rankLogContainer})
+			Href: containerHref(st, c.Name), Rank: rankLogContainer})
 		g.AddEdge(id, docker, rateLabel(rates[c.Name]), EdgeActive)
 	}
 	g.AddEdge(docker, vector, "", EdgeActive)

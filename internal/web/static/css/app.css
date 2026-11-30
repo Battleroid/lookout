@@ -8,3 +8,8 @@
   font: 400 var(--pb-text-12)/16px var(--font-mono);
   color: var(--ink-muted);
 }
+
+/* Scroller around a Flow diagram wider than the page (pbDiagramText reads it as a scroll region). */
+.lk-flow-scroll {
+  overflow-x: auto;
+}

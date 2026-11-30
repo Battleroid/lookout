@@ -3,6 +3,7 @@ package pages
 import (
 	"github.com/Battleroid/lookout/internal/inventory"
 	"github.com/Battleroid/lookout/internal/readings"
+	"github.com/Battleroid/lookout/internal/topology"
 )
 
 // Crumb is one step of a breadcrumb trail. The last has no Href.
@@ -29,6 +30,12 @@ type stackView struct {
 	// tab then says so instead of loading its island.
 	MetricsOff bool
 	LogsOff    bool
+	// Diagrams is whether the page has a Diagrams tab: every stack but
+	// _unmanaged. TrafficGraph, LoggingGraph and StorageGraph are its laid-out graphs.
+	Diagrams     bool
+	TrafficGraph topology.Graph
+	LoggingGraph topology.Graph
+	StorageGraph topology.Graph
 }
 
 // containerView is the container template's data: the page and its frame.

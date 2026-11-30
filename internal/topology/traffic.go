@@ -33,7 +33,7 @@ func Traffic(st inventory.Stack, r readings.Readings) Graph {
 	byName := map[string]string{}
 	for _, c := range st.Containers {
 		n := Node{ID: NodeID(KindContainer, c.Name), Kind: KindContainer, Name: c.Name, Host: c.Service,
-			Icon: "server", Rank: rankContainer}
+			Rank: rankContainer}
 		if st.Name != inventory.UnmanagedStack && inventory.ValidStackName(st.Name) && inventory.ValidContainerName(c.Name) {
 			n.Href = "/stacks/" + url.PathEscape(st.Name) + "/c/" + url.PathEscape(c.Name)
 		}
@@ -76,12 +76,12 @@ func addRoutes(g *Graph, st inventory.Stack, r readings.Readings, byName map[str
 		}
 	}
 	caddy := g.AddNode(Node{ID: NodeID(KindProxy, string(KindProxy)), Kind: KindProxy, Name: "Caddy",
-		Icon: "server", Role: "core", Rank: rankProxy})
+		Role: "core", Rank: rankProxy})
 	if inet || unknown {
 		in := g.AddNode(Node{ID: NodeID(KindInternet, string(KindInternet)), Kind: KindInternet, Name: "Internet",
-			Icon: "cloud", Role: "edge", Rank: rankEntry})
+			Role: "edge", Rank: rankEntry})
 		router := g.AddNode(Node{ID: NodeID(KindRouter, string(KindRouter)), Kind: KindRouter, Name: "Router",
-			Icon: "server", Role: "edge", Rank: rankRouter})
+			Role: "edge", Rank: rankRouter})
 		if inet {
 			g.AddEdge(in, router, "", EdgeActive)
 		} else {
@@ -91,7 +91,7 @@ func addRoutes(g *Graph, st inventory.Stack, r readings.Readings, byName map[str
 	}
 	if lan || unknown {
 		l := g.AddNode(Node{ID: NodeID(KindLAN, string(KindLAN)), Kind: KindLAN, Name: "LAN",
-			Icon: "server", Role: "edge", Rank: rankEntry})
+			Role: "edge", Rank: rankEntry})
 		if lan {
 			g.AddEdge(l, caddy, "", EdgeActive)
 		} else {
@@ -109,7 +109,7 @@ func addRoutes(g *Graph, st inventory.Stack, r readings.Readings, byName map[str
 			exp = "unknown"
 		}
 		n := Node{ID: NodeID(KindRoute, rt.FQDN+"\x00"+rt.Path), Kind: KindRoute, Name: rt.FQDN,
-			Host: path + " · " + exp, Icon: "cloud", Rank: rankRoute}
+			Host: path + " · " + exp, Rank: rankRoute}
 		var hr readings.HostReading
 		if k, ok := readings.HostKey(rt.FQDN); ok {
 			hr = r.Hosts[k]

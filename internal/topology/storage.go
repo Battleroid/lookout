@@ -52,14 +52,14 @@ func Storage(st inventory.Stack, r readings.Readings, now time.Time) Graph {
 				name = m.Source
 			}
 			store = g.AddNode(Node{ID: NodeID(KindVolume, "volume\x00"+name), Kind: KindVolume, Name: "volume",
-				Host: name, Icon: "server", Rank: rankStorePath})
+				Host: name, Rank: rankStorePath})
 		} else {
 			store = g.AddNode(Node{ID: NodeID(KindPath, m.Source), Kind: KindPath, Name: m.Source,
-				Icon: "server", Rank: rankStorePath})
+				Rank: rankStorePath})
 		}
 		if m.Container != "" {
 			c := g.AddNode(Node{ID: NodeID(KindContainer, m.Container), Kind: KindContainer, Name: m.Container,
-				Icon: "server", Href: containerHref(st, m.Container), Rank: rankStoreContainer})
+				Href: containerHref(st, m.Container), Rank: rankStoreContainer})
 			g.AddEdge(c, store, m.Destination+" · "+mountMode(m), EdgeNormal)
 		}
 		if m.Dataset != "" {
@@ -77,11 +77,11 @@ func Storage(st inventory.Stack, r readings.Readings, now time.Time) Graph {
 func addDataset(g *Graph, store, name string, r readings.Readings, pools map[string]readings.Pool, now time.Time) {
 	dr := r.Datasets[name]
 	ds := g.AddNode(Node{ID: NodeID(KindDataset, name), Kind: KindDataset, Name: name, Host: usageLabel(dr),
-		Icon: "server", Rank: rankDataset})
+		Rank: rankDataset})
 	g.AddEdge(store, ds, "", EdgeNormal)
 
 	poolName, _, _ := strings.Cut(name, "/")
-	pn := Node{ID: NodeID(KindPool, poolName), Kind: KindPool, Name: poolName, Icon: "server", Rank: rankPool}
+	pn := Node{ID: NodeID(KindPool, poolName), Kind: KindPool, Name: poolName, Rank: rankPool}
 	if p, ok := pools[poolName]; ok && p.HealthKnown && !p.Healthy {
 		pn.Status = "down"
 	}
@@ -89,7 +89,7 @@ func addDataset(g *Graph, store, name string, r readings.Readings, pools map[str
 
 	if dr.NewestSnapshot != nil {
 		sn := g.AddNode(Node{ID: NodeID(KindSnapshots, "snapshots\x00"+name), Kind: KindSnapshots, Name: "snapshots",
-			Host: name, Icon: "clock", Rank: rankSnapshots})
+			Host: name, Rank: rankSnapshots})
 		g.AddEdge(ds, sn, "newest "+ageLabel(now.Sub(*dr.NewestSnapshot)), EdgeAsync)
 	}
 }

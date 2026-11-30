@@ -515,7 +515,7 @@ func TestStackPageNetworksStorageRender(t *testing.T) {
 			t.Errorf("page lacks %q", want)
 		}
 	}
-	if strings.Contains(body, "style=") {
+	if regexp.MustCompile(`[\s"']style=`).MatchString(body) {
 		t.Errorf("inline style in the page")
 	}
 	if strings.Contains(body, "Docker is unreachable") || strings.Count(body, "Some sources are down.") != 1 {

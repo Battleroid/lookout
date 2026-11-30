@@ -72,7 +72,7 @@ func NodeID(kind Kind, key string) string {
 	return "n" + hex.EncodeToString(sum[:])[:12]
 }
 
-// AddNode appends n unless a node with the same ID exists (the first wins)
+// AddNode appends n, with its icon set from the fixed maps, unless a node with the same ID exists (the first wins)
 // and returns the ID.
 func (g *Graph) AddNode(n Node) string {
 	for _, e := range g.Nodes {
@@ -80,6 +80,7 @@ func (g *Graph) AddNode(n Node) string {
 			return n.ID
 		}
 	}
+	n.Icon = iconFor(n.Kind, n.Name)
 	g.Nodes = append(g.Nodes, n)
 	return n.ID
 }

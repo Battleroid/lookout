@@ -14,6 +14,7 @@ import (
 	"github.com/Battleroid/lookout/internal/logs"
 	"github.com/Battleroid/lookout/internal/readings"
 	"github.com/Battleroid/lookout/internal/sources/httpx"
+	"github.com/Battleroid/lookout/internal/topology"
 	"github.com/Battleroid/lookout/internal/web"
 )
 
@@ -109,12 +110,25 @@ func (p *Pages) stack(w http.ResponseWriter, r *http.Request) {
 	if hasLogs {
 		sp.Tiles = append(sp.Tiles, p.errorRateTile(r.Context(), name))
 	}
-	p.d.Render.Page(w, r, http.StatusOK, "pages/stack", web.View{Title: name, Path: r.URL.Path, Data: stackView{
+	sv := stackView{
 		StackPage: sp, Crumbs: stackCrumbs(name, ""), Down: downSources(snap, rd),
 		Logs: hasLogs, GrafanaBase: p.d.Grafana.Base(),
 		Metrics: hasLogs, Charts: stackChartSlots, Targets: p.targetRows(sp.Stack.Targets), TargetsDown: promDown(snap, rd),
 		MetricsOff: p.d.Readings == nil, LogsOff: p.d.Logs == nil,
-	}})
+		Diagrams: hasLogs,
+	}
+	if hasLogs {
+		now := time.Now()
+		// Loki down or off: the logging edges carry no rate labels.
+		rates, err := p.d.Logs.ContainerRates(r.Context(), name, now)
+		if err != nil {
+			rates = nil
+		}
+		sv.TrafficGraph = topology.Traffic(sp.Stack, rd)
+		sv.LoggingGraph = topology.Logging(sp.Stack, rates)
+		sv.StorageGraph = topology.Storage(sp.Stack, rd, now)
+	}
+	p.d.Render.Page(w, r, http.StatusOK, "pages/stack", web.View{Title: name, Path: r.URL.Path, Data: sv})
 }
 
 // targetRows adds each target's Explore link: its up series over the last hour.
