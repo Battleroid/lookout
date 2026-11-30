@@ -515,7 +515,41 @@ test('turning Live on long after the fetch refetches first, so no lines are skip
   }
 });
 
-test('a 500-line tail batch lands in one redraw and the page stays responsive', async () => {
+// watchTail instruments the Logs tab before Live is turned on. It counts the tail's batches (wrapping the
+// EventSource the island creates), the explorer's reseeds (each swaps in a new [data-logx]) and the longest task.
+// tailStats then gives, for each batch that carried burst lines, how many reseeds it caused.
+async function watchTail() {
+  await page.evaluate(() => {
+    type Stats = { batches: { n: number; burst: number; at: number }[]; reseeds: number; longest: number };
+    const w = window as unknown as { lx: Stats; EventSource: typeof EventSource };
+    w.lx = { batches: [], reseeds: 0, longest: 0 };
+    const Base = w.EventSource;
+    w.EventSource = class extends Base {
+      constructor(url: string | URL, init?: EventSourceInit) {
+        super(url, init);
+        // Registered before the island's own listener, so it sees each batch before the explorer does.
+        this.addEventListener('lines', (e) => {
+          let ls: { line: string }[] = [];
+          try { ls = JSON.parse((e as MessageEvent).data); } catch { /* counted as empty */ }
+          w.lx.batches.push({ n: ls.length, burst: ls.filter((l) => String(l.line).includes('burst line')).length, at: w.lx.reseeds });
+        });
+      }
+    };
+    new MutationObserver((ms) => {
+      for (const m of ms) for (const n of m.addedNodes) if (n instanceof Element && n.matches('[data-logx]')) w.lx.reseeds++;
+    }).observe(document.getElementById('panel-logs')!, { childList: true });
+    new PerformanceObserver((l) => { for (const e of l.getEntries()) w.lx.longest = Math.max(w.lx.longest, e.duration); }).observe({ type: 'longtask' });
+  });
+}
+async function tailStats() {
+  return page.evaluate(() => {
+    const { batches, reseeds, longest } = (window as unknown as { lx: { batches: { n: number; burst: number; at: number }[]; reseeds: number; longest: number } }).lx;
+    const burst = batches.flatMap((b, i) => (b.burst > 0 ? [{ n: b.n, burst: b.burst, reseeds: (i + 1 < batches.length ? batches[i + 1].at : reseeds) - b.at }] : []));
+    return { burst, longest: Math.round(longest), batches: batches.length };
+  });
+}
+
+test('with no label filter, every tail batch is one reseed, and a 600-line burst keeps the page responsive', async () => {
   test.setTimeout(90_000);
   const tails: string[] = [];
   const onReq = (r: { url(): string }) => { if (new URL(r.url()).pathname.endsWith('/logs/tail')) tails.push(r.url()); };
@@ -526,32 +560,68 @@ test('a 500-line tail batch lands in one redraw and the page stays responsive', 
     expect((await initial).status()).toBe(200);
     const panel = page.locator('#panel-logs');
     await expect(panel.locator('.pb-log__body .pb-log__line').first()).toBeVisible();
-    // A label matcher: the catch-up redraw clears it, and says so.
-    const add = panel.locator('.pb-logx__add');
-    await add.fill('container="shop-api"');
-    await add.press('Enter');
-    await expect(panel.locator('.pb-logx__m')).toHaveCount(1);
+    await watchTail();
     await panel.getByRole('switch', { name: 'Live' }).check();
     await expect.poll(() => tails.length, { message: 'a tail opens' }).toBeGreaterThan(0);
-    await page.evaluate(() => {
-      const w = window as unknown as { longest: number };
-      w.longest = 0;
-      new PerformanceObserver((l) => { for (const e of l.getEntries()) w.longest = Math.max(w.longest, e.duration); }).observe({ type: 'longtask' });
-    });
-    // 600 lines in 600ms: the next poll returns its cap of 500 at once.
-    await lokiBurst(600);
     const burst = panel.locator('.pb-log__body .pb-log__line', { hasText: 'burst line' });
-    await expect.poll(() => burst.count(), { message: 'the burst is shown', timeout: 30_000 }).toBeGreaterThanOrEqual(500);
-    await expect(panel.locator('[data-logs-notice]')).toContainText('Live view caught up; label filters were cleared.');
-    await expect(panel.locator('.pb-logx__m'), 'the matcher was cleared').toHaveCount(0);
+    // A small batch, which was once appended line by line, and then a burst over one poll's cap of 500.
+    await lokiBurst(20);
+    await expect.poll(() => burst.count(), { message: 'the small burst is shown', timeout: 30_000 }).toBe(20);
+    await lokiBurst(600);
+    await expect.poll(() => burst.count(), { message: 'the 600-line burst is shown', timeout: 30_000 }).toBe(620);
+    const st = await tailStats();
+    test.info().annotations.push({ type: 'tail stats', description: JSON.stringify(st) });
+    expect(st.burst.map((b) => b.reseeds), `one reseed per batch: ${JSON.stringify(st)}`).toEqual(st.burst.map(() => 1));
+    expect(Math.max(...st.burst.map((b) => b.n)), 'one batch carried a full poll').toBeGreaterThanOrEqual(400);
+    expect(st.longest, 'no task blocked the page for 500ms').toBeLessThan(500);
+    await expect(panel.locator('[data-logs-notice]'), 'nothing was lost, so nothing is said').not.toContainText('Live view caught up');
     const tab = page.getByRole('tab', { name: /^Containers/ });
     const t0 = Date.now();
     await tab.click({ timeout: 2_000 });
     await expect(tab).toHaveAttribute('aria-selected', 'true', { timeout: 2_000 });
     expect(Date.now() - t0, 'a tab click answers within 2s').toBeLessThan(2_000);
-    const longest = await page.evaluate(() => (window as unknown as { longest: number }).longest);
-    test.info().annotations.push({ type: 'longest task (ms)', description: String(Math.round(longest)) });
-    expect(longest, 'no task blocked the page for 2s').toBeLessThan(2_000);
+  } finally {
+    page.off('request', onReq);
+    await lokiBurst(0);
+  }
+});
+
+test('with a label filter set, a 6-line tail batch reseeds and says the filters were cleared, beside a fetch notice', async () => {
+  test.setTimeout(90_000);
+  const tails: string[] = [];
+  const onReq = (r: { url(): string }) => { if (new URL(r.url()).pathname.endsWith('/logs/tail')) tails.push(r.url()); };
+  page.on('request', onReq);
+  try {
+    const initial = logsResponse('shop');
+    await fresh('/stacks/shop#panel-logs');
+    expect((await initial).status()).toBe(200);
+    const panel = page.locator('#panel-logs');
+    await expect(panel.locator('.pb-log__body .pb-log__line').first()).toBeVisible();
+    const notice = panel.locator('[data-logs-notice]');
+    // A refused range leaves a fetch notice up ("the last one was restored").
+    await setRange(panel, 'now-60d', 'now');
+    await expect(notice).toContainText('Time range not available');
+    await expect(panel.locator('.pb-log__body .pb-log__line').first()).toBeVisible();
+    // Live within 10s of that fetch starts the tail without a refetch, so the fetch notice stays.
+    await watchTail();
+    await panel.getByRole('switch', { name: 'Live' }).check();
+    await expect.poll(() => tails.length, { message: 'a tail opens' }).toBeGreaterThan(0);
+    const add = panel.locator('.pb-logx__add');
+    await add.fill('container="shop-api"');
+    await add.press('Enter');
+    const chips = panel.locator('.pb-logx__m');
+    await expect(chips).toHaveCount(1);
+    await page.waitForTimeout(4_000); // a poll or two of ordinary lines, appended one by one
+    await expect(chips, 'small batches keep the matcher').toHaveCount(1);
+    await lokiBurst(6);
+    await expect(notice).toContainText('Live view caught up; label filters were cleared.', { timeout: 30_000 });
+    await expect(notice, 'the fetch notice stays').toContainText('Time range not available');
+    await expect(chips, 'the matcher was cleared').toHaveCount(0);
+    const st = await tailStats();
+    test.info().annotations.push({ type: 'tail stats', description: JSON.stringify(st) });
+    expect(st.burst.length, `the burst arrived: ${JSON.stringify(st)}`).toBeGreaterThan(0);
+    expect(st.burst[0].reseeds, 'its batch reseeded once').toBe(1);
+    await panel.getByRole('switch', { name: 'Live' }).uncheck();
   } finally {
     page.off('request', onReq);
     await lokiBurst(0);

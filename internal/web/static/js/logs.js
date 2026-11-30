@@ -17,10 +17,10 @@ const MAX_LINES = 1000; // what the explorer keeps (its data-max)
 // A tail without a cursor starts 10s back on the server, so Live switched on
 // longer than this after the last fetch refetches first.
 const TAIL_START_MS = 10 * 1000;
-// A tail batch up to this size is appended line by line, keeping the
-// explorer's matchers and toggles; the kit redraws every line on each append,
-// so a larger batch reseeds the explorer once instead.
-const APPEND_MAX = 25;
+// The kit redraws all its lines on every pbAppend, so a tail batch reseeds
+// the explorer once instead, except that with label filters set a batch up
+// to this size is appended line by line, keeping them.
+const APPEND_MAX = 5;
 
 const panel = document.getElementById('panel-logs');
 if (panel) init(panel);
@@ -50,7 +50,9 @@ function init(panel) {
   let resetSeq = 0; // the seq of the fetch that follows a bad-window reset; 0 for none
   let source = null; // the open EventSource
   let unseenTimer = 0;
-  let shown = ''; // what the Notice slot holds: "", "fetch", "tail" or "catchup"
+  // The Notice slot's notices by kind: "fetch" and "tail" replace each other;
+  // "catchup" (label filters were cleared) is shown beside either.
+  const notes = new Map();
   // The server-side line filter: applied is the one the last successful fetch
   // used, and the one a range change keeps; sent is the newest fetch's, which
   // the tail uses; failed says that fetch failed, so Enter retries it.
@@ -59,39 +61,44 @@ function init(panel) {
   let failed = false;
 
   function showNotice(kind, title, body, status = 'warn') {
-    pbNoticeInto(slot, { status, title, body });
-    shown = kind;
+    for (const k of kind === 'catchup' ? ['catchup'] : ['fetch', 'tail']) {
+      if (notes.has(k)) notes.get(k).remove();
+      notes.delete(k);
+    }
+    notes.set(kind, pbNoticeInto(slot, { status, title, body, append: true }));
   }
   function clearNotice(kind) {
-    if (shown !== kind) return;
-    slot.replaceChildren();
-    slot.hidden = true;
-    shown = '';
+    const n = notes.get(kind);
+    if (!n) return;
+    n.remove();
+    notes.delete(kind);
+    if (!slot.children.length) slot.hidden = true;
   }
 
   // append adds tail lines to the ring and the explorer. The kit redraws all
-  // its lines on every pbAppend, so a batch over APPEND_MAX is shown with one
-  // reseed from the ring instead, which resets matchers and level toggles
-  // (as a refetch does) and says so when there were any. While the explorer
-  // is paused pbAppend only holds lines, with no redraw, and a reseed would
-  // lose the pause, so a paused explorer always takes them one by one.
+  // its lines on every pbAppend, so a batch is shown with one reseed from the
+  // ring: one redraw, whatever its size. A reseed resets label matchers and
+  // level toggles (as a refetch does), so with any set, a batch of at most
+  // APPEND_MAX lines is appended line by line instead, and a larger one
+  // reseeds and says the filters were cleared. While the explorer is paused,
+  // pbAppend only holds lines, with no redraw, and a reseed would lose the
+  // pause, so a paused explorer always takes them one by one.
   function append(lines) {
     const shaped = lines.map((l) => ({ t: l.t, labels: l.labels || {}, line: l.line }));
     ring = ring.concat(shaped).slice(-MAX_LINES);
-    if (shaped.length <= APPEND_MAX || explorer.hasAttribute('data-paused')) {
+    const filtered = hasLabelFilters();
+    if (explorer.hasAttribute('data-paused') || (filtered && shaped.length <= APPEND_MAX)) {
       for (const l of shaped) explorer.pbAppend({ ...l, labels: { ...l.labels } });
       return;
     }
-    const filtered = hasLabelFilters();
-    swap(ring);
-    if (filtered && (shown === '' || shown === 'catchup')) {
-      showNotice('catchup', '', 'Live view caught up; label filters were cleared.', 'info');
-    }
+    swap(ring, true);
+    if (filtered) showNotice('catchup', '', 'Live view caught up; label filters were cleared.', 'info');
   }
 
-  // hasLabelFilters says the explorer has a label matcher or a level turned off.
+  // hasLabelFilters says the explorer has a label matcher (its LogQL selector
+  // is not empty) or a level turned off.
   function hasLabelFilters() {
-    return explorer.querySelector('.pb-logx__m, [data-lv][aria-pressed="false"]') !== null;
+    return !explorer.pbQuery().startsWith('{}') || explorer.querySelector('[data-lv][aria-pressed="false"]') !== null;
   }
 
   function nsOf(l) {
@@ -105,9 +112,14 @@ function init(panel) {
   // swap replaces the explorer with a fresh copy of the page-load markup,
   // seeded with lines as a data block (set through textContent, never run),
   // and carries the line filter and its operator over. Matchers, level
-  // toggles, open details, Pause and any held lines reset.
-  function swap(lines) {
+  // toggles, open details, Pause and any held lines reset. keepScroll (a tail
+  // reseed) keeps a reader who has scrolled up where they were, as the kit's
+  // own append does; otherwise the new explorer starts at the newest line.
+  function swap(lines, keepScroll = false) {
     ring = lines.slice(-MAX_LINES);
+    const oldBody = explorer.querySelector('.pb-log__body');
+    const top = oldBody.scrollTop;
+    const atEnd = oldBody.scrollHeight - oldBody.scrollTop - oldBody.clientHeight < 24;
     const fresh = pristine.cloneNode(true);
     for (const old of fresh.querySelectorAll('script[type="application/json"]')) old.remove();
     const seed = document.createElement('script');
@@ -124,6 +136,7 @@ function init(panel) {
     explorer.replaceWith(fresh);
     explorer = fresh;
     pbInit(explorer);
+    if (keepScroll && !atEnd) fresh.querySelector('.pb-log__body').scrollTop = top;
     if (focused) fresh.querySelector('[data-logx-line]').focus(); // an applied filter keeps the caret in the box
   }
 
