@@ -23,7 +23,8 @@ const noContainers = "No containers."
 // Logging builds the log pipeline of a stack: each container through Docker
 // and Vector to Loki, then Grafana, and from Loki through the rules and
 // Alertmanager to notifications. Each container's host line shows its rates
-// from rates, keyed by container name, or its service when it has none; its
+// from rates, keyed by container name, in short ("8.2/min · 0.4 err", with
+// the long form as HostLong), or its service when it has none; its
 // edge to Docker has no label, since every container edge meets on one node.
 // Only the stack's own containers appear. The result is laid out.
 func Logging(st inventory.Stack, rates map[string]logs.Rate) Graph {
@@ -45,12 +46,12 @@ func Logging(st inventory.Stack, rates map[string]logs.Rate) Graph {
 	notify := pipe("Notify", rankNotify)
 
 	for _, c := range st.Containers {
-		host := rateLabel(rates[c.Name])
+		host, long := rateLabels(rates[c.Name])
 		if host == "" {
 			host = c.Service
 		}
 		id := g.AddNode(Node{ID: NodeID(KindContainer, c.Name), Kind: KindContainer, Name: c.Name, Host: host,
-			Href: containerHref(st, c.Name), Rank: rankLogContainer})
+			HostLong: long, Href: containerHref(st, c.Name), Rank: rankLogContainer})
 		g.AddEdge(id, docker, "", EdgeActive)
 	}
 	g.AddEdge(docker, vector, "", EdgeActive)
@@ -63,21 +64,23 @@ func Logging(st inventory.Stack, rates map[string]logs.Rate) Graph {
 	return g
 }
 
-// rateLabel is "12.3 lines/min · 0.5 errors/min", or "" when the lines rate
-// is unknown. An unknown errors rate is left out.
-func rateLabel(r logs.Rate) string {
+// rateLabels is a container's log rates, short ("12.3/min · 0.5 err", which
+// fits a node's host line) and long ("12.3 lines/min · 0.5 errors/min"), or
+// both "" when the lines rate is unknown. An unknown errors rate is left out.
+func rateLabels(r logs.Rate) (short, long string) {
 	if r.LinesPerMin == nil {
-		return ""
+		return "", ""
 	}
 	l, ok := sigDigits(*r.LinesPerMin)
 	if !ok {
-		return ""
+		return "", ""
 	}
-	s := l + " lines/min"
+	short, long = l+"/min", l+" lines/min"
 	if r.ErrorsPerMin != nil {
 		if e, ok := sigDigits(*r.ErrorsPerMin); ok {
-			s += " · " + e + " errors/min"
+			short += " · " + e + " err"
+			long += " · " + e + " errors/min"
 		}
 	}
-	return s
+	return short, long
 }

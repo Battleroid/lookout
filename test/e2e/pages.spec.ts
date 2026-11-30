@@ -1091,10 +1091,20 @@ test('diagrams tab draws each of its three diagrams: one arrow per edge, between
   const spill = await panel.locator('.pb-node').evaluateAll((ns) => ns.flatMap((n) => {
     const box = n.getBoundingClientRect();
     return [...n.querySelectorAll<HTMLElement>('.pb-node__name, .pb-node__host')]
-      .filter((t) => t.getBoundingClientRect().right > box.right + 0.5 || t.title !== t.textContent)
+      .filter((t) => t.getBoundingClientRect().right > box.right + 0.5 || t.title !== (t.querySelector('.pb-sr')?.textContent ?? t.textContent))
       .map((t) => `${t.className}: ${t.textContent}`);
   }));
   expect(spill, 'node text inside its node, titled with its full text').toEqual([]);
+  // Container log rates: the short form on screen, the long one in the title and for screen readers.
+  const rates = await panel.locator('.pb-diagram[data-diagram="logging"] .pb-node__host:has(.pb-sr)').evaluateAll((hs) => hs.map((h) => ({
+    shown: h.querySelector('[aria-hidden="true"]')?.textContent, spoken: h.querySelector('.pb-sr')?.textContent, title: h.getAttribute('title'),
+  })));
+  expect(rates.length, 'shop containers have log rates').toBeGreaterThan(0);
+  for (const r of rates) {
+    expect(r.shown).toMatch(/^[\d.]+\/min( · [\d.]+ err)?$/);
+    expect(r.spoken).toMatch(/^[\d.]+ lines\/min( · [\d.]+ errors\/min)?$/);
+    expect(r.title).toBe(r.spoken);
+  }
 });
 
 test('diagrams draw when their tab was hidden at load, and a resize redraws them without duplicates', async () => {

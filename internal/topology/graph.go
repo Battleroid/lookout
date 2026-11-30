@@ -38,16 +38,17 @@ const (
 
 // Node is one box in a diagram. Layout fills X, Y and W.
 type Node struct {
-	ID      string // see NodeID
-	Kind    Kind
-	Name    string // .pb-node__name text
-	Host    string // .pb-node__host text, optional
-	Icon    string // kit icon name, from a fixed per-Kind map only
-	Role    string // "", "edge", "core" (kit data-role)
-	Status  string // "", "down" (kit data-status)
-	Href    string // optional in-app link, set only by builders from validated names
-	Rank    int    // column, set by the builder
-	X, Y, W int    // set by Layout, px
+	ID       string // see NodeID
+	Kind     Kind
+	Name     string // .pb-node__name text
+	Host     string // .pb-node__host text, optional
+	HostLong string // Host in full, for its title and screen readers, when Host is short; optional
+	Icon     string // kit icon name, from a fixed per-Kind map only
+	Role     string // "", "edge", "core" (kit data-role)
+	Status   string // "", "down" (kit data-status)
+	Href     string // optional in-app link, set only by builders from validated names
+	Rank     int    // column, set by the builder
+	X, Y, W  int    // set by Layout, px
 }
 
 // Edge joins two nodes by ID.
