@@ -261,14 +261,35 @@ func TestChartGrafanaExpr(t *testing.T) {
 	if eb := getMetrics(t, rt, "/api/stacks/empty/metrics"); len(eb.Charts) != 0 {
 		t.Errorf("empty stack charts %s", chartIDs(eb))
 	}
-	// Prometheus never sees a label matcher: every fetch stays unfiltered.
-	qs := rec.queries()
-	if len(qs) == 0 {
-		t.Fatal("no queries reached Prometheus")
+	// Prometheus only ever gets the unfiltered fetch constants: the set it
+	// received is exactly theirs, so no Grafana expression, matcher or other
+	// query reaches it, whatever its form.
+	got := map[string]bool{}
+	for _, q := range rec.queries() {
+		got[q] = true
 	}
-	for _, q := range qs {
-		if strings.Contains(q, "=~") {
-			t.Errorf("filtered query sent to Prometheus: %s", q)
+	for q := range got {
+		if !chartFetchQueries[q] {
+			t.Errorf("query sent to Prometheus is not a fetch constant: %s", q)
 		}
 	}
+	for q := range chartFetchQueries {
+		if !got[q] {
+			t.Errorf("fetch constant never sent: %s", q)
+		}
+	}
+}
+
+// chartFetchQueries mirrors the fetch constants of
+// internal/readings/chartqueries.go (unexported there): the stack and
+// container charts send exactly these, unfiltered.
+var chartFetchQueries = map[string]bool{
+	`sum by (name) (rate(container_cpu_usage_seconds_total{job="cadvisor",name!=""}[5m]))`:      true,
+	`sum by (name) (container_memory_working_set_bytes{job="cadvisor",name!=""})`:               true,
+	`sum by (name) (rate(container_network_receive_bytes_total{job="cadvisor",name!=""}[5m]))`:  true,
+	`sum by (name) (rate(container_network_transmit_bytes_total{job="cadvisor",name!=""}[5m]))`: true,
+	`sum by (name) (rate(container_fs_reads_bytes_total{job="cadvisor",name!=""}[5m]))`:         true,
+	`sum by (name) (rate(container_fs_writes_bytes_total{job="cadvisor",name!=""}[5m]))`:        true,
+	`sum by (host) (rate(caddy_http_requests_total[5m]))`:                                       true,
+	`sum by (host, code) (rate(caddy_http_request_duration_seconds_count[5m]))`:                 true,
 }

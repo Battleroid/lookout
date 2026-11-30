@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -92,6 +93,34 @@ func TestLogQLBuild(t *testing.T) {
 	}
 	if _, err := s.LogQL(Query{}); err == nil {
 		t.Error("empty stack accepted")
+	}
+}
+
+// The line filter is the one user-typed string in LogQL: for hostile input
+// the built query must parse back to the fixed selector and one |= whose
+// string unquotes to exactly the input.
+func TestLogQLFilterRoundTrip(t *testing.T) {
+	s := newSvc(&stubLoki{})
+	// A double-quoted string with backslash escapes, as Loki's lexer reads it,
+	// and nothing after it.
+	filter := regexp.MustCompile(`^\{compose_project="shop"\} \|= ("(?:[^"\\]|\\.)*")$`)
+	for _, in := range []string{
+		`"`, `\`, "`", `|`, `}`, "\u202e", "\U0001F600", `\"`, `\\`, `"} |~ ".*`, `a"b\`,
+		"` | line_format \"{{.x}}\"", `\u0041`, `%s`, "\u2028\u2029", "\ufffd", "é",
+	} {
+		q, err := s.LogQL(Query{Stack: "shop", Line: in})
+		if err != nil {
+			t.Errorf("%q: %v", in, err)
+			continue
+		}
+		m := filter.FindStringSubmatch(q)
+		if m == nil {
+			t.Errorf("%q: query %s does not parse as selector |= string", in, q)
+			continue
+		}
+		if out, err := strconv.Unquote(m[1]); err != nil || out != in {
+			t.Errorf("%q: filter %s unquotes to %q (%v)", in, m[1], out, err)
+		}
 	}
 }
 
