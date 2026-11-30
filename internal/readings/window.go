@@ -27,11 +27,11 @@ type Window struct {
 
 // ParseWindow reads a window from integer Unix milliseconds. An empty to is
 // now and an empty from is an hour before to, so two empty values give the
-// last hour. A to ahead of now by at most 10 minutes is clamped to now
-// (clients' clocks drift) before the span rules apply. It returns ErrBadWindow
-// unless to is at most 10 minutes ahead of now, from is before to, and the span is 5 minutes to 30 days. The step is
-// max(15s, span/240) rounded up to a multiple of 15s, so a series has at most
-// 241 points.
+// last hour. A to ahead of now by at most 10 minutes (a client clock running
+// fast) shifts the whole window back so that to is now and the span is kept.
+// It returns ErrBadWindow unless to is then at most now, from is before to,
+// and the span is 5 minutes to 30 days. The step is max(15s, span/240) rounded
+// up to a multiple of 15s, so a series has at most 241 points.
 func ParseWindow(fromMS, toMS string, now time.Time) (Window, error) {
 	to := now.UnixMilli()
 	if toMS != "" {
@@ -49,11 +49,12 @@ func ParseWindow(fromMS, toMS string, now time.Time) (Window, error) {
 		}
 		from = v
 	}
-	// to is bounded first, so to-maxSpan cannot overflow.
 	nowMS := now.UnixMilli()
 	if to > nowMS && to <= now.Add(futureSlack).UnixMilli() {
+		from -= to - nowMS // a from that wraps is far after to and fails below
 		to = nowMS
 	}
+	// to is bounded first, so to-maxSpan cannot overflow.
 	if to > nowMS || from >= to ||
 		to-from < minSpan.Milliseconds() || from < to-maxSpan.Milliseconds() {
 		return Window{}, ErrBadWindow

@@ -377,6 +377,21 @@ func TestLogsAPI(t *testing.T) {
 	wantAPIError(t, "disabled", apiGet(newLogsEnv(t, false, nil).h, "/api/stacks/shop/logs", ""), 503, "logs_unavailable")
 }
 
+// A client clock running fast sends a to ahead of now; the window shifts back
+// to end now, with its span kept, so a 5 minute window is still accepted.
+func TestLogsAPIShiftedWindow(t *testing.T) {
+	e := newLogsEnv(t, true, nil)
+	from, to := logsT0.Add(-5*time.Minute+30*time.Second).UnixMilli(), logsT0.Add(30*time.Second).UnixMilli()
+	rec := apiGet(e.h, "/api/stacks/shop/logs?from="+strconv.FormatInt(from, 10)+"&to="+strconv.FormatInt(to, 10), "")
+	if rec.Code != 200 {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = apiGet(e.h, "/api/stacks/shop/logs?to="+strconv.FormatInt(logsT0.Add(11*time.Minute).UnixMilli(), 10), "")
+	if rec.Code != 400 {
+		t.Errorf("+11m status %d", rec.Code)
+	}
+}
+
 func TestLogsTruncated(t *testing.T) {
 	e := newLogsEnv(t, true, nil)
 	for i := range 1001 {

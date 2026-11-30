@@ -22,9 +22,9 @@ func TestParseWindow(t *testing.T) {
 		{"to defaults to now", at(-2 * time.Hour), "", 30 * time.Second},
 		{"to only defaults from", "", at(-time.Minute), 15 * time.Second},
 		{"exactly 5m", at(-5 * time.Minute), at(0), 15 * time.Second},
-		{"to 60s ahead clamps to now", at(-time.Hour), at(60 * time.Second), 15 * time.Second},
-		{"to 5m ahead clamps to now", at(-time.Hour), at(5 * time.Minute), 15 * time.Second},
-		{"to 10m ahead clamps to now", at(-time.Hour), at(10 * time.Minute), 15 * time.Second},
+		{"to 60s ahead shifts the window", at(-time.Hour), at(60 * time.Second), 30 * time.Second},
+		{"to 5m ahead shifts the window", at(-time.Hour), at(5 * time.Minute), 30 * time.Second},
+		{"to 10m ahead shifts the window", at(-time.Hour), at(10 * time.Minute), 30 * time.Second},
 		{"6h", at(-6 * time.Hour), at(0), 90 * time.Second},
 		{"step rounds up to 15s", at(-7 * time.Hour), at(0), 105 * time.Second}, // 105 s exactly
 		{"7h plus 1m rounds up", at(-7*time.Hour - time.Minute), at(0), 120 * time.Second},
@@ -35,7 +35,9 @@ func TestParseWindow(t *testing.T) {
 		{"90d", at(-90 * 24 * time.Hour), at(0), 0},
 		{"just over 30d", at(-30*24*time.Hour - time.Millisecond), at(0), 0},
 		{"to 11m ahead", at(-time.Hour), at(11 * time.Minute), 0},
-		{"clamped span under 5m", at(-2 * time.Minute), at(5 * time.Minute), 0},
+		{"5m window shifted from 30s ahead", at(-5*time.Minute + 30*time.Second), at(30 * time.Second), 15 * time.Second},
+		{"span under 5m stays under after the shift", at(-4*time.Minute + 30*time.Second), at(30 * time.Second), 0},
+		{"30d window shifted from 5m ahead", at(-30*24*time.Hour + 5*time.Minute), at(5 * time.Minute), 3 * time.Hour},
 		{"non-numeric from", "abc", at(0), 0},
 		{"non-numeric to", at(-time.Hour), "1e3", 0},
 		{"float", "1.5", at(0), 0},
@@ -65,11 +67,19 @@ func TestParseWindow(t *testing.T) {
 	}
 }
 
-func TestParseWindowClampsFutureTo(t *testing.T) {
+func TestParseWindowShiftsFutureTo(t *testing.T) {
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	w, err := ParseWindow(ms(now.Add(-time.Hour)), ms(now.Add(5*time.Minute)), now)
-	if err != nil || !w.To.Equal(now) || !w.From.Equal(now.Add(-time.Hour)) {
+	w, err := ParseWindow(ms(now.Add(-5*time.Minute+30*time.Second)), ms(now.Add(30*time.Second)), now)
+	if err != nil || !w.To.Equal(now) || w.To.Sub(w.From) != 5*time.Minute {
 		t.Fatalf("got %+v, %v", w, err)
+	}
+	w, err = ParseWindow(ms(now.Add(-time.Hour)), ms(now.Add(5*time.Minute)), now)
+	if err != nil || !w.To.Equal(now) || w.To.Sub(w.From) != time.Hour+5*time.Minute {
+		t.Fatalf("got %+v, %v", w, err)
+	}
+	// A shifted window still has at most 241 points.
+	if n := int(w.To.Sub(w.From)/w.Step) + 1; n > 241 {
+		t.Errorf("%d points", n)
 	}
 }
 
