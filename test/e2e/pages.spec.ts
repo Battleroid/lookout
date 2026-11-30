@@ -628,6 +628,59 @@ test('with a label filter set, a 6-line tail batch reseeds and says the filters 
   }
 });
 
+test('a focused log line keeps its focus through small tail batches; a larger one moves focus to the list and says so', async () => {
+  test.setTimeout(120_000);
+  const tails: string[] = [];
+  const onReq = (r: { url(): string }) => { if (new URL(r.url()).pathname.endsWith('/logs/tail')) tails.push(r.url()); };
+  page.on('request', onReq);
+  const panel = page.locator('#panel-logs');
+  const lines = panel.locator('.pb-log__body .pb-log__line');
+  // The focused log line, by its id in the explorer and its time.
+  const focusedLine = () => page.evaluate(() => {
+    const ln = document.activeElement && document.activeElement.closest('#panel-logs .pb-log__line');
+    return ln instanceof HTMLElement ? { id: ln.dataset.id, t: ln.querySelector('.pb-log__time')?.textContent } : null;
+  });
+  const reseeds = () => page.evaluate(() => (window as unknown as { lx: { reseeds: number } }).lx.reseeds);
+  try {
+    // wiki logs a line every few seconds, so its tail batches are small.
+    const initial = logsResponse('wiki');
+    await fresh('/stacks/wiki#panel-logs');
+    expect((await initial).status()).toBe(200);
+    await expect(lines.first()).toBeVisible();
+    await watchTail();
+    await panel.getByRole('switch', { name: 'Live' }).check();
+    await expect.poll(() => tails.length, { message: 'a tail opens' }).toBeGreaterThan(0);
+    await lines.last().focus();
+    const held = await focusedLine();
+    expect(held, 'a line has focus').toBeTruthy();
+    const before = await lines.count();
+    const seeded = await reseeds();
+    await expect.poll(() => lines.count(), { message: 'a tail batch adds lines', timeout: 60_000 }).toBeGreaterThan(before);
+    const now = await focusedLine();
+    expect(now, 'focus is still on a log line').toBeTruthy();
+    expect(now!.id === held!.id || now!.t === held!.t, `the same line keeps focus: ${JSON.stringify({ held, now })}`).toBe(true);
+    expect(await reseeds(), 'small batches were appended, not reseeded').toBe(seeded);
+
+    // A batch over 5 lines reseeds: focus goes to the line list, and the tab says the place was reset.
+    const shop = logsResponse('shop');
+    await fresh('/stacks/shop#panel-logs');
+    expect((await shop).status()).toBe(200);
+    await expect(lines.first()).toBeVisible();
+    await watchTail();
+    const opened = tails.length;
+    await panel.getByRole('switch', { name: 'Live' }).check();
+    await expect.poll(() => tails.length, { message: 'a shop tail opens' }).toBeGreaterThan(opened);
+    await lines.last().focus();
+    await lokiBurst(6);
+    await expect(panel.locator('[data-logs-notice]')).toContainText('Live view caught up; your place in the list was reset.', { timeout: 30_000 });
+    await expect.poll(() => page.evaluate(() => !!document.activeElement && document.activeElement.matches('#panel-logs .pb-log__body')), { message: 'focus moved to the line list' }).toBe(true);
+    await panel.getByRole('switch', { name: 'Live' }).uncheck();
+  } finally {
+    page.off('request', onReq);
+    await lokiBurst(0);
+  }
+});
+
 test('a refused logs range goes back to the last good one, with a notice', async () => {
   const initial = logsResponse('shop');
   await fresh('/stacks/shop#panel-logs');

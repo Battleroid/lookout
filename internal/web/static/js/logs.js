@@ -18,8 +18,9 @@ const MAX_LINES = 1000; // what the explorer keeps (its data-max)
 // longer than this after the last fetch refetches first.
 const TAIL_START_MS = 10 * 1000;
 // The kit redraws all its lines on every pbAppend, so a tail batch reseeds
-// the explorer once instead, except that with label filters set a batch up
-// to this size is appended line by line, keeping them.
+// the explorer once instead, except that with something a reseed would lose
+// (label filters, focus in the line list, an open line) a batch up to this
+// size is appended line by line, keeping it.
 const APPEND_MAX = 5;
 
 const panel = document.getElementById('panel-logs');
@@ -78,21 +79,45 @@ function init(panel) {
   // append adds tail lines to the ring and the explorer. The kit redraws all
   // its lines on every pbAppend, so a batch is shown with one reseed from the
   // ring: one redraw, whatever its size. A reseed resets label matchers and
-  // level toggles (as a refetch does), so with any set, a batch of at most
-  // APPEND_MAX lines is appended line by line instead, and a larger one
-  // reseeds and says the filters were cleared. While the explorer is paused,
-  // pbAppend only holds lines, with no redraw, and a reseed would lose the
-  // pause, so a paused explorer always takes them one by one.
+  // level toggles (as a refetch does), closes open lines and drops focus in
+  // the line list, so with any of those, a batch of at most APPEND_MAX lines
+  // is appended line by line instead (the kit keeps focus and open lines
+  // across its redraw), and a larger one reseeds and says what was lost; focus
+  // that was in the list moves to the new list rather than being dropped.
+  // While the explorer is paused, pbAppend only holds lines, with no redraw,
+  // and a reseed would lose the pause, so a paused explorer always takes them
+  // one by one.
   function append(lines) {
     const shaped = lines.map((l) => ({ t: l.t, labels: l.labels || {}, line: l.line }));
     ring = ring.concat(shaped).slice(-MAX_LINES);
     const filtered = hasLabelFilters();
-    if (explorer.hasAttribute('data-paused') || (filtered && shaped.length <= APPEND_MAX)) {
+    const focused = listFocused();
+    const placed = focused || hasOpenLine();
+    if (explorer.hasAttribute('data-paused') || ((filtered || placed) && shaped.length <= APPEND_MAX)) {
       for (const l of shaped) explorer.pbAppend({ ...l, labels: { ...l.labels } });
       return;
     }
     swap(ring, true);
-    if (filtered) showNotice('catchup', '', 'Live view caught up; label filters were cleared.', 'info');
+    if (focused) {
+      const body = explorer.querySelector('.pb-log__body');
+      body.tabIndex = -1; // focusable from script only; the lines stay the tab stop
+      body.focus({ preventScroll: true });
+    }
+    let msg = '';
+    if (filtered && placed) msg = 'Live view caught up; label filters were cleared and your place in the list was reset.';
+    else if (filtered) msg = 'Live view caught up; label filters were cleared.';
+    else if (placed) msg = 'Live view caught up; your place in the list was reset.';
+    if (msg) showNotice('catchup', '', msg, 'info');
+  }
+
+  // listFocused says focus is in the explorer's line list; hasOpenLine says a
+  // line's labels are open (its time button is expanded).
+  function listFocused() {
+    const body = explorer.querySelector('.pb-log__body');
+    return !!body && body.contains(document.activeElement);
+  }
+  function hasOpenLine() {
+    return explorer.querySelector('.pb-log__body [aria-expanded="true"]') !== null;
   }
 
   // hasLabelFilters says the explorer has a label matcher (its LogQL selector
