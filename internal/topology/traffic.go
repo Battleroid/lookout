@@ -134,8 +134,18 @@ func addRoutes(g *Graph, st inventory.Stack, r readings.Readings, byName map[str
 // reqLabel formats a request rate with three significant digits, or "" when
 // the value is not a usable rate.
 func reqLabel(v float64) string {
-	if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+	s, ok := sigDigits(v)
+	if !ok {
 		return ""
+	}
+	return s + " req/s"
+}
+
+// sigDigits formats v with three significant digits and no trailing zeros. It
+// reports false when v is NaN, infinite or negative.
+func sigDigits(v float64) (string, bool) {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+		return "", false
 	}
 	dec := 2
 	if v > 0 {
@@ -146,7 +156,7 @@ func reqLabel(v float64) string {
 	if dec > 0 && strings.Contains(s, ".") {
 		s = strings.TrimRight(strings.TrimRight(s, "0"), ".")
 	}
-	return s + " req/s"
+	return s, true
 }
 
 // portLabel is the part of upstream after the last ":", or "" when that is

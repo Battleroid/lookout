@@ -511,3 +511,89 @@ func TestSinceEmptyRange(t *testing.T) {
 		}
 	}
 }
+
+func rateSeries(container, level string, v float64) loki.MatrixSeries {
+	return loki.MatrixSeries{Labels: map[string]string{"container": container, "level": level},
+		Points: []loki.Point{{T: t0, V: v}}}
+}
+
+func TestContainerRates(t *testing.T) {
+	l := &stubLoki{matrix: loki.Matrix{Series: []loki.MatrixSeries{
+		rateSeries("shop-web", "info", 50), rateSeries("shop-web", "error", 10), rateSeries("shop-web", "warn", 5),
+		rateSeries("shop-api", "info", 20),
+		rateSeries("other", "error", 5),
+		{Labels: map[string]string{"level": "info"}, Points: []loki.Point{{T: t0, V: 1}}}, // no container
+		rateSeries("bad", "info", math.NaN()),
+	}}}
+	got, err := newSvc(l).ContainerRates(context.Background(), "shop", t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `sum by (container, level) (count_over_time({compose_project="shop"}[5m]))`; l.queries[0] != want {
+		t.Fatalf("query %q", l.queries[0])
+	}
+	web := got["shop-web"]
+	if web.LinesPerMin == nil || *web.LinesPerMin != 13 || web.ErrorsPerMin == nil || *web.ErrorsPerMin != 2 {
+		t.Fatalf("web = %v %v", web.LinesPerMin, web.ErrorsPerMin)
+	}
+	api := got["shop-api"]
+	if api.LinesPerMin == nil || *api.LinesPerMin != 4 || api.ErrorsPerMin == nil || *api.ErrorsPerMin != 0 {
+		t.Fatalf("api = %v %v", api.LinesPerMin, api.ErrorsPerMin)
+	}
+	if o := got["other"]; o.LinesPerMin == nil || *o.ErrorsPerMin != 1 {
+		t.Fatalf("other = %v", o)
+	}
+	if _, ok := got["bad"]; ok || len(got) != 3 {
+		t.Fatalf("got %v", got)
+	}
+	// Callers get a copy of the cached map.
+	got["shop-web"] = Rate{}
+	again, _ := newSvc(l).ContainerRates(context.Background(), "shop", t0)
+	if again["shop-web"].LinesPerMin == nil {
+		t.Fatal("unexpected")
+	}
+}
+
+func TestContainerRatesCached(t *testing.T) {
+	now := t0
+	l := &stubLoki{matrix: loki.Matrix{Series: []loki.MatrixSeries{rateSeries("a", "info", 5)}}}
+	s := New(l, func() time.Time { return now })
+	ctx := context.Background()
+	for i := 0; i < 2; i++ {
+		if _, err := s.ContainerRates(ctx, "shop", now); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(5 * time.Second)
+	}
+	if n := l.matrixN.Load(); n != 1 {
+		t.Fatalf("%d loki calls within 15s, want 1", n)
+	}
+	// The error-rate cache is separate.
+	if _, err := s.ErrorRate(ctx, "shop", now); err != nil || l.matrixN.Load() != 2 {
+		t.Fatalf("error rate must fetch: %v %d", err, l.matrixN.Load())
+	}
+	now = now.Add(16 * time.Second)
+	if _, err := s.ContainerRates(ctx, "shop", now); err != nil || l.matrixN.Load() != 3 {
+		t.Fatalf("expired: %v %d", err, l.matrixN.Load())
+	}
+}
+
+func TestContainerRatesFailureAndDisabled(t *testing.T) {
+	l := &stubLoki{err: errors.New("loki: down")}
+	s := newSvc(l)
+	for i := 0; i < 2; i++ {
+		if m, err := s.ContainerRates(context.Background(), "shop", t0); err == nil || m != nil {
+			t.Fatalf("%v %v", m, err)
+		}
+	}
+	if l.matrixN.Load() != 1 {
+		t.Fatal("failure not cached")
+	}
+	if _, err := s.ContainerRates(context.Background(), "", t0); err == nil {
+		t.Fatal("empty stack accepted")
+	}
+	var nilSvc *Service
+	if _, err := nilSvc.ContainerRates(context.Background(), "x", t0); !errors.Is(err, ErrDisabled) {
+		t.Fatal(err)
+	}
+}
