@@ -51,6 +51,9 @@ function init(root) {
   let started = false; // the first fetch has been made
   let seq = 0; // the newest fetch; older answers are dropped
   let stale = false; // a refresh came while the tab was hidden
+  let ctl = null; // the AbortController of the fetch in flight
+  let lastGood = null; // {from, to} of the last window the API answered
+  let resetNote = false; // show the bad-window sentence after the next answer
 
   const visible = () => !root.hidden && !document.hidden;
 
@@ -64,7 +67,11 @@ function init(root) {
 
   // scale picks a binary prefix for byte units from the largest value, so the
   // axis reads "512 MiB" and not "536.9kbytes". Other units pass through.
+  // The kit writes the unit into the legend and tooltip unescaped, so only
+  // the units the API can send get through; anything else is "".
+  const UNITS = new Set(['cores', 'bytes', 'bytes/s', 'req/s', '']);
   function scale(unit, max) {
+    if (!UNITS.has(unit)) return { div: 1, unit: '' };
     if (unit !== 'bytes' && unit !== 'bytes/s') return { div: 1, unit };
     const names = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
     let i = 0;
@@ -153,22 +160,36 @@ function init(root) {
 
   async function load() {
     const mine = ++seq;
+    if (ctl) ctl.abort();
+    ctl = new AbortController();
+    const signal = ctl.signal;
     started = true;
     stale = false;
     const r = range.pbRange();
     const qs = new URLSearchParams({ from: String(Math.round(r.fromMs)), to: String(Math.round(r.toMs)) });
     let res;
     try {
-      res = await api('GET', `${path}?${qs}`);
+      res = await api('GET', `${path}?${qs}`, undefined, { signal });
     } catch (err) {
-      if (mine !== seq) return;
+      if (err.name === 'AbortError' || mine !== seq) return;
+      if (err.code === 'bad_window') {
+        // Back to the last window that worked: pbSet fires the one refetch.
+        resetNote = true;
+        const back = lastGood || { from: 'now-1h', to: 'now' };
+        if (range.pbSet(back.from, back.to)) return;
+        resetNote = false;
+      }
       notice('Metrics unavailable', err.message);
       for (const c of charts.values()) showEmpty(c, 'Metrics unavailable', 'The metrics could not be loaded.');
       return;
     }
     if (mine !== seq) return;
+    lastGood = { from: r.from, to: r.to };
     const problems = Array.isArray(res.problems) ? res.problems.map(String) : [];
-    if (problems.length > 0) notice('Some metrics are unavailable', problems.join('; '));
+    if (resetNote) {
+      resetNote = false;
+      notice('Time range not available', 'That range is not allowed, so the last one was restored. Use a range from 5 minutes to 30 days.');
+    } else if (problems.length > 0) notice('Some metrics are unavailable', problems.join('; '));
     else clearNotice();
     const byID = new Map((res.charts || []).map((ch) => [ch.id, ch]));
     for (const [id, c] of charts) {
@@ -210,6 +231,11 @@ function init(root) {
       const mid = (a + b) / 2;
       a = Math.floor((mid - MIN_SPAN_MS / 2) / 1000) * 1000;
       b = a + MIN_SPAN_MS;
+    }
+    const now = Math.floor(Date.now() / 1000) * 1000;
+    if (b > now) {
+      b = now;
+      a = Math.min(a, b - MIN_SPAN_MS);
     }
     if (!range.pbSet(stamp(a), stamp(b))) load();
   });
