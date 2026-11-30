@@ -39,7 +39,12 @@ function init(panel) {
   let source = null; // the open EventSource
   let unseenTimer = 0;
   let shown = ''; // what the Notice slot holds: "", "fetch" or "tail"
-  let applied = ''; // the line filter sent with the last fetch and tail; "" for none
+  // The server-side line filter: applied is the one the last successful fetch
+  // used, and the one a range change keeps; sent is the newest fetch's, which
+  // the tail uses; failed says that fetch failed, so Enter retries it.
+  let applied = '';
+  let sent = '';
+  let failed = false;
 
   function showNotice(kind, title, body) {
     pbNoticeInto(slot, { status: 'warn', title, body });
@@ -99,7 +104,7 @@ function init(panel) {
     if (!op || op.value !== '|=' || !v || [...v].length > MAX_LINE_FILTER || CONTROL.test(v)) return '';
     return v;
   }
-  const tailURL = () => (applied ? `${path}/tail?${new URLSearchParams({ q: applied })}` : `${path}/tail`);
+  const tailURL = () => (sent ? `${path}/tail?${new URLSearchParams({ q: sent })}` : `${path}/tail`);
 
   const endsNow = () => range.pbRange().to === 'now';
   function syncLive() {
@@ -112,19 +117,22 @@ function init(panel) {
     if (!ok && live.checked) live.checked = false;
   }
 
-  async function load() {
+  // load fetches the range with the server-side line filter, by default the
+  // one last applied: text typed but not applied stays in the explorer.
+  async function load(filter = applied) {
     const mine = ++seq;
     stopTail(); // restarted below once the fetch has settled
     syncLive();
     const r = range.pbRange();
     const qs = new URLSearchParams({ from: String(Math.round(r.fromMs)), to: String(Math.round(r.toMs)) });
-    applied = serverFilter();
-    if (applied) qs.set('q', applied);
+    sent = filter;
+    if (filter) qs.set('q', filter);
     let res;
     try {
       res = await api('GET', `${path}?${qs}`);
     } catch (err) {
       if (mine !== seq) return;
+      failed = true;
       swap([]); // the previous range's lines must not stay on screen
       newest = 0n; // nothing is shown, so the tail must not skip any line
       truncated.hidden = true;
@@ -133,6 +141,8 @@ function init(panel) {
       return;
     }
     if (mine !== seq) return;
+    applied = filter;
+    failed = false;
     clearNotice('fetch');
     const lines = res.lines || [];
     newest = 0n;
@@ -259,15 +269,18 @@ function init(panel) {
   });
   live.addEventListener('change', () => (live.checked ? startTail() : stopTail()));
   // Applying a line filter (Enter in the box, or another operator) refetches
-  // when what the server should filter on has changed. Leaving the box does
-  // not: a refetch resets the explorer's matchers and open lines, and a click
-  // on a tag or a line is what usually takes the focus away.
+  // when what the server should filter on has changed, or when the last fetch
+  // failed. Leaving the box does not: a refetch resets the explorer's matchers
+  // and open lines, and a click on a tag or a line is what usually takes the
+  // focus away. Enter that ends an IME composition is not an apply.
   function applyFilter(e) {
     if (!started) return;
     const t = e.target;
-    const enter = e.type === 'keydown' && e.key === 'Enter' && t.matches('[data-logx] [data-logx-line]');
+    const enter = e.type === 'keydown' && e.key === 'Enter' && !e.isComposing && t.matches('[data-logx] [data-logx-line]');
     const op = e.type === 'change' && t.matches('[data-logx] [data-logx-op] input');
-    if ((enter || op) && serverFilter() !== applied) load();
+    if (!enter && !op) return;
+    const f = serverFilter();
+    if (f !== applied || failed) load(f);
   }
   panel.addEventListener('change', applyFilter);
   panel.addEventListener('keydown', applyFilter);

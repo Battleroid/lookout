@@ -102,3 +102,21 @@ func TestContainerMetricsSection(t *testing.T) {
 		t.Errorf("unmanaged container: %d, has a Metrics section", rec.Code)
 	}
 }
+
+// With Prometheus unreachable, the Targets card says so instead of claiming
+// the stack has no scrape targets.
+func TestStackTargetsWhilePrometheusDown(t *testing.T) {
+	for _, path := range []string{"/stacks/shop", "/stacks/empty"} {
+		body := apiGet(newMetricsRouter(t, downProm{}, nil), path, "").Body.String()
+		if !strings.Contains(body, "Scrape targets are unavailable while Prometheus is down.") {
+			t.Errorf("%s: no unavailable state", path)
+		}
+		if strings.Contains(body, "Prometheus has no scrape targets") || strings.Contains(body, "connection refused") {
+			t.Errorf("%s: targets shown as known while Prometheus is down", path)
+		}
+	}
+	// Up, the card is unchanged.
+	if body := apiGet(newMetricsRouter(t, fakeProm(t), nil), "/stacks/empty", "").Body.String(); !strings.Contains(body, "No scrape targets") || strings.Contains(body, "Targets unavailable") {
+		t.Errorf("empty stack with Prometheus up")
+	}
+}

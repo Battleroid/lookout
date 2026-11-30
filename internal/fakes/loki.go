@@ -70,7 +70,15 @@ func (w *World) lokiStreams() []lokiStream {
 			mk("info", 10*time.Second, func(k int64) string {
 				return []string{name + ": listening", name + ": request handled", name + ": request handled"}[k%3]
 			}),
-			mk("warn", 60*time.Second, func(int64) string { return name + ": slow response" }),
+			mk("warn", 60*time.Second, func(int64) string {
+				if name == "shop-api" {
+					// A planted secret in a raw log line. Log lines are shown as
+					// logged (readers are trusted), so the e2e secret scan leaves
+					// line text out and proves that this one is there.
+					return name + ": slow response from postgres://u:hunter2@db"
+				}
+				return name + ": slow response"
+			}),
 			mk("warning", 90*time.Second, func(int64) string { return name + ": deprecated api call" }),
 			mk("error", 120*time.Second, func(int64) string { return name + ": upstream timeout" }),
 		)

@@ -128,7 +128,11 @@
 {{if .Data.Metrics}}<div class="pb-tabpanel pb-stack" role="tabpanel" id="panel-metrics" aria-labelledby="tab-metrics" data-metrics data-lazy data-stack-name="{{.Data.Stack.Name}}" hidden>
 {{template "metrics.body" (dict "Prefix" "metrics" "Charts" .Data.Charts "Grafana" .Data.GrafanaBase)}}  <div class="pb-card pb-stack pb-stack--sm">
     <div class="pb-card__head"><h2 class="pb-card__title">Targets</h2></div>
-{{if .Data.Targets}}    <div class="pb-tablewrap">
+{{if .Data.TargetsDown}}    <div class="pb-empty pb-empty--compact">
+      <h2 class="pb-empty__title">Targets unavailable</h2>
+      <p class="pb-empty__body">Scrape targets are unavailable while Prometheus is down.</p>
+    </div>
+{{else if .Data.Targets}}    <div class="pb-tablewrap">
       <div class="pb-tablescroll" data-stack>
         <table class="pb-table pb-table--compact">
           <thead><tr><th>Job</th><th>Instance</th><th>Health</th><th>Last error</th><th>Explore</th></tr></thead>

@@ -23,6 +23,8 @@ type stackView struct {
 	Charts []ChartSlot
 	// Targets are the stack's scrape targets, each with its Explore link.
 	Targets []TargetRow
+	// TargetsDown says Prometheus is unreachable, so the targets are unknown.
+	TargetsDown bool
 }
 
 // containerView is the container template's data: the page and its frame.
@@ -68,6 +70,17 @@ func downSources(snap inventory.Snapshot, r readings.Readings) []DownSource {
 		out = append(out, DownSource{SourceStatus: st, Stale: st.Name == inventory.NameDocker})
 	}
 	return out
+}
+
+// promDown reports whether Prometheus is unreachable: the inventory's
+// Prometheus source is down, or it answered none of the readings.
+func promDown(snap inventory.Snapshot, r readings.Readings) bool {
+	for _, st := range snap.Sources {
+		if st.Name == inventory.NamePrometheus && st.State == inventory.StateDown {
+			return true
+		}
+	}
+	return r.Unreachable()
 }
 
 // ChartSlot is one chart's figure as the page renders it before any data

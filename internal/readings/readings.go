@@ -146,7 +146,7 @@ func (r *Reader) Read(ctx context.Context) Readings {
 		if have {
 			return stale
 		}
-		return Readings{At: r.now(), Problems: []string{"metrics unavailable"}}
+		return Readings{At: r.now(), Problems: []string{allProblem}}
 	}
 }
 
@@ -174,6 +174,27 @@ func (r *Reader) safeFetch(ctx context.Context, at time.Time) (res Readings) {
 		}
 	}()
 	return r.fetchAll(ctx, at)
+}
+
+// Unreachable reports whether Prometheus answered none of the readings: every
+// group failed. It is false when metrics are not configured.
+func (r Readings) Unreachable() bool {
+	if r.Disabled {
+		return false
+	}
+	failed := map[string]bool{}
+	for _, p := range r.Problems {
+		failed[p] = true
+	}
+	if failed[allProblem] {
+		return true
+	}
+	for _, p := range []string{hostProblem, poolProblem, datasetProblem, smartProblem, containerProblem, routeProblem} {
+		if !failed[p] {
+			return false
+		}
+	}
+	return true
 }
 
 const (

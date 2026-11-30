@@ -144,6 +144,36 @@ async function fresh(path: string) {
   await page.goto(path);
 }
 
+// drawn waits until the islands of target have drawn what their API sent: log lines on a Logs tab, and on a
+// Metrics tab or container page every chart either plotted or showing its empty state. showPanel to a hash of
+// the page already open is a same-document navigation, so networkidle alone returns before any fetch lands.
+async function drawn(target: string, where: string) {
+  if (target.endsWith('#panel-logs')) {
+    await expect(page.locator('#panel-logs .pb-log__body .pb-log__line').first(), `${where}: log lines drawn`).toBeVisible();
+  }
+  const scope = target.endsWith('#panel-metrics') ? page.locator('#panel-metrics') : /\/c\//.test(target) ? page.locator('section[data-metrics]') : null;
+  if (!scope) return;
+  const ids = await scope.locator('figure[data-chart]').evaluateAll((fs) => fs.map((f) => f.getAttribute('data-chart') || ''));
+  expect(ids.length, `${where}: charts`).toBeGreaterThan(0);
+  for (const id of ids) {
+    const card = chart(scope, id);
+    await expect.poll(async () => (await lineCount(card)) > 0 || (await card.locator('[data-metrics-empty]').isVisible()), { message: `${where}: ${id} drawn or empty` }).toBe(true);
+  }
+}
+
+// keepScrubbed keeps the page for the secrets scan without the Logs tab's line text: the explorer's lines and
+// its data block. Log lines are shown as logged, by design (readers are trusted, and Lookout does not scrub
+// logs), and the fake plants a secret in one (internal/fakes/loki.go), so line text is the one thing the scan
+// must leave out. Labels, the LogQL and everything else on the page are still scanned.
+async function keepScrubbed() {
+  const html = await page.evaluate(() => {
+    const doc = document.documentElement.cloneNode(true) as HTMLElement;
+    for (const el of doc.querySelectorAll('.pb-logx .pb-log__body, .pb-logx script[type="application/json"]')) el.replaceChildren();
+    return doc.outerHTML;
+  });
+  seen.set(page.url(), html);
+}
+
 // setRange types a range into a TimeRange's absolute fields and applies it.
 async function setRange(scope: Locator, from: string, to: string) {
   const range = scope.locator('[data-trange]');
@@ -223,6 +253,8 @@ async function promOutage(down: boolean) {
 
 test.afterAll(async () => {
   await context?.close();
+  // The outage case restores the fake Prometheus in its finally; this covers a body abandoned on a timeout.
+  await promOutage(false).catch(() => {});
 });
 
 test('totp matches the RFC 6238 SHA-1 vector', () => {
@@ -393,11 +425,18 @@ test('live tail adds new lines, and turning it off stops the tail', async () => 
   const onReq = (r: { url(): string }) => { if (new URL(r.url()).pathname.endsWith('/logs/tail')) tails.push(r.url()); };
   page.on('request', onReq);
   try {
+    const initial = logsResponse('shop');
     await fresh('/stacks/shop#panel-logs');
     const panel = page.locator('#panel-logs');
     await expect(panel).toBeVisible();
-    // A short range ending now: the explorer keeps 1000 lines and the last hour holds more.
-    const fetched = logsResponse('shop');
+    expect((await initial).status(), 'the first fetch, for the last hour').toBe(200);
+    // A short range ending now: the explorer keeps 1000 lines and the last hour holds more. The waiter matches
+    // the 5-minute fetch by its span, so it cannot take the first one.
+    const fetched = page.waitForResponse((r) => {
+      if (new URL(r.url()).pathname !== '/api/stacks/shop/logs') return false;
+      const w = windowOf(r.url());
+      return Math.abs(w.to - w.from - 5 * 60_000) < 2_000;
+    });
     await setRange(panel, 'now-5m', 'now');
     expect((await fetched).status()).toBe(200);
     const lines = panel.locator('.pb-log__body .pb-log__line');
@@ -452,7 +491,7 @@ test('hostile log lines and labels render as text', async () => {
   await expect(page.locator('.pb-logx img')).toHaveCount(0);
   await expect(page.locator('.pb-logx script:not([type="application/json"])')).toHaveCount(0);
   await expect(page.locator('.pb-logx [onerror]')).toHaveCount(0);
-  await keep();
+  await keepScrubbed();
 });
 
 test('metrics tab draws or empties every chart, refetches on a new range and links each chart to its query', async () => {
@@ -484,10 +523,17 @@ test('metrics tab draws or empties every chart, refetches on a new range and lin
 
   // A new range refetches once, with its own from and to.
   const was = windowOf(res.url());
+  await page.waitForLoadState('networkidle');
+  const sent: string[] = [];
+  const onReq = (r: { url(): string }) => { if (new URL(r.url()).pathname === '/api/stacks/shop/metrics') sent.push(r.url()); };
+  page.on('request', onReq);
   const again = metricsResponse('/api/stacks/shop/metrics');
   await setRange(panel, 'now-6h', 'now');
   const res2 = await again;
   expect(res2.status()).toBe(200);
+  await page.waitForTimeout(1_000);
+  page.off('request', onReq);
+  expect(sent, 'one fetch for the new range').toHaveLength(1);
   const now = windowOf(res2.url());
   expect(now.from).not.toBe(was.from);
   expect(now.to - now.from).toBeGreaterThanOrEqual(6 * 3600_000 - 5_000);
@@ -632,7 +678,7 @@ test('container page lists env keys and says values are never read', async () =>
 
 test('stacked components never touch, on every page, at desktop and phone width', async ({ browser }, info) => {
   test.setTimeout(240_000);
-  const targets = ['/', '/stacks/shop#panel-overview', '/stacks/shop#panel-containers', '/stacks/shop#panel-logs', '/stacks/shop#panel-metrics', '/stacks/crowd#panel-metrics', '/stacks/shop#panel-networks', '/stacks/shop#panel-storage', '/stacks/shop/c/shop-api', '/stacks/shop/c/shop-web', '/settings', '/admin/users', '/admin/audit'];
+  const targets = ['/', '/stacks/shop#panel-overview', '/stacks/shop#panel-containers', '/stacks/shop#panel-logs', '/stacks/wiki#panel-logs', '/stacks/shop#panel-metrics', '/stacks/crowd#panel-metrics', '/stacks/shop#panel-networks', '/stacks/shop#panel-storage', '/stacks/shop/c/shop-api', '/stacks/shop/c/shop-web', '/settings', '/admin/users', '/admin/audit'];
   // The sign-in page needs no session: a fresh context sees it, where this one would be sent on.
   const anon = await browser.newContext({ baseURL: info.project.use.baseURL });
   failOnDialog(anon);
@@ -643,6 +689,7 @@ test('stacked components never touch, on every page, at desktop and phone width'
       for (const target of targets) {
         const where = `${target} ${size.width}px`;
         await showPanel(target, where);
+        await drawn(target, where);
         await page.waitForLoadState('networkidle');
         expect.soft(await touching(), `components touch on ${where}`).toEqual([]);
       }
@@ -671,6 +718,7 @@ test('axe finds nothing in light and dark, at phone and desktop width, and nothi
         const where = `${target} ${scheme} ${size.width}x${size.height}`;
         await showPanel(target, where);
         await expect(page.locator('html'), where).toHaveAttribute('data-theme', scheme);
+        await drawn(target, where);
         await page.waitForLoadState('networkidle');
         await axe(where);
         if (size === PHONE) {
@@ -701,11 +749,16 @@ test('no planted secret reaches any page', async () => {
     const logs = logsResponse(name);
     await fresh(`${s}#panel-logs`);
     expect((await logs).ok(), `${s} logs`).toBe(true);
-    await expect(page.locator('#panel-logs .pb-log__line, #panel-logs .pb-log__empty').first()).toBeVisible();
-    await keep();
+    await drawn('#panel-logs', `${s}#panel-logs`);
+    if (name === 'shop') {
+      // The planted log secret is on screen, as logged: proof that the scrubbing below is what keeps it out.
+      expect(await page.locator('#panel-logs .pb-log__body').textContent(), 'the planted log line is shown').toContain('hunter2');
+    }
+    await keepScrubbed();
     const metrics = metricsResponse(`/api/stacks/${name}/metrics`);
     await fresh(`${s}#panel-metrics`);
     expect((await metrics).ok(), `${s} metrics`).toBe(true);
+    await drawn('#panel-metrics', `${s}#panel-metrics`);
     await page.waitForLoadState('networkidle');
     await keep();
   }
@@ -713,7 +766,15 @@ test('no planted secret reaches any page', async () => {
   for (const path of ['/api/stacks', '/api/stacks/shop/logs', '/api/stacks/shop/metrics', '/api/stacks/shop/c/shop-api/metrics', '/api/stacks/crowd/metrics']) {
     const api = await page.request.get(path);
     expect(api.ok(), path).toBe(true);
-    seen.set(path, await api.text());
+    let text = await api.text();
+    if (path.endsWith('/logs')) {
+      // As on the page, line text is left out (see keepScrubbed); labels, the LogQL and the link are kept.
+      expect(text, 'the planted log line comes back as logged').toContain('hunter2');
+      const body = JSON.parse(text);
+      for (const l of body.lines) l.line = '';
+      text = JSON.stringify(body);
+    }
+    seen.set(path, text);
   }
 
   const found = [...seen].flatMap(([url, html]) => SECRETS.filter((s) => html.includes(s)).map((s) => `${url}: ${s}`));
@@ -725,12 +786,18 @@ test('with Prometheus unreachable the metrics tab shows empty states and one not
   // The fake Prometheus closes every connection while its test-only outage switch is on.
   await promOutage(true);
   try {
-    const first = metricsResponse('/api/stacks/crowd/metrics');
-    await fresh('/stacks/crowd#panel-metrics');
     const panel = page.locator('#panel-metrics');
-    expect((await first).status()).toBe(200);
-    // Lookout keeps chart answers for 15s per window, so ask for one no test has fetched.
-    const down = metricsResponse('/api/stacks/crowd/metrics');
+    const unavailable = panel.getByText('Scrape targets are unavailable while Prometheus is down.');
+    // The page's own readings are cached for 15s, so reload until the outage shows in the Targets card.
+    await expect.poll(async () => {
+      await fresh('/stacks/crowd#panel-metrics');
+      return unavailable.isVisible();
+    }, { message: 'the Targets card says Prometheus is down', timeout: 45_000, intervals: [1_000, 2_000, 5_000] }).toBe(true);
+    await expect(panel.getByText('Prometheus has no scrape targets')).toHaveCount(0);
+    await page.waitForLoadState('networkidle');
+    // Lookout keeps chart answers for 15s per window, so ask for one no test has fetched. The waiter matches it
+    // by its end, two hours back, so it cannot take the tab's first fetch.
+    const down = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/stacks/crowd/metrics' && windowOf(r.url()).to < Date.now() - 90 * 60_000);
     await setRange(panel, 'now-3h', 'now-2h');
     const res = await down;
     expect(res.status(), 'a degraded answer, not a 5xx').toBe(200);

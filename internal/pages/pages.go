@@ -112,7 +112,7 @@ func (p *Pages) stack(w http.ResponseWriter, r *http.Request) {
 	p.d.Render.Page(w, r, http.StatusOK, "pages/stack", web.View{Title: name, Path: r.URL.Path, Data: stackView{
 		StackPage: sp, Crumbs: stackCrumbs(name, ""), Down: downSources(snap, rd),
 		Logs: hasLogs, GrafanaBase: p.d.Grafana.Base(),
-		Metrics: hasLogs, Charts: stackChartSlots, Targets: p.targetRows(sp.Stack.Targets),
+		Metrics: hasLogs, Charts: stackChartSlots, Targets: p.targetRows(sp.Stack.Targets), TargetsDown: promDown(snap, rd),
 	}})
 }
 

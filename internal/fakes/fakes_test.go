@@ -730,3 +730,22 @@ func TestPromOutage(t *testing.T) {
 		t.Fatalf("get: %d", resp.StatusCode)
 	}
 }
+
+// One raw log line carries a planted secret, for the e2e secret scan to
+// prove it leaves line text out: shop-api's warn line, and only that one.
+func TestLokiPlantedSecretLine(t *testing.T) {
+	r := newRig(t)
+	res, err := r.lc.QueryRange(context.Background(), `{compose_project="shop"} |= "hunter2"`, time.Now().Add(-time.Hour), time.Now(), 1000)
+	if err != nil || len(res.Streams) != 1 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	s := res.Streams[0]
+	if s.Labels["container"] != "shop-api" || s.Labels["level"] != "warn" || len(s.Entries) < 30 {
+		t.Fatalf("stream %+v", s.Labels)
+	}
+	for k, v := range s.Labels {
+		if strings.Contains(v, "hunter2") {
+			t.Fatalf("label %s carries the secret", k)
+		}
+	}
+}
