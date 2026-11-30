@@ -1,8 +1,8 @@
 // The stack page's Logs tab: a LogExplorer filled from /api/stacks/{name}/logs
 // for the TimeRange, an optional live tail over EventSource, and a link to
 // Grafana Explore. Nothing is fetched until the tab is first shown. A
-// "contains" (|=) line filter, applied with Enter or by leaving the box, is
-// sent to the server so the fetch and the tail search the whole window, not
+// "contains" (|=) line filter, applied with Enter or by picking the operator,
+// is sent to the server so the fetch and the tail search the whole window, not
 // only the newest 1000 lines; the other operators filter the fetched lines in
 // the explorer. Log text is untrusted: it only ever reaches the page through
 // the kit's pbAppend (which escapes it) and Notice text is fixed or the
@@ -258,12 +258,16 @@ function init(panel) {
     else syncLive();
   });
   live.addEventListener('change', () => (live.checked ? startTail() : stopTail()));
-  // Applying a line filter (Enter, leaving the box, or another operator)
-  // refetches when what the server should filter on has changed.
+  // Applying a line filter (Enter in the box, or another operator) refetches
+  // when what the server should filter on has changed. Leaving the box does
+  // not: a refetch resets the explorer's matchers and open lines, and a click
+  // on a tag or a line is what usually takes the focus away.
   function applyFilter(e) {
-    if (!started || !e.target.closest('[data-logx]')) return;
-    if (e.type === 'keydown' && (e.key !== 'Enter' || !e.target.matches('[data-logx-line]'))) return;
-    if (serverFilter() !== applied) load();
+    if (!started) return;
+    const t = e.target;
+    const enter = e.type === 'keydown' && e.key === 'Enter' && t.matches('[data-logx] [data-logx-line]');
+    const op = e.type === 'change' && t.matches('[data-logx] [data-logx-op] input');
+    if ((enter || op) && serverFilter() !== applied) load();
   }
   panel.addEventListener('change', applyFilter);
   panel.addEventListener('keydown', applyFilter);

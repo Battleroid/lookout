@@ -352,6 +352,17 @@ test('logs tab shows lines, refetches on a line filter and links to Grafana Expl
 
   // Applying a "contains" filter asks the server for it, and only matching lines come back.
   const box = panel.locator('[data-logx-line]');
+  // Text alone filters the fetched lines; leaving the box sends nothing.
+  const before = await lines.count();
+  const typed: string[] = [];
+  const onReq = (r: { url(): string }) => { if (new URL(r.url()).pathname === '/api/stacks/shop/logs') typed.push(r.url()); };
+  page.on('request', onReq);
+  await box.fill('upstream timeout');
+  await expect.poll(() => lines.count(), { message: 'the explorer filters as you type' }).toBeLessThan(before);
+  await box.blur();
+  await page.waitForTimeout(500);
+  page.off('request', onReq);
+  expect(typed, 'no fetch until the filter is applied').toEqual([]);
   const filtered = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/stacks/shop/logs' && new URL(r.url()).searchParams.get('q') === 'upstream timeout');
   await box.fill('upstream timeout');
   await box.press('Enter');
@@ -650,7 +661,8 @@ test('axe finds nothing in light and dark, at phone and desktop width, and nothi
   await visit('/');
   await theme('system'); // follow emulateMedia below
 
-  const targets = ['/', '/stacks/shop#panel-overview', '/stacks/shop#panel-containers', '/stacks/shop#panel-logs', '/stacks/shop#panel-metrics', '/stacks/crowd#panel-metrics', '/stacks/shop#panel-networks', '/stacks/shop#panel-storage', '/stacks/shop/c/shop-api', '/stacks/shop/c/shop-web'];
+  // wiki's Logs tab always holds the planted 8 KiB unbroken line, the widest thing a phone has to fit.
+  const targets = ['/', '/stacks/shop#panel-overview', '/stacks/shop#panel-containers', '/stacks/shop#panel-logs', '/stacks/wiki#panel-logs', '/stacks/shop#panel-metrics', '/stacks/crowd#panel-metrics', '/stacks/shop#panel-networks', '/stacks/shop#panel-storage', '/stacks/shop/c/shop-api', '/stacks/shop/c/shop-web'];
   for (const size of [PHONE, DESKTOP]) {
     await page.setViewportSize(size);
     for (const scheme of SCHEMES) {
