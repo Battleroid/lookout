@@ -135,11 +135,11 @@
   <div class="pb-card">
     {{template "not.configured" "Metrics aren't configured."}}
   </div>
+</div>
 {{else}}<div class="pb-tabpanel pb-stack" role="tabpanel" id="panel-metrics" aria-labelledby="tab-metrics" data-metrics data-lazy data-stack-name="{{.Data.Stack.Name}}" hidden>
-{{template "metrics.body" (dict "Prefix" "metrics" "Charts" .Data.Charts "Grafana" .Data.GrafanaBase)}}{{end}}  <div class="pb-card pb-stack pb-stack--sm">
+{{template "metrics.body" (dict "Prefix" "metrics" "Charts" .Data.Charts "Grafana" .Data.GrafanaBase)}}  <div class="pb-card pb-stack pb-stack--sm">
     <div class="pb-card__head"><h2 class="pb-card__title">Targets</h2></div>
-{{if .Data.MetricsOff}}    {{template "not.configured" "Metrics aren't configured."}}
-{{else if .Data.TargetsDown}}    <div class="pb-empty pb-empty--compact">
+{{if .Data.TargetsDown}}    <div class="pb-empty pb-empty--compact">
       <h2 class="pb-empty__title">Targets unavailable</h2>
       <p class="pb-empty__body">Scrape targets are unavailable while Prometheus is down.</p>
     </div>
@@ -164,9 +164,9 @@
       <p class="pb-empty__body">Prometheus has no scrape targets for this stack.</p>
     </div>
 {{end}}  </div>
-{{if not .Data.MetricsOff}}  <script type="module" src="{{asset "js/metrics.js"}}"></script>
-{{end}}</div>
-{{end}}
+  <script type="module" src="{{asset "js/metrics.js"}}"></script>
+</div>
+{{end}}{{end}}
 <div class="pb-tabpanel pb-stack" role="tabpanel" id="panel-networks" aria-labelledby="tab-networks" hidden>
 {{range $n := .Data.Networks}}  <div class="pb-card pb-stack pb-stack--sm">
     <div class="pb-card__head">

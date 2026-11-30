@@ -122,9 +122,9 @@ func TestStackTargetsWhilePrometheusDown(t *testing.T) {
 	}
 }
 
-// Without Prometheus the Metrics tab, its Targets card and the container's
-// Metrics section say metrics aren't configured, not that they are down, and
-// load no island.
+// Without Prometheus the Metrics tab (once, for its charts and targets) and
+// the container's Metrics section say metrics aren't configured, not that
+// they are down, and load no island.
 func TestMetricsNotConfigured(t *testing.T) {
 	rt := newMetricsRouter(t, nil, nil)
 	body := html.UnescapeString(apiGet(rt, "/stacks/shop", "").Body.String())
@@ -132,13 +132,10 @@ func TestMetricsNotConfigured(t *testing.T) {
 	if panel == "" {
 		t.Fatal("no Metrics tab")
 	}
-	if n := strings.Count(panel, "Metrics aren't configured."); n != 2 {
-		t.Errorf("%d not-configured states in the Metrics tab, want 2 (charts and Targets)", n)
+	if n := strings.Count(panel, "Metrics aren't configured."); n != 1 {
+		t.Errorf("%d not-configured states in the Metrics tab, want 1", n)
 	}
-	if !regexp.MustCompile(`(?s)Targets</h2>.*?Metrics aren't configured\.`).MatchString(panel) {
-		t.Errorf("Targets card does not say metrics aren't configured")
-	}
-	for _, bad := range []string{"js/metrics.js", "data-chart=", "Metrics unavailable", "No scrape targets", "Targets unavailable", "while Prometheus is down"} {
+	for _, bad := range []string{"js/metrics.js", "data-chart=", "Metrics unavailable", "No scrape targets", "Targets unavailable", "while Prometheus is down", ">Targets</h2>"} {
 		if strings.Contains(panel, bad) {
 			t.Errorf("Metrics tab has %q", bad)
 		}

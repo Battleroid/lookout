@@ -19,8 +19,8 @@ const MAX_LINES = 1000; // what the explorer keeps (its data-max)
 const TAIL_START_MS = 10 * 1000;
 // The kit redraws all its lines on every pbAppend, so a tail batch reseeds
 // the explorer once instead, except that with something a reseed would lose
-// (label filters, focus in the line list, an open line) a batch up to this
-// size is appended line by line, keeping it.
+// (label filters, focus in the explorer, an open line or label browser) a
+// batch up to this size is appended line by line, keeping it.
 const APPEND_MAX = 5;
 
 const panel = document.getElementById('panel-logs');
@@ -60,6 +60,7 @@ function init(panel) {
   let applied = '';
   let sent = '';
   let failed = false;
+  let composing = false; // an IME composition is active in the line-filter box
 
   function showNotice(kind, title, body, status = 'warn') {
     for (const k of kind === 'catchup' ? ['catchup'] : ['fetch', 'tail']) {
@@ -79,11 +80,12 @@ function init(panel) {
   // append adds tail lines to the ring and the explorer. The kit redraws all
   // its lines on every pbAppend, so a batch is shown with one reseed from the
   // ring: one redraw, whatever its size. A reseed resets label matchers and
-  // level toggles (as a refetch does), closes open lines and drops focus in
-  // the line list, so with any of those, a batch of at most APPEND_MAX lines
-  // is appended line by line instead (the kit keeps focus and open lines
-  // across its redraw), and a larger one reseeds and says what was lost; focus
-  // that was in the list moves to the new list rather than being dropped.
+  // level toggles (as a refetch does), closes open lines and the label
+  // browser and drops focus in the explorer, so with any of those, a batch of
+  // at most APPEND_MAX lines is appended line by line instead (the kit keeps
+  // all of them across its redraw), and a larger one reseeds and says what was
+  // lost; focus that was in the explorer and that swap does not carry moves to
+  // the new line list rather than being dropped.
   // While the explorer is paused, pbAppend only holds lines, with no redraw,
   // and a reseed would lose the pause, so a paused explorer always takes them
   // one by one.
@@ -91,18 +93,24 @@ function init(panel) {
     const shaped = lines.map((l) => ({ t: l.t, labels: l.labels || {}, line: l.line }));
     ring = ring.concat(shaped).slice(-MAX_LINES);
     const filtered = hasLabelFilters();
-    const focused = listFocused();
-    const placed = focused || hasOpenLine();
-    if (explorer.hasAttribute('data-paused') || ((filtered || placed) && shaped.length <= APPEND_MAX)) {
+    const focused = explorerFocused();
+    const open = hasOpenPart();
+    const cut = focused && composing; // swap carries the box, not its composition
+    if (explorer.hasAttribute('data-paused') || ((filtered || focused || open) && shaped.length <= APPEND_MAX)) {
       for (const l of shaped) explorer.pbAppend({ ...l, labels: { ...l.labels } });
       return;
     }
     swap(ring, true);
-    if (focused) {
+    let moved = false;
+    if (focused && !explorer.contains(document.activeElement)) {
       const body = explorer.querySelector('.pb-log__body');
       body.tabIndex = -1; // focusable from script only; the lines stay the tab stop
       body.focus({ preventScroll: true });
+      moved = true;
     }
+    // The place is reset when something swap does not carry was lost: an open
+    // line or label browser, focus it had to move, or a composition.
+    const placed = open || moved || cut;
     let msg = '';
     if (filtered && placed) msg = 'Live view caught up; label filters were cleared and your place in the list was reset.';
     else if (filtered) msg = 'Live view caught up; label filters were cleared.';
@@ -110,14 +118,18 @@ function init(panel) {
     if (msg) showNotice('catchup', '', msg, 'info');
   }
 
-  // listFocused says focus is in the explorer's line list; hasOpenLine says a
-  // line's labels are open (its time button is expanded).
-  function listFocused() {
-    const body = explorer.querySelector('.pb-log__body');
-    return !!body && body.contains(document.activeElement);
+  // explorerFocused says focus is anywhere in the explorer, except in the
+  // line-filter box outside an IME composition: swap carries that box's
+  // value, caret and focus. hasOpenPart says a line's labels are open (its
+  // time button is expanded) or the label browser is.
+  function explorerFocused() {
+    const a = document.activeElement;
+    if (!a || !explorer.contains(a)) return false;
+    return !(a.matches('[data-logx-line]') && !composing);
   }
-  function hasOpenLine() {
-    return explorer.querySelector('.pb-log__body [aria-expanded="true"]') !== null;
+  function hasOpenPart() {
+    const br = explorer.querySelector('.pb-logx__browser');
+    return explorer.querySelector('.pb-log__body [aria-expanded="true"]') !== null || (!!br && !br.hidden);
   }
 
   // hasLabelFilters says the explorer has a label matcher (its LogQL selector
@@ -136,10 +148,12 @@ function init(panel) {
 
   // swap replaces the explorer with a fresh copy of the page-load markup,
   // seeded with lines as a data block (set through textContent, never run),
-  // and carries the line filter and its operator over. Matchers, level
-  // toggles, open details, Pause and any held lines reset. keepScroll (a tail
-  // reseed) keeps a reader who has scrolled up where they were, as the kit's
-  // own append does; otherwise the new explorer starts at the newest line.
+  // and carries the line filter (value, caret and focus), its operator and
+  // the half-typed label matcher (value, caret and focus) over. Matchers,
+  // level toggles, open details, the label browser, Pause and any held lines
+  // reset. keepScroll (a tail reseed) keeps a reader who has scrolled up
+  // where they were, as the kit's own append does; otherwise the new explorer
+  // starts at the newest line.
   function swap(lines, keepScroll = false) {
     ring = lines.slice(-MAX_LINES);
     const oldBody = explorer.querySelector('.pb-log__body');
@@ -155,14 +169,24 @@ function init(panel) {
     const op = explorer.querySelector('[data-logx-op] input:checked');
     const focused = text && text === document.activeElement;
     if (text) fresh.querySelector('[data-logx-line]').value = text.value;
+    const add = explorer.querySelector('.pb-logx__add');
+    const addFocused = add && add === document.activeElement;
+    if (add) fresh.querySelector('.pb-logx__add').value = add.value;
     if (op) {
       for (const r of fresh.querySelectorAll('[data-logx-op] input')) r.checked = r.value === op.value;
     }
     explorer.replaceWith(fresh);
     explorer = fresh;
+    composing = false; // the composing box is gone, and may never say so
     pbInit(explorer);
     if (keepScroll && !atEnd) fresh.querySelector('.pb-log__body').scrollTop = top;
-    if (focused) fresh.querySelector('[data-logx-line]').focus(); // an applied filter keeps the caret in the box
+    // An applied filter keeps the caret in the box; a half-typed matcher too.
+    for (const [sel, old, had] of [['[data-logx-line]', text, focused], ['.pb-logx__add', add, addFocused]]) {
+      if (!had) continue;
+      const box = fresh.querySelector(sel);
+      box.focus({ preventScroll: true });
+      box.setSelectionRange(old.selectionStart, old.selectionEnd, old.selectionDirection);
+    }
   }
 
   // serverFilter is the line filter the API should apply: the box's text for
@@ -391,6 +415,12 @@ function init(panel) {
   }
   panel.addEventListener('change', applyFilter);
   panel.addEventListener('keydown', applyFilter);
+  panel.addEventListener('compositionstart', (e) => {
+    if (e.target.matches('[data-logx-line]')) composing = true;
+  });
+  panel.addEventListener('compositionend', (e) => {
+    if (e.target.matches('[data-logx-line]')) composing = false;
+  });
   syncLive();
   document.addEventListener('pb:tabchange', () => {
     activate();

@@ -681,6 +681,53 @@ test('a focused log line keeps its focus through small tail batches; a larger on
   }
 });
 
+test('a half-typed label matcher and an open label browser survive tail batches', async () => {
+  test.setTimeout(120_000);
+  const tails: string[] = [];
+  const onReq = (r: { url(): string }) => { if (new URL(r.url()).pathname.endsWith('/logs/tail')) tails.push(r.url()); };
+  page.on('request', onReq);
+  const panel = page.locator('#panel-logs');
+  const lines = panel.locator('.pb-log__body .pb-log__line');
+  const reseeds = () => page.evaluate(() => (window as unknown as { lx: { reseeds: number } }).lx.reseeds);
+  // nextBatch waits until a tail batch has added lines to the explorer.
+  async function nextBatch(what: string) {
+    const before = await lines.count();
+    await expect.poll(() => lines.count(), { message: `${what}: a tail batch adds lines`, timeout: 60_000 }).toBeGreaterThan(before);
+  }
+  try {
+    // wiki logs a line every few seconds, so its tail batches are small.
+    const initial = logsResponse('wiki');
+    await fresh('/stacks/wiki#panel-logs');
+    expect((await initial).status()).toBe(200);
+    await expect(lines.first()).toBeVisible();
+    await watchTail();
+    const live = panel.getByRole('switch', { name: 'Live' });
+    await live.check();
+    await expect.poll(() => tails.length, { message: 'a tail opens' }).toBeGreaterThan(0);
+    const seeded = await reseeds();
+
+    const add = panel.locator('.pb-logx__add');
+    await add.click();
+    await add.pressSequentially('container="wi');
+    await nextBatch('typing a matcher');
+    await expect(add, 'the half-typed matcher stays').toHaveValue('container="wi');
+    await expect(add, 'and keeps focus').toBeFocused();
+    await add.fill('');
+
+    const labels = panel.locator('[data-logx-labels]');
+    await labels.click();
+    await expect(panel.locator('.pb-logx__browser')).toBeVisible();
+    await live.focus(); // focus outside the explorer: the open browser alone must hold the explorer
+    await nextBatch('the label browser open');
+    await expect(panel.locator('.pb-logx__browser'), 'the label browser stays open').toBeVisible();
+    await expect(labels).toHaveAttribute('aria-expanded', 'true');
+    expect(await reseeds(), 'small batches were appended, not reseeded').toBe(seeded);
+    await live.uncheck();
+  } finally {
+    page.off('request', onReq);
+  }
+});
+
 test('a refused logs range goes back to the last good one, with a notice', async () => {
   const initial = logsResponse('shop');
   await fresh('/stacks/shop#panel-logs');
