@@ -1244,7 +1244,7 @@ test('three dependencies all draw, with no lane text, the legend naming them and
   expect(await labelErrors()).toEqual([]);
 });
 
-test('an entry of unknown exposure is spoken as unknown, not scheduled', async () => {
+test('an entry of unknown exposure is spoken once as unknown, not scheduled', async () => {
   // The fakes' routes all have a known exposure: serve shop with its Internet -> Router edge marked unknown, as
   // the server marks it for a route whose exposure is unknown.
   const bodies = await servedWith('/stacks/shop#panel-diagrams', (html) => html.replace(
@@ -1256,7 +1256,7 @@ test('an entry of unknown exposure is spoken as unknown, not scheduled', async (
   const spoken = await page.locator('#panel-diagrams .pb-diagram[data-diagram="traffic"] ul.pb-sr > li').allTextContents();
   const unknown = spoken.filter((l) => l.includes(', unknown'));
   expect(unknown, 'the edge says unknown').toHaveLength(1);
-  expect(unknown[0]).toMatch(/, unknown, unknown$/);
+  expect(unknown[0], 'its label says unknown, with no state word after it').toMatch(/^Internet to Router, unknown$/);
   expect(spoken.filter((l) => l.includes('scheduled')), 'nothing is called scheduled').toEqual([]);
 });
 

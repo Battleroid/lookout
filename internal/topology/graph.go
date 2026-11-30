@@ -64,9 +64,10 @@ type Graph struct {
 	Edges         []Edge
 	Width, Height int
 	Empty         string // fixed EmptyState text when nothing to draw
-	// PlainLegend and AsyncLegend name plain and async edges in the legend
-	// (defaults "link" and "scheduled"). Fixed text, set by the builders.
-	PlainLegend, AsyncLegend string
+	// ActiveLegend, PlainLegend and AsyncLegend name active, plain and async
+	// edges in the legend (defaults "request path", "link" and "scheduled").
+	// Fixed text, set by the builders.
+	ActiveLegend, PlainLegend, AsyncLegend string
 }
 
 // NodeID returns "n" plus the first 12 hex characters of

@@ -28,7 +28,7 @@ const noContainers = "No containers."
 // edge to Docker has no label, since every container edge meets on one node.
 // Only the stack's own containers appear. The result is laid out.
 func Logging(st inventory.Stack, rates map[string]logs.Rate) Graph {
-	g := Graph{PlainLegend: "alert path"}
+	g := Graph{ActiveLegend: "log path", PlainLegend: "alert path"}
 	if len(st.Containers) == 0 {
 		g.Empty = noContainers
 		return g

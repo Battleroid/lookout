@@ -95,8 +95,8 @@ func TestLegendCountsPlainEdges(t *testing.T) {
 	}{
 		// Plain mount edges plus the dashed snapshot edge.
 		"storage": {Storage(st, r, storeNow), []string{"data path", "scheduled"}},
-		// The request path plus the plain alert path.
-		"logging": {Logging(st, nil), []string{"request path", "alert path"}},
+		// The log path plus the plain alert path.
+		"logging": {Logging(st, nil), []string{"log path", "alert path"}},
 		// Dependency lanes draw no text, so the legend names them even alone.
 		"traffic, depends_on only": {Traffic(st, readings.Readings{}), []string{"depends on"}},
 		// Unknown exposure is not scheduled work.

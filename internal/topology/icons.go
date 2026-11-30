@@ -91,7 +91,10 @@ func (g Graph) Legend() []LegendItem {
 	if len(used) < 2 && !sameColumn {
 		return nil
 	}
-	plain, async := g.PlainLegend, g.AsyncLegend
+	active, plain, async := g.ActiveLegend, g.PlainLegend, g.AsyncLegend
+	if active == "" {
+		active = "request path"
+	}
 	if plain == "" {
 		plain = "link"
 	}
@@ -100,7 +103,7 @@ func (g Graph) Legend() []LegendItem {
 	}
 	var out []LegendItem
 	if used[EdgeActive] {
-		out = append(out, LegendItem{Text: "request path", Color: "--c:var(--accent)"})
+		out = append(out, LegendItem{Text: active, Color: "--c:var(--accent)"})
 	}
 	if used[EdgeNormal] {
 		out = append(out, LegendItem{Text: plain, Color: "--c:var(--ink-muted)"})

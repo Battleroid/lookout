@@ -56,8 +56,8 @@ func TestLegend(t *testing.T) {
 	if len(l) != 4 || l[0].Text != "request path" || l[1].Text != "link" || l[2].Text != "scheduled" || l[3].Text != "failing" {
 		t.Errorf("legend = %v", l)
 	}
-	g.PlainLegend, g.AsyncLegend = "depends on", "unknown"
-	if l := g.Legend(); l[1].Text != "depends on" || l[2].Text != "unknown" {
+	g.ActiveLegend, g.PlainLegend, g.AsyncLegend = "log path", "depends on", "unknown"
+	if l := g.Legend(); l[0].Text != "log path" || l[1].Text != "depends on" || l[2].Text != "unknown" {
 		t.Errorf("builder texts: legend %v", l)
 	}
 }

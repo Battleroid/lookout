@@ -15,8 +15,8 @@ const GAP = 2; // space between an arrow tip and the node it points at
 
 // Per edge state (data-state; "" is a plain edge): its path modifier, its
 // marker suffix and the word pbDiagramText says for it. An async edge labelled
-// "unknown" is an entry of unknown exposure, not scheduled work: it says
-// "unknown".
+// "unknown" is an entry of unknown exposure, not scheduled work: its label
+// already says so, so it gets no word ("Internet to Router, unknown").
 const STATES = {
   '': { cls: '', marker: 'arrow', word: '' },
   active: { cls: 'pb-edge--active', marker: 'arrow-accent', word: '' },
@@ -24,7 +24,7 @@ const STATES = {
   down: { cls: 'pb-edge--down', marker: 'arrow-down', word: 'down' },
 };
 const stateOf = (s) => (Object.hasOwn(STATES, s) ? STATES[s] : STATES['']);
-const stateWord = (state, label) => (state === 'async' && label === 'unknown' ? 'unknown' : stateOf(state).word);
+const stateWord = (state, label) => (state === 'async' && label === 'unknown' ? '' : stateOf(state).word);
 
 const panel = document.getElementById('panel-diagrams');
 if (panel) init(panel);

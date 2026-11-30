@@ -5,6 +5,7 @@ package pages
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"time"
@@ -43,11 +44,15 @@ type Pages struct {
 	tails *tailLimiter // per Pages, so each App counts its own tails
 	// fetches holds a token per logs fetch in flight, at most maxFetches.
 	fetches chan struct{}
+	// rates looks up a stack's container log rates: d.Logs.ContainerRates,
+	// which a test may replace.
+	rates func(ctx context.Context, stack string, end time.Time) (map[string]logs.Rate, error)
 }
 
 // New builds the pages.
 func New(d Deps) *Pages {
-	return &Pages{d: d, tail: defaultTailOptions(), tails: newTailLimiter(), fetches: make(chan struct{}, maxFetches)}
+	return &Pages{d: d, tail: defaultTailOptions(), tails: newTailLimiter(), fetches: make(chan struct{}, maxFetches),
+		rates: d.Logs.ContainerRates}
 }
 
 // loadingRefresh is how often the loading page reloads itself, in seconds.
@@ -115,7 +120,16 @@ func (p *Pages) stack(w http.ResponseWriter, r *http.Request) {
 		ratesDone := make(chan struct{})
 		go func() {
 			defer close(ratesDone)
-			if m, err := p.d.Logs.ContainerRates(r.Context(), name, now); err == nil {
+			// A panic here would end the process: it isn't the handler's
+			// goroutine, so the router's recovery can't see it. The page
+			// then draws without rates.
+			defer func() {
+				if recover() != nil {
+					rates = nil
+					slog.Error("pages: container log rates lookup panicked; the logging diagram has no rates")
+				}
+			}()
+			if m, err := p.rates(r.Context(), name, now); err == nil {
 				rates = m
 			}
 		}()

@@ -38,8 +38,9 @@ func newSnapRouter(t *testing.T, snap inventory.Snapshot, api readings.PromAPI) 
 	return newSnapRouterLoki(t, snap, api, nil)
 }
 
-// newSnapRouterLoki is newSnapRouter with Loki lk (nil: not configured).
-func newSnapRouterLoki(t *testing.T, snap inventory.Snapshot, api readings.PromAPI, lk logs.LokiAPI) *web.Router {
+// newSnapRouterLoki is newSnapRouter with Loki lk (nil: not configured); each
+// opt then adjusts the pages before they are registered.
+func newSnapRouterLoki(t *testing.T, snap inventory.Snapshot, api readings.PromAPI, lk logs.LokiAPI, opts ...func(*pages.Pages)) *web.Router {
 	t.Helper()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	assets, err := web.NewAssets()
@@ -64,7 +65,11 @@ func newSnapRouterLoki(t *testing.T, snap inventory.Snapshot, api readings.PromA
 	if lk != nil {
 		svc = logs.New(lk, time.Now)
 	}
-	pages.New(pages.Deps{Render: rd, Errors: errs, Inv: snapInv{snap}, Readings: rdr, Logs: svc}).Register(rt)
+	p := pages.New(pages.Deps{Render: rd, Errors: errs, Inv: snapInv{snap}, Readings: rdr, Logs: svc})
+	for _, o := range opts {
+		o(p)
+	}
+	p.Register(rt)
 	return rt
 }
 
@@ -165,7 +170,7 @@ func TestStackDiagramsPanel(t *testing.T) {
 	if n := strings.Count(body, `class="pb-legend"`); n != 2 {
 		t.Errorf("%d legends, want traffic and logging", n)
 	}
-	for _, want := range []string{">depends on</span>", ">alert path</span>"} {
+	for _, want := range []string{">depends on</span>", ">log path</span>", ">alert path</span>"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("no legend entry %s", want)
 		}
@@ -392,8 +397,10 @@ func TestStackPageLokiStalled(t *testing.T) {
 	if rec.Code != 200 {
 		t.Fatalf("status %d", rec.Code)
 	}
-	if took > 6*time.Second {
-		t.Errorf("page took %v with Loki stalled, want under 6s", took)
+	// One Loki timeout is 5s and two in a row were 10s; 8s leaves room for
+	// -race on a slow runner.
+	if took > 8*time.Second {
+		t.Errorf("page took %v with Loki stalled, want under 8s", took)
 	}
 }
 
@@ -417,6 +424,30 @@ func TestDiagramsHostileStorageText(t *testing.T) {
 	} {
 		if !strings.Contains(panel, want) {
 			t.Errorf("panel lacks %s", want)
+		}
+	}
+}
+
+// A panic while reading the container rates costs the page its rates, not
+// the request: it answers 200 with the services on the logging nodes.
+func TestStackPageRatesPanic(t *testing.T) {
+	h := newSnapRouterLoki(t, diagramSnap(), nil, lokiStub{}, func(p *pages.Pages) {
+		p.SetContainerRates(func(context.Context, string, time.Time) (map[string]logs.Rate, error) {
+			panic("rates source broke")
+		})
+	})
+	rec := apiGet(h, "/stacks/crowd", "")
+	if rec.Code != 200 {
+		t.Fatalf("status %d", rec.Code)
+	}
+	panel := diagramsPanel(rec.Body.String())
+	logging := panel[strings.Index(panel, `data-diagram="logging"`):]
+	if strings.Contains(logging, "/min") {
+		t.Errorf("a log rate after the panic")
+	}
+	for _, want := range []string{`title="web">web</span>`, `title="api">api</span>`} {
+		if !strings.Contains(logging, want) {
+			t.Errorf("logging diagram lacks the service host line %s", want)
 		}
 	}
 }
