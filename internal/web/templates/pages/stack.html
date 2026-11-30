@@ -35,7 +35,7 @@
             <td class="pb-mono">{{if .Target}}{{.Target}}{{else}}—{{end}}</td>
             <td>{{template "exposure.pill" .Exposure}}</td>
             <td><span class="pb-pill">{{if .Source}}{{.Source}}{{else}}unknown{{end}}</span>{{if not .Verified}} <span class="pb-badge" data-status="warn"><span class="pb-icon"></span>unverified</span>{{end}}</td>
-            <td>{{if .ProbeURL}}<a class="pb-link" href="{{.ProbeURL}}" target="_blank" rel="noopener noreferrer" aria-label="Probe dashboard for {{.FQDN}}">{{template "probe.badge" .Probe}}</a>{{else}}{{template "probe.badge" .Probe}}{{end}}</td>
+            <td>{{if .ProbeURL}}<a class="pb-link" href="{{.ProbeURL}}" target="_blank" rel="noopener noreferrer" aria-label="{{.Probe}}: probe dashboard for {{.FQDN}}">{{template "probe.badge" .Probe}}</a>{{else}}{{template "probe.badge" .Probe}}{{end}}</td>
             <td class="pb-num">{{num .ReqRate}}</td>
           </tr>
 {{end}}        </tbody>

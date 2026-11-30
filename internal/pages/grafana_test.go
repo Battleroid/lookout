@@ -34,7 +34,7 @@ func TestGrafanaLinks(t *testing.T) {
 		want []string
 	}{
 		{"/", []string{"https://grafana.example.com/g/d/node-exporter-full?", "https://grafana.example.com/g/d/smartctl?", "Host metrics in Grafana", `pb-dl__act`}},
-		{"/stacks/shop", []string{"https://grafana.example.com/g/d/blackbox?", `aria-label="Probe dashboard for shop.example.com"`,
+		{"/stacks/shop", []string{"https://grafana.example.com/g/d/blackbox?", `aria-label="unknown: probe dashboard for shop.example.com"`,
 			"var-target=https%3A%2F%2Fshop.example.com%2F", "var-target=https%3A%2F%2Fapi.example.com%2F"}},
 		{"/stacks/shop/c/shop-api", []string{"https://grafana.example.com/g/d/cadvisor?", "var-container=shop-api", "Open in Grafana"}},
 	} {
