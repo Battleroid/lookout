@@ -31,7 +31,10 @@ func TestLoggingGraph(t *testing.T) {
 	web, _ := find(g, KindContainer, "shop-web")
 	api, _ := find(g, KindContainer, "shop-api")
 	d, v, l, gr, ru, am, no := n("Docker"), n("Vector"), n("Loki"), n("Grafana"), n("Rules"), n("Alertmanager"), n("Notify")
-	if !hasEdge(g, web, d, "12.3 lines/min · 0.5 errors/min", EdgeActive) || !hasEdge(g, api, d, "", EdgeActive) ||
+	if web.Host != "12.3 lines/min · 0.5 errors/min" || api.Host != "api" {
+		t.Fatalf("hosts %q %q", web.Host, api.Host)
+	}
+	if !hasEdge(g, web, d, "", EdgeActive) || !hasEdge(g, api, d, "", EdgeActive) ||
 		!hasEdge(g, d, v, "", EdgeActive) || !hasEdge(g, v, l, "", EdgeActive) || !hasEdge(g, l, gr, "", EdgeActive) ||
 		!hasEdge(g, l, ru, "", EdgeNormal) || !hasEdge(g, ru, am, "", EdgeNormal) || !hasEdge(g, am, no, "", EdgeNormal) {
 		t.Fatalf("edges %+v", g.Edges)
@@ -55,6 +58,9 @@ func TestLoggingLokiDown(t *testing.T) {
 	}
 	if len(g.Edges) != 7 {
 		t.Fatalf("%d edges", len(g.Edges))
+	}
+	if web, _ := find(g, KindContainer, "shop-web"); web.Host != "web" {
+		t.Fatalf("host %q without Loki", web.Host)
 	}
 	if r := rateLabel(logs.Rate{LinesPerMin: fp(0.04), ErrorsPerMin: nil}); r != "0.04 lines/min" {
 		t.Fatal(r)

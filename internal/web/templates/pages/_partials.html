@@ -108,12 +108,12 @@ scripts. Sparkline paths are plain strings in d="" (the "spark" func).
   </div>
 {{end}}{{end}}
 
-{{/* topology.flow: (dict "Graph" topology.Graph "Title" "Traffic" "Prefix" "traffic"). A Flow diagram: positioned nodes, a hidden edge list for the page script, a legend and the empty state or note. A down node carries the kit dot, hidden from assistive tech, beside the word "down" for screen readers. Geometry is data-style only, with integers from Go as the only interpolated values. */}}
+{{/* topology.flow: (dict "Graph" topology.Graph "Title" "Traffic" "Prefix" "traffic"). A Flow diagram: positioned nodes, a hidden edge list for the page script, a legend and the empty state or note. Names and host lines are cut to the node width with pb-truncate, the full text in title and in the DOM. A down node carries the kit dot, hidden from assistive tech, beside the word "down" for screen readers. Geometry is data-style only, with integers from Go as the only interpolated values. */}}
 {{define "topology.flow"}}  <section class="pb-card pb-stack pb-stack--sm" aria-labelledby="diagram-{{.Prefix}}-title">
     <div class="pb-card__head"><h2 class="pb-card__title" id="diagram-{{.Prefix}}-title">{{.Title}}</h2></div>
 {{if .Graph.Nodes}}    <div class="lk-flow-scroll"><div class="pb-diagram" data-flow data-diagram="{{.Prefix}}" aria-label="{{.Title}}" data-style="height:{{.Graph.Height}}px;min-width:{{.Graph.Width}}px">
       <svg></svg>
-{{range .Graph.Nodes}}      <div class="pb-node" data-id="{{.ID}}" data-style="left:{{.X}}px;top:{{.Y}}px;width:{{.W}}px"{{if .Role}} data-role="{{.Role}}"{{end}}{{if .Status}} data-status="{{.Status}}"{{end}}><span class="pb-icon pb-icon--{{.Icon}}"></span><span><span class="pb-node__name">{{if .Href}}<a class="pb-link" href="{{.Href}}">{{.Name}}</a>{{else}}{{.Name}}{{end}}</span>{{if .Host}}<span class="pb-node__host">{{.Host}}</span>{{end}}</span>{{if eq .Status "down"}}<span class="pb-dot" data-status="down" aria-hidden="true"></span><span class="pb-sr">down</span>{{end}}</div>
+{{range .Graph.Nodes}}      <div class="pb-node" data-id="{{.ID}}" data-style="left:{{.X}}px;top:{{.Y}}px;width:{{.W}}px"{{if .Role}} data-role="{{.Role}}"{{end}}{{if .Status}} data-status="{{.Status}}"{{end}}><span class="pb-icon pb-icon--{{.Icon}}"></span><span class="pb-truncate"><span class="pb-node__name pb-truncate" title="{{.Name}}">{{if .Href}}<a class="pb-link" href="{{.Href}}">{{.Name}}</a>{{else}}{{.Name}}{{end}}</span>{{if .Host}}<span class="pb-node__host pb-truncate" title="{{.Host}}">{{.Host}}</span>{{end}}</span>{{if eq .Status "down"}}<span class="pb-dot" data-status="down" aria-hidden="true"></span><span class="pb-sr">down</span>{{end}}</div>
 {{end}}      <ul hidden data-edges>
 {{range .Graph.Edges}}        <li data-from="{{.From}}" data-to="{{.To}}" data-state="{{.State}}">{{.Label}}</li>
 {{end}}      </ul>

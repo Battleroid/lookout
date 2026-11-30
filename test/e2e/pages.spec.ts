@@ -217,6 +217,41 @@ async function edgeErrors(): Promise<string[]> {
   });
 }
 
+// labelErrors checks every edge label: it is not under any node, and it sits on its own edge, within 12px of the
+// edge's start or end height or of its midpoint (or, on a same-column lane, between the ends).
+async function labelErrors(): Promise<string[]> {
+  return page.evaluate(() => {
+    const out: string[] = [];
+    for (const d of document.querySelectorAll<HTMLElement>('#panel-diagrams .pb-diagram[data-flow]')) {
+      const o = d.getBoundingClientRect();
+      const nodes = [...d.querySelectorAll<HTMLElement>('.pb-node')];
+      const box = (id: string) => {
+        const r = nodes.find((x) => x.dataset.id === id)!.getBoundingClientRect();
+        return { l: r.left - o.left, r: r.right - o.left, t: r.top - o.top, b: r.bottom - o.top, cy: r.top - o.top + r.height / 2 };
+      };
+      const labelled = [...d.querySelectorAll<HTMLElement>('ul[data-edges] > li')].filter((li) => li.textContent);
+      const texts = [...d.querySelectorAll<SVGTextElement>('svg text.pb-edge-label')];
+      texts.forEach((t, i) => {
+        const li = labelled[i];
+        const r = t.getBoundingClientRect();
+        const l = { l: r.left - o.left, r: r.right - o.left, t: r.top - o.top, b: r.bottom - o.top, cy: r.top - o.top + r.height / 2 };
+        const what = `${d.dataset.diagram} label "${t.textContent}"`;
+        for (const n of nodes) {
+          const b = box(n.dataset.id!);
+          if (l.l < b.r - 1 && l.r > b.l + 1 && l.t < b.b - 1 && l.b > b.t + 1) out.push(`${what} is under ${n.querySelector('.pb-node__name')?.textContent}`);
+        }
+        const a = box(li.dataset.from!);
+        const c = box(li.dataset.to!);
+        const lane = c.l < a.r;
+        const near = lane ? l.cy > Math.min(a.cy, c.cy) && l.cy < Math.max(a.cy, c.cy)
+          : [a.cy, c.cy, (a.cy + c.cy) / 2].some((y) => Math.abs(l.cy - y) <= 12);
+        if (!near) out.push(`${what} is not on its edge ${li.dataset.from} -> ${li.dataset.to}`);
+      });
+    }
+    return out;
+  });
+}
+
 // keepScrubbed keeps the page for the secrets scan without the Logs tab's lines: the explorer's line list and
 // its data block. Log lines are shown as logged, by design (readers are trusted, and Lookout does not scrub
 // logs), and the fake plants a secret in one (internal/fakes/loki.go), so the lines are what the scan must
@@ -1040,7 +1075,8 @@ test('diagrams tab draws each of its three diagrams: one arrow per edge, between
       markers: [...s.querySelectorAll('defs > marker')].map((m) => m.id),
       heads: [...s.querySelectorAll('defs > marker > path')].map((p) => p.getAttribute('class')),
       ends: [...new Set([...s.querySelectorAll('path.pb-edge')].map((p) => p.getAttribute('marker-end')))],
-      labels: [...s.querySelectorAll('text.pb-edge-label')].map((t) => t.textContent),
+      // A label cut to fit keeps its full text in a <title>.
+      labels: [...s.querySelectorAll('text.pb-edge-label')].map((t) => t.querySelector('title')?.textContent ?? t.textContent),
     }));
     expect(svg.defs, `${name}: one defs`).toBe(1);
     expect(svg.markers).toEqual([`${name}-arrow`, `${name}-arrow-accent`, `${name}-arrow-down`]);
@@ -1050,6 +1086,15 @@ test('diagrams tab draws each of its three diagrams: one arrow per edge, between
     expect(svg.labels, `${name}: one label per labelled edge`).toEqual(labels);
   }
   expect(await edgeErrors()).toEqual([]);
+  expect(await labelErrors()).toEqual([]);
+  // Long names are cut to the node, with the full text in the DOM and in a title.
+  const spill = await panel.locator('.pb-node').evaluateAll((ns) => ns.flatMap((n) => {
+    const box = n.getBoundingClientRect();
+    return [...n.querySelectorAll<HTMLElement>('.pb-node__name, .pb-node__host')]
+      .filter((t) => t.getBoundingClientRect().right > box.right + 0.5 || t.title !== t.textContent)
+      .map((t) => `${t.className}: ${t.textContent}`);
+  }));
+  expect(spill, 'node text inside its node, titled with its full text').toEqual([]);
 });
 
 test('diagrams draw when their tab was hidden at load, and a resize redraws them without duplicates', async () => {
@@ -1084,6 +1129,7 @@ test('diagrams draw when their tab was hidden at load, and a resize redraws them
     await expect(paths, 'no duplicate paths after the redraw').toHaveCount(count);
     await expect(page.locator('#panel-diagrams svg > defs')).toHaveCount(3);
     expect(await edgeErrors(), 'after the redraw').toEqual([]);
+    expect(await labelErrors(), 'after the redraw').toEqual([]);
   } finally {
     await page.setViewportSize(DESKTOP);
   }
@@ -1099,6 +1145,7 @@ test('hostile route hosts in a diagram are text, in the node and in the spoken l
   const spoken = await panel.locator('.pb-diagram[data-diagram="traffic"] ul.pb-sr').textContent();
   expect(spoken, 'the spoken list names the hostile host as text').toContain(HOSTILE_HOST);
   expect(await edgeErrors()).toEqual([]);
+  expect(await labelErrors()).toEqual([]);
 });
 
 test('a route whose probe is down draws a failing edge to a node marked down', async () => {

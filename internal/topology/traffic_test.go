@@ -110,7 +110,7 @@ func TestTrafficPublicAndLan(t *testing.T) {
 	if len(g.Edges) != 7 {
 		t.Errorf("edges = %d: %+v", len(g.Edges), g.Edges)
 	}
-	if ra.Rank != 3 || ca.Rank != 4 || caddy.Rank != 2 || router.Rank != 1 || inet.Rank != 0 || g.Width == 0 {
+	if ra.Rank != 3 || ca.Rank != 4 || caddy.Rank != 2 || router.Rank != 1 || lan.Rank != 1 || inet.Rank != 0 || g.Width == 0 {
 		t.Errorf("ranks/layout: %+v %+v", ra, g)
 	}
 }

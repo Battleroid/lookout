@@ -10,7 +10,10 @@ import (
 	"github.com/Battleroid/lookout/internal/readings"
 )
 
-// Traffic ranks, left to right.
+// Traffic ranks, left to right: 0 Internet (and LAN without a router), 1
+// Router (and LAN beside it), 2 Caddy, 3 routes, 4 containers. Every edge but
+// depends_on spans one rank, or LAN's two across an empty column, so none
+// runs under a node.
 const (
 	rankEntry = iota
 	rankRouter
@@ -90,8 +93,13 @@ func addRoutes(g *Graph, st inventory.Stack, r readings.Readings, byName map[str
 		g.AddEdge(router, caddy, "", EdgeActive)
 	}
 	if lan || unknown {
+		// Beside the router when there is one, so LAN -> Caddy does not run under it.
+		lanRank := rankEntry
+		if inet || unknown {
+			lanRank = rankRouter
+		}
 		l := g.AddNode(Node{ID: NodeID(KindLAN, string(KindLAN)), Kind: KindLAN, Name: "LAN",
-			Role: "edge", Rank: rankEntry})
+			Role: "edge", Rank: lanRank})
 		if lan {
 			g.AddEdge(l, caddy, "", EdgeActive)
 		} else {

@@ -5,7 +5,8 @@ import (
 	"github.com/Battleroid/lookout/internal/logs"
 )
 
-// Logging ranks, left to right.
+// Logging ranks, left to right: 0 containers, 1 Docker, 2 Vector, 3 Loki,
+// 4 Grafana and Rules, 5 Alertmanager, 6 Notify. Every edge spans one rank.
 const (
 	rankLogContainer = iota
 	rankDocker
@@ -21,10 +22,10 @@ const noContainers = "No containers."
 
 // Logging builds the log pipeline of a stack: each container through Docker
 // and Vector to Loki, then Grafana, and from Loki through the rules and
-// Alertmanager to notifications. Edges from containers carry the rates in
-// rates, keyed by container name; a container without an entry has an
-// unlabeled edge. Only the stack's own containers appear. The result is laid
-// out.
+// Alertmanager to notifications. Each container's host line shows its rates
+// from rates, keyed by container name, or its service when it has none; its
+// edge to Docker has no label, since every container edge meets on one node.
+// Only the stack's own containers appear. The result is laid out.
 func Logging(st inventory.Stack, rates map[string]logs.Rate) Graph {
 	g := Graph{}
 	if len(st.Containers) == 0 {
@@ -44,9 +45,13 @@ func Logging(st inventory.Stack, rates map[string]logs.Rate) Graph {
 	notify := pipe("Notify", rankNotify)
 
 	for _, c := range st.Containers {
-		id := g.AddNode(Node{ID: NodeID(KindContainer, c.Name), Kind: KindContainer, Name: c.Name, Host: c.Service,
+		host := rateLabel(rates[c.Name])
+		if host == "" {
+			host = c.Service
+		}
+		id := g.AddNode(Node{ID: NodeID(KindContainer, c.Name), Kind: KindContainer, Name: c.Name, Host: host,
 			Href: containerHref(st, c.Name), Rank: rankLogContainer})
-		g.AddEdge(id, docker, rateLabel(rates[c.Name]), EdgeActive)
+		g.AddEdge(id, docker, "", EdgeActive)
 	}
 	g.AddEdge(docker, vector, "", EdgeActive)
 	g.AddEdge(vector, lk, "", EdgeActive)

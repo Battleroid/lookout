@@ -50,7 +50,7 @@ func TestStorageGraph(t *testing.T) {
 	if ds.Host != "1.5 GiB / 10.0 GiB" || pool.Status != "down" || c.Href != "/stacks/shop/c/shop-api" {
 		t.Fatalf("ds %q pool %q href %q", ds.Host, pool.Status, c.Href)
 	}
-	if ds.Rank != 2 || pool.Rank != 3 || sn.Rank != 4 || path.Rank != 1 || c.Rank != 0 {
+	if ds.Rank != 2 || pool.Rank != 3 || sn.Rank != 3 || path.Rank != 1 || c.Rank != 0 {
 		t.Fatal("ranks")
 	}
 }

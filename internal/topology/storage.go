@@ -11,13 +11,15 @@ import (
 	"github.com/Battleroid/lookout/internal/readings"
 )
 
-// Storage ranks, left to right.
+// Storage ranks, left to right. Every edge spans exactly one rank, so none
+// runs under a node: 0 containers, 1 host paths and volumes, 2 datasets,
+// 3 pools and snapshots.
 const (
 	rankStoreContainer = iota
 	rankStorePath      // host path or named volume
 	rankDataset
-	rankPool
-	rankSnapshots
+	rankPool      // pools and snapshots share this column
+	rankSnapshots = rankPool
 )
 
 // noMounts is the EmptyState text of a stack without mounts.

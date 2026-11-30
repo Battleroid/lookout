@@ -9,6 +9,7 @@ import { pbStyled, pbDiagramText } from '/static/vendor/patchbay/patchbay.mjs';
 
 const NS = 'http://www.w3.org/2000/svg';
 const LANE = 24; // how far a same-column edge runs out to the right of its nodes
+const LANE_STEP = 8; // how much further each further same-column edge from one node runs
 const GAP = 2; // space between an arrow tip and the node it points at
 
 // Per edge state (data-state; "" is a plain edge): its path modifier, its
@@ -46,12 +47,15 @@ function setup(diagram) {
   const prefix = diagram.dataset.diagram;
   const nodes = new Map();
   for (const n of diagram.querySelectorAll('.pb-node[data-id]')) nodes.set(n.dataset.id, n);
-  const edges = [...diagram.querySelectorAll('ul[data-edges] > li')].map((li) => ({
-    from: li.dataset.from,
-    to: li.dataset.to,
-    state: Object.hasOwn(STATES, li.dataset.state) ? li.dataset.state : '',
-    label: li.textContent,
-  }));
+  // An edge whose node is missing is neither drawn nor spoken (Go sends none).
+  const edges = [...diagram.querySelectorAll('ul[data-edges] > li')]
+    .map((li) => ({
+      from: li.dataset.from,
+      to: li.dataset.to,
+      state: Object.hasOwn(STATES, li.dataset.state) ? li.dataset.state : '',
+      label: li.textContent,
+    }))
+    .filter((e) => nodes.has(e.from) && nodes.has(e.to));
 
   let frame = 0;
   let described = false;
@@ -62,10 +66,31 @@ function setup(diagram) {
     if (!box.width || !box.height) return; // hidden: nothing measures yet
     const ox = box.left + diagram.clientLeft;
     const oy = box.top + diagram.clientTop;
-    const rect = (el) => {
+    const rects = new Map();
+    for (const [id, el] of nodes) {
       const r = el.getBoundingClientRect();
-      return { l: r.left - ox, r: r.right - ox, cy: r.top - oy + r.height / 2 };
-    };
+      rects.set(id, { l: r.left - ox, r: r.right - ox, cy: r.top - oy + r.height / 2 });
+    }
+
+    // How many edges leave each node's right side and enter each node's left
+    // side, so a label can go on the end that belongs to its edge alone. A
+    // same-column edge leaves and enters on the right: it gets a lane of its
+    // own, staggered per edge leaving the same node.
+    const out = new Map();
+    const into = new Map();
+    const lanes = new Map();
+    const plans = edges.map((e) => {
+      const a = rects.get(e.from);
+      const b = rects.get(e.to);
+      if (b.l < a.r) {
+        const k = lanes.get(e.from) || 0;
+        lanes.set(e.from, k + 1);
+        return { e, a, b, lane: k };
+      }
+      out.set(e.from, (out.get(e.from) || 0) + 1);
+      into.set(e.to, (into.get(e.to) || 0) + 1);
+      return { e, a, b, lane: -1 };
+    });
 
     svg.replaceChildren();
     svg.setAttribute('width', String(Math.round(diagram.clientWidth)));
@@ -73,26 +98,23 @@ function setup(diagram) {
     svg.append(markers(prefix));
 
     const labels = []; // added after every path, so no line crosses a label
-    for (const e of edges) {
-      const a = nodes.get(e.from);
-      const b = nodes.get(e.to);
-      if (!a || !b) continue;
-      const { d, lx, ly, turn } = route(rect(a), rect(b));
+    for (const { e, a, b, lane } of plans) {
+      const end = lane >= 0 ? 'lane' : out.get(e.from) === 1 ? 'source' : into.get(e.to) === 1 ? 'target' : 'middle';
+      const { d, label, room } = route(a, b, end, lane);
       const st = stateOf(e.state);
-      const path = svgEl('path', {
+      svg.append(svgEl('path', {
         class: st.cls ? `pb-edge ${st.cls}` : 'pb-edge',
         d,
         'marker-end': `url(#${prefix}-${st.marker})`,
-      });
-      svg.append(path);
+      }));
       if (e.label) {
-        const text = svgEl('text', { class: 'pb-edge-label', x: lx, y: ly, 'text-anchor': 'middle' });
-        if (turn) text.setAttribute('transform', turn);
+        const text = svgEl('text', { class: 'pb-edge-label', ...label });
         text.textContent = e.label;
-        labels.push(text);
+        labels.push({ text, room, full: e.label });
       }
     }
-    svg.append(...labels);
+    svg.append(...labels.map((l) => l.text));
+    for (const l of labels) fit(l.text, l.full, l.room);
 
     if (!described) {
       described = true;
@@ -108,34 +130,53 @@ function setup(diagram) {
 }
 
 // route is the orthogonal path from a's right-middle to b's left-middle:
-// across to the midpoint x, down or up, and across again. Its label is centred
-// on the path's midpoint, just above it when the path is flat. When b is not to
-// the right of a (both in one column, as with depends_on between containers),
-// the path runs out LANE px to the right of both nodes and back into b's
-// right-middle.
-function route(a, b) {
+// across to the midpoint x, down or up, and across again, with the room its
+// label has. The label's attributes depend on end:
+// - "source": above the first segment, from the source (this edge alone leaves it);
+// - "target": above the last segment, up to the arrow (this edge alone enters it);
+// - "middle": centred on the path's midpoint, as many edges share both ends.
+// For end "lane" (b not to the right of a: both in one column, as with
+// depends_on), the path runs out LANE px (plus LANE_STEP per earlier lane
+// from the same node) to the right of both nodes and back into b's
+// right-middle, with its label turned to run up the lane.
+function route(a, b, end, lane) {
   const n = (v) => Math.round(v * 10) / 10;
   const x1 = n(a.r);
   const y1 = n(a.cy);
   const y2 = n(b.cy);
-  if (b.l >= a.r) {
-    const x2 = n(b.l - GAP);
-    const mx = n((x1 + x2) / 2);
-    const my = n((y1 + y2) / 2);
-    const flat = Math.abs(y1 - y2) < 1;
+  if (end === 'lane') {
+    const x = n(Math.max(a.r, b.r) + LANE + LANE_STEP * lane);
+    const lx = n(x + 14);
+    const ly = n((y1 + y2) / 2);
     return {
-      d: flat ? `M${x1} ${y1}H${x2}` : `M${x1} ${y1}H${mx}V${y2}H${x2}`,
-      lx: mx,
-      ly: flat ? n(y1 - 6) : n(my + 4),
+      d: `M${x1} ${y1}H${x}V${y2}H${n(b.r + GAP)}`,
+      label: { x: lx, y: ly, 'text-anchor': 'middle', transform: `rotate(-90 ${lx} ${ly})` },
+      room: Math.abs(y2 - y1) - 2,
     };
   }
-  // The lane is only LANE wide before the diagram's edge, so its label runs
-  // along it, turned to read upwards.
-  const lane = n(Math.max(a.r, b.r) + LANE);
-  const x2 = n(b.r + GAP);
-  const lx = n(lane + 14);
-  const ly = n((y1 + y2) / 2);
-  return { d: `M${x1} ${y1}H${lane}V${y2}H${x2}`, lx, ly, turn: `rotate(-90 ${lx} ${ly})` };
+  const x2 = n(b.l - GAP);
+  const mx = n((x1 + x2) / 2);
+  const flat = Math.abs(y1 - y2) < 1;
+  const d = flat ? `M${x1} ${y1}H${x2}` : `M${x1} ${y1}H${mx}V${y2}H${x2}`;
+  const room = x2 - x1 - 12; // the gap between the columns, clear of the arrowhead
+  if (end === 'source') return { d, room, label: { x: n(x1 + 4), y: n(y1 - 6), 'text-anchor': 'start' } };
+  if (end === 'target') return { d, room, label: { x: n(x2 - 8), y: n(y2 - 6), 'text-anchor': 'end' } };
+  return { d, room, label: { x: mx, y: flat ? n(y1 - 6) : n((y1 + y2) / 2 + 4), 'text-anchor': 'middle' } };
+}
+
+// fit cuts a label that is wider than room px to fit, ending it with an
+// ellipsis, so no label runs under the next column's nodes. The full text
+// stays in a <title> (a tooltip) and in pbDiagramText's list.
+function fit(text, full, room) {
+  if (room <= 0 || text.getComputedTextLength() <= room) return;
+  let keep = full.length;
+  while (keep > 1 && text.getComputedTextLength() > room) {
+    keep--;
+    text.textContent = `${full.slice(0, keep).trimEnd()}…`;
+  }
+  const title = document.createElementNS(NS, 'title');
+  title.textContent = full;
+  text.append(title);
 }
 
 // markers is the diagram's <defs>: one arrowhead per edge colour, with ids

@@ -185,8 +185,8 @@ func TestDiagramsHostileText(t *testing.T) {
 	}
 	panel := body[strings.Index(body, `id="panel-diagrams"`):]
 	panel = panel[:strings.Index(panel, `id="panel-networks"`)]
-	if !strings.Contains(panel, `pb-node__name">&lt;img&gt;.crowd.example.com<`) {
-		t.Errorf("hostile host is not escaped text in a node name")
+	if !strings.Contains(panel, `<span class="pb-node__name pb-truncate" title="&lt;img&gt;.crowd.example.com">&lt;img&gt;.crowd.example.com</span>`) {
+		t.Errorf("hostile host is not escaped text, and an escaped title, in a node name")
 	}
 }
 
