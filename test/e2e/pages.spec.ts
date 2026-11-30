@@ -39,7 +39,7 @@ function code(): string {
 const stackLink = (name: string) => page.locator(`td.pb-table__name > a[href="/stacks/${name}"]`);
 
 // panels are the stack page's tab panels. showPanel opens one by its hash and asserts that it, and only it, is on screen.
-const PANELS = ['panel-overview', 'panel-containers', 'panel-networks', 'panel-storage'];
+const PANELS = ['panel-overview', 'panel-containers', 'panel-metrics', 'panel-networks', 'panel-storage'];
 async function showPanel(target: string, where = target) {
   await page.goto(target);
   const id = target.split('#')[1];
@@ -208,6 +208,32 @@ test('stack page tabs switch and the URL hash follows them', async () => {
   await expect(page.locator('#panel-overview')).toBeHidden();
 });
 
+test('metrics tab fetches once on first show and draws charts', async () => {
+  const seen: string[] = [];
+  const onReq = (r: { url(): string }) => { if (r.url().includes('/metrics?')) seen.push(r.url()); };
+  page.on('request', onReq);
+  try {
+    await page.goto('/stacks/shop');
+    await page.waitForLoadState('networkidle');
+    expect(seen, 'nothing fetched while the tab is hidden').toEqual([]);
+    await page.getByRole('tab', { name: /^Metrics/ }).click();
+    await expect(page.locator('#panel-metrics')).toBeVisible();
+    await expect(page.locator('#panel-metrics figure[data-chart]')).toHaveCount(6);
+    await expect.poll(() => seen.length).toBe(1);
+    // Every chart settles into a figure or its empty state, and nothing is left blank.
+    for (const id of ['cpu', 'memory', 'network', 'blockio', 'requests', 'status']) {
+      const card = page.locator(`#panel-metrics figure[data-chart="${id}"]`).locator('xpath=..');
+      await expect(card.locator('figure:not([hidden]), [data-metrics-empty]:not([hidden])').first(), id).toBeVisible();
+    }
+    await expect(page.locator('#panel-metrics').getByRole('heading', { name: 'Targets' })).toBeVisible();
+    const cpu = page.locator('#panel-metrics figure[data-chart="cpu"]');
+    await expect(cpu.locator('.pb-ts__line')).not.toHaveCount(0);
+    await expect(cpu.locator('.pb-ts__legend button').first()).toBeVisible();
+  } finally {
+    page.off('request', onReq);
+  }
+});
+
 test('container page lists env keys and says values are never read', async () => {
   await visit('/stacks/shop');
   await page.getByRole('tab', { name: /^Containers/ }).click();
@@ -221,7 +247,7 @@ test('container page lists env keys and says values are never read', async () =>
 
 test('stacked components never touch, on every page, at desktop and phone width', async ({ browser }, info) => {
   test.setTimeout(180_000);
-  const targets = ['/', '/stacks/shop#panel-overview', '/stacks/shop#panel-containers', '/stacks/shop#panel-networks', '/stacks/shop#panel-storage', '/stacks/shop/c/shop-api', '/settings', '/admin/users', '/admin/audit'];
+  const targets = ['/', '/stacks/shop#panel-overview', '/stacks/shop#panel-containers', '/stacks/shop#panel-metrics', '/stacks/shop#panel-networks', '/stacks/shop#panel-storage', '/stacks/shop/c/shop-api', '/settings', '/admin/users', '/admin/audit'];
   // The sign-in page needs no session: a fresh context sees it, where this one would be sent on.
   const anon = await browser.newContext({ baseURL: info.project.use.baseURL });
   const login = await anon.newPage();
@@ -249,7 +275,7 @@ test('axe finds nothing in light and dark, at phone and desktop width, and nothi
   await visit('/');
   await theme('system'); // follow emulateMedia below
 
-  const targets = ['/', '/stacks/shop#panel-overview', '/stacks/shop#panel-containers', '/stacks/shop#panel-networks', '/stacks/shop#panel-storage', '/stacks/shop/c/shop-api'];
+  const targets = ['/', '/stacks/shop#panel-overview', '/stacks/shop#panel-containers', '/stacks/shop#panel-metrics', '/stacks/shop#panel-networks', '/stacks/shop#panel-storage', '/stacks/shop/c/shop-api'];
   for (const size of [PHONE, DESKTOP]) {
     await page.setViewportSize(size);
     for (const scheme of SCHEMES) {

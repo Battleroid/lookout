@@ -11,6 +11,7 @@
   <button type="button" class="pb-tab" role="tab" id="tab-overview" aria-selected="true" aria-controls="panel-overview">Overview</button>
   <button type="button" class="pb-tab" role="tab" id="tab-containers" aria-selected="false" aria-controls="panel-containers" tabindex="-1">Containers <span class="pb-count">{{len .Data.Containers}}</span></button>
 {{if .Data.Logs}}  <button type="button" class="pb-tab" role="tab" id="tab-logs" aria-selected="false" aria-controls="panel-logs" tabindex="-1">Logs</button>
+{{end}}{{if .Data.Metrics}}  <button type="button" class="pb-tab" role="tab" id="tab-metrics" aria-selected="false" aria-controls="panel-metrics" tabindex="-1">Metrics</button>
 {{end}}  <button type="button" class="pb-tab" role="tab" id="tab-networks" aria-selected="false" aria-controls="panel-networks" tabindex="-1">Networks</button>
   <button type="button" class="pb-tab" role="tab" id="tab-storage" aria-selected="false" aria-controls="panel-storage" tabindex="-1">Storage</button>
 </div>
@@ -122,6 +123,33 @@
   </div>
 {{if .Data.GrafanaBase}}  <p hidden data-logs-grafana-wrap><a class="pb-link" data-logs-grafana target="_blank" rel="noopener noreferrer">Open in Grafana Explore</a></p>
 {{end}}  <script type="module" src="{{asset "js/logs.js"}}"></script>
+</div>
+{{end}}
+{{if .Data.Metrics}}<div class="pb-tabpanel pb-stack" role="tabpanel" id="panel-metrics" aria-labelledby="tab-metrics" data-metrics data-lazy data-stack-name="{{.Data.Stack.Name}}" hidden>
+{{template "metrics.body" (dict "Prefix" "metrics" "Charts" .Data.Charts "Grafana" .Data.GrafanaBase)}}  <div class="pb-card pb-stack pb-stack--sm">
+    <div class="pb-card__head"><h2 class="pb-card__title">Targets</h2></div>
+{{if .Data.Targets}}    <div class="pb-tablewrap">
+      <div class="pb-tablescroll" data-stack>
+        <table class="pb-table pb-table--compact">
+          <thead><tr><th>Job</th><th>Instance</th><th>Health</th><th>Last error</th><th>Explore</th></tr></thead>
+          <tbody>
+{{range .Data.Targets}}            <tr>
+              <td class="pb-table__name">{{.Job}}</td>
+              <td class="pb-mono">{{.Instance}}</td>
+              <td>{{template "probe.badge" .Health}}</td>
+              <td>{{if .LastError}}{{.LastError}}{{else}}—{{end}}</td>
+              <td>{{if .Explore}}<a class="pb-link" href="{{.Explore}}" target="_blank" rel="noopener noreferrer" aria-label="Explore up for {{.Job}} {{.Instance}}">Explore</a>{{else}}—{{end}}</td>
+            </tr>
+{{end}}          </tbody>
+        </table>
+      </div>
+    </div>
+{{else}}    <div class="pb-empty pb-empty--compact">
+      <h2 class="pb-empty__title">No scrape targets</h2>
+      <p class="pb-empty__body">Prometheus has no scrape targets for this stack.</p>
+    </div>
+{{end}}  </div>
+  <script type="module" src="{{asset "js/metrics.js"}}"></script>
 </div>
 {{end}}
 <div class="pb-tabpanel pb-stack" role="tabpanel" id="panel-networks" aria-labelledby="tab-networks" hidden>

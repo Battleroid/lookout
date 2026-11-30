@@ -70,6 +70,10 @@ func metricsSnap() inventory.Snapshot {
 			Name:       "shop",
 			Containers: []inventory.Container{{Name: "shop-web"}, {Name: "shop-api"}, {Name: "shop-db"}, {Name: "we.ird|name"}},
 			Routes:     []inventory.Route{{FQDN: "Shop.example.com"}, {FQDN: "api.example.com"}},
+			Targets: []inventory.MetricTarget{
+				{Job: "cadvisor", Instance: "shop-api:8080", Health: "up"},
+				{Job: "app", Instance: `x"><b>y:9100`, Health: "down", LastError: "dial tcp: connection refused"},
+			},
 		}, {Name: "empty"}},
 		Unmanaged: []inventory.Container{{Name: "loose-one"}},
 	}

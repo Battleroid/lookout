@@ -17,14 +17,24 @@ type stackView struct {
 	Logs bool
 	// GrafanaBase is the Grafana base URL for the logs island, "" without Grafana.
 	GrafanaBase string
+	// Metrics is whether the page has a Metrics tab: every stack but _unmanaged.
+	Metrics bool
+	// Charts are the figures of the Metrics tab, one per chart the API can return.
+	Charts []ChartSlot
+	// Targets are the stack's scrape targets, each with its Explore link.
+	Targets []TargetRow
 }
 
 // containerView is the container template's data: the page and its frame.
 type containerView struct {
 	ContainerPage
 	GrafanaURL string // Grafana cadvisor dashboard for the container, "" without Grafana
-	Crumbs     []Crumb
-	Down       []DownSource
+	// Metrics is whether the page has a Metrics section: not for _unmanaged,
+	// whose metrics API answers 404.
+	Metrics bool
+	Charts  []ChartSlot
+	Crumbs  []Crumb
+	Down    []DownSource
 }
 
 // stackCrumbs is the trail to a stack, or to one of its containers.
@@ -58,4 +68,27 @@ func downSources(snap inventory.Snapshot, r readings.Readings) []DownSource {
 		out = append(out, DownSource{SourceStatus: st, Stale: st.Name == inventory.NameDocker})
 	}
 	return out
+}
+
+// ChartSlot is one chart's figure as the page renders it before any data
+// arrives. ID is the chart ID the metrics API answers with.
+type ChartSlot struct{ ID, Title, Unit string }
+
+// stackChartSlots and containerChartSlots mirror the chart IDs of
+// readings.StackCharts and readings.ContainerCharts. A chart the API leaves
+// out shows its empty state.
+var (
+	containerChartSlots = []ChartSlot{
+		{"cpu", "CPU", "cores"}, {"memory", "Memory", "bytes"},
+		{"network", "Network", "bytes/s"}, {"blockio", "Block I/O", "bytes/s"},
+	}
+	stackChartSlots = append(append([]ChartSlot(nil), containerChartSlots...),
+		ChartSlot{"requests", "Requests", "req/s"}, ChartSlot{"status", "Status codes", "req/s"})
+)
+
+// TargetRow is one scrape target of the stack. Explore is the Grafana Explore
+// link for its up series, "" without Grafana.
+type TargetRow struct {
+	inventory.MetricTarget
+	Explore string
 }

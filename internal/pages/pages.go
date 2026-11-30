@@ -4,6 +4,7 @@ package pages
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -13,6 +14,7 @@ import (
 	"github.com/Battleroid/lookout/internal/inventory"
 	"github.com/Battleroid/lookout/internal/logs"
 	"github.com/Battleroid/lookout/internal/readings"
+	"github.com/Battleroid/lookout/internal/sources/httpx"
 	"github.com/Battleroid/lookout/internal/web"
 )
 
@@ -110,7 +112,19 @@ func (p *Pages) stack(w http.ResponseWriter, r *http.Request) {
 	p.d.Render.Page(w, r, http.StatusOK, "pages/stack", web.View{Title: name, Path: r.URL.Path, Data: stackView{
 		StackPage: sp, Crumbs: stackCrumbs(name, ""), Down: downSources(snap, rd),
 		Logs: hasLogs, GrafanaBase: p.d.Grafana.Base(),
+		Metrics: hasLogs, Charts: stackChartSlots, Targets: p.targetRows(sp.Stack.Targets),
 	}})
+}
+
+// targetRows adds each target's Explore link: its up series over the last hour.
+func (p *Pages) targetRows(targets []inventory.MetricTarget) []TargetRow {
+	now := time.Now()
+	rows := make([]TargetRow, len(targets))
+	for i, t := range targets {
+		expr := fmt.Sprintf("up{job=%s,instance=%s}", httpx.QuoteLabel(t.Job), httpx.QuoteLabel(t.Instance))
+		rows[i] = TargetRow{MetricTarget: t, Explore: p.d.Grafana.ExplorePrometheus(expr, now.Add(-time.Hour), now)}
+	}
+	return rows
 }
 
 // errorRateTile is the stack's "Log errors / min" tile. It shows a dash when
@@ -141,6 +155,7 @@ func (p *Pages) container(w http.ResponseWriter, r *http.Request) {
 	}
 	p.d.Render.Page(w, r, http.StatusOK, "pages/container", web.View{Title: cname, Path: r.URL.Path, Data: containerView{
 		ContainerPage: cp, GrafanaURL: p.dash(grafana.DashCadvisor, url.Values{"var-container": {cname}}), Crumbs: stackCrumbs(name, cname), Down: downSources(snap, rd),
+		Metrics: name != inventory.UnmanagedStack, Charts: containerChartSlots,
 	}})
 }
 
