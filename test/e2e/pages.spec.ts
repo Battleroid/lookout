@@ -386,9 +386,16 @@ test('logs tab shows lines, refetches on a line filter and links to Grafana Expl
   await page.getByRole('tab', { name: /^Logs/ }).click();
   const panel = page.locator('#panel-logs');
   await expect(panel).toBeVisible();
-  expect((await first).status()).toBe(200);
+  const firstRes = await first;
+  expect(firstRes.status()).toBe(200);
   const lines = panel.locator('.pb-log__body .pb-log__line');
   await expect(lines.first()).toBeVisible();
+  // The last hour holds more lines than one fetch returns: the note names the limit the API used.
+  const firstBody = await firstRes.json();
+  expect(firstBody.truncated, 'the last hour is truncated').toBe(true);
+  expect(firstBody.limit).toBe(1000);
+  await expect(panel.locator('[data-logs-truncated]')).toBeVisible();
+  await expect(panel.locator('[data-logs-truncated]')).toHaveText(`Showing the newest ${firstBody.limit} lines. Narrow the time range to see older ones.`);
 
   // Applying a "contains" filter asks the server for it, and only matching lines come back.
   const box = panel.locator('[data-logx-line]');
@@ -544,7 +551,6 @@ test('a 500-line tail batch lands in one redraw and the page stays responsive', 
     expect(Date.now() - t0, 'a tab click answers within 2s').toBeLessThan(2_000);
     const longest = await page.evaluate(() => (window as unknown as { longest: number }).longest);
     test.info().annotations.push({ type: 'longest task (ms)', description: String(Math.round(longest)) });
-    console.log(`burst: longest task ${Math.round(longest)}ms`);
     expect(longest, 'no task blocked the page for 2s').toBeLessThan(2_000);
   } finally {
     page.off('request', onReq);
