@@ -594,3 +594,139 @@ func TestLokiTimeBasedLevelsAndHostile(t *testing.T) {
 		t.Fatalf("%+v %v", m, err)
 	}
 }
+
+func TestCrowd(t *testing.T) {
+	r := newRig(t)
+	r.w.AddCrowd()
+	ctx := context.Background()
+	cs, err := r.dc.Containers(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	crowd := map[string]bool{}
+	for _, c := range cs {
+		if c.Project == "crowd" {
+			crowd[c.Names[0]] = true
+		}
+	}
+	if len(cs) != 13 || len(crowd) != 6 {
+		t.Fatalf("containers %d, crowd %v", len(cs), crowd)
+	}
+	// Every crowd container has CPU and memory series: more than a chart shows.
+	now := time.Now()
+	for _, q := range []string{"container_cpu_usage_seconds_total", "container_memory_working_set_bytes"} {
+		m, err := r.pc.QueryRange(ctx, q, now.Add(-time.Hour), now, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, s := range m.Series {
+			if crowd[s.Metric["name"]] {
+				n++
+			}
+		}
+		if n != 6 {
+			t.Fatalf("%s: %d crowd series", q, n)
+		}
+	}
+	// The hostile route host has Caddy series, as the crowd zone's routes do.
+	m, err := r.pc.QueryRange(ctx, "caddy_http_requests_total", now.Add(-time.Hour), now, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hosts := map[string]bool{}
+	for _, s := range m.Series {
+		hosts[s.Metric["host"]] = true
+	}
+	if !hosts["crowd.example.com"] || !hosts[hostileHost] {
+		t.Fatalf("caddy hosts %v", hosts)
+	}
+	// Without AddCrowd, they are not served.
+	m, _ = newRig(t).pc.QueryRange(ctx, "caddy_http_requests_total", now.Add(-time.Hour), now, time.Minute)
+	for _, s := range m.Series {
+		if strings.Contains(s.Metric["host"], "crowd") {
+			t.Fatalf("crowd host %s in the standard world", s.Metric["host"])
+		}
+	}
+
+	// The crowd zone appends to the standard Caddyfile, and both its routes
+	// parse, verify and name a crowd container.
+	routes, st := caddyfile.Parse(strings.NewReader(string(Caddyfile())+string(CrowdCaddyfile())), nil)
+	base, _ := caddyfile.Parse(strings.NewReader(string(Caddyfile())), nil)
+	got := map[string]caddyfile.Route{}
+	for _, rt := range routes {
+		if rt.Stack == "crowd" {
+			got[rt.FQDN] = rt
+		}
+	}
+	if st.Routes != len(base)+2 || len(got) != 2 {
+		t.Fatalf("stats %+v, crowd routes %+v", st, got)
+	}
+	for fqdn, up := range map[string]string{"crowd.example.com": "crowd-web:8080", hostileHost: "crowd-api:9000"} {
+		name, _, _ := strings.Cut(up, ":")
+		if rt := got[fqdn]; !rt.Verified || rt.Upstream != up || !crowd[name] {
+			t.Errorf("route %s: %+v", fqdn, rt)
+		}
+	}
+}
+
+func TestPromRetention(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	now := time.Now()
+	// A window past the fake's 15 days of history has no series at all.
+	m, err := r.pc.QueryRange(ctx, "container_cpu_usage_seconds_total", now.Add(-21*24*time.Hour), now.Add(-20*24*time.Hour), time.Hour)
+	if err != nil || len(m.Series) != 0 {
+		t.Fatalf("old window %+v %v", m, err)
+	}
+	// One that straddles the edge keeps only the points inside it.
+	m, err = r.pc.QueryRange(ctx, "container_cpu_usage_seconds_total", now.Add(-16*24*time.Hour), now.Add(-14*24*time.Hour), time.Hour)
+	if err != nil || len(m.Series) == 0 {
+		t.Fatalf("edge window %+v %v", m, err)
+	}
+	for _, p := range m.Series[0].Points {
+		if p.Time.Before(now.Add(-promRetention - time.Minute)) {
+			t.Fatalf("point %v past retention", p.Time)
+		}
+	}
+}
+
+func TestPromOutage(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	toggle := func(v string) int {
+		t.Helper()
+		resp, err := http.Post(r.promS+outagePath+"?down="+v, "text/plain", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	if code := toggle("1"); code != http.StatusNoContent {
+		t.Fatalf("down: %d", code)
+	}
+	if _, err := r.pc.Query(ctx, "up", time.Now()); err == nil {
+		t.Fatal("query answered during the outage")
+	}
+	if _, err := r.pc.Targets(ctx); err == nil {
+		t.Fatal("targets answered during the outage")
+	}
+	if code := toggle("0"); code != http.StatusNoContent {
+		t.Fatalf("up: %d", code)
+	}
+	if v, err := r.pc.Query(ctx, "up", time.Now()); err != nil || len(v.Samples) == 0 {
+		t.Fatalf("after the outage %v %v", v, err)
+	}
+	if code := toggle("x"); code != http.StatusBadRequest {
+		t.Fatalf("bad value: %d", code)
+	}
+	resp, err := http.Get(r.promS + outagePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("get: %d", resp.StatusCode)
+	}
+}

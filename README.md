@@ -4,7 +4,7 @@ Lookout is read-only observability for the Docker Compose stacks on one host. Te
 
 ## Status
 
-Milestone 4 of 8: the pages exist. The host overview, each stack's page (overview, containers, networks, storage) and each container's page, on top of the accounts and sign-in from milestone 2. Logs, metrics charts, alerts, history and diagrams arrive in later milestones; design notes and milestone plans are kept privately by the maintainer.
+Milestone 5 of 8: logs, metrics and Grafana links. Each stack's page has a Logs tab (Loki, with a live tail) and a Metrics tab (time-series charts from Prometheus and the stack's scrape targets), each container's page has its own charts, and the pages link out to Grafana dashboards and Explore. These sit on the host overview, stack and container pages from milestone 4 and the accounts and sign-in from milestone 2. Diagrams, alerts and history arrive in later milestones; design notes and milestone plans are kept privately by the maintainer.
 
 ## Quick start
 

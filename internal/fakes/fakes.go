@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -113,6 +114,7 @@ type World struct {
 	networks   []string
 	subs       map[*sub]struct{}
 	now        func() time.Time
+	promDown   atomic.Bool // a Prometheus outage (SetPromDown)
 }
 
 // New returns the standard world.
@@ -186,6 +188,41 @@ func New() *World {
 		c.n = i + 1
 	}
 	return w
+}
+
+// AddCrowd adds the crowd stack, which the e2e world runs on top of the
+// standard one: six running containers, more than the four series a chart
+// carries, so the "+N more" path has data. crowd-web and crowd-api have a
+// memory limit and the rest have none. It has no mounts (the ZFS datasets
+// stay as they are) and its aliases are its container names only. Its routes
+// are in CrowdCaddyfile, and the Prometheus fake serves Caddy series for their
+// hosts while the stack exists. No events are emitted: call it before serving.
+func (w *World) AddCrowd() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.networks = append(w.networks, "crowd_default")
+	for _, svc := range []struct {
+		name  string
+		limit int64
+	}{{"web", 128 << 20}, {"api", 256 << 20}, {"queue", 0}, {"worker-a", 0}, {"worker-b", 0}, {"cache", 0}} {
+		name := "crowd-" + svc.name
+		w.containers = append(w.containers, &container{
+			name: name, project: "crowd", service: svc.name, image: "registry.example.com/crowd/" + svc.name + ":1.0.0",
+			state: "running", env: []string{"TZ=UTC"}, nets: []attach{{"crowd_default", []string{name}}},
+			memLimit: svc.limit, n: len(w.containers) + 1,
+		})
+	}
+}
+
+// CrowdCaddyfile is the Caddyfile zone with the crowd stack's routes, to
+// append to Caddyfile() for a world with AddCrowd. One route host is hostile
+// (hostileHost).
+func CrowdCaddyfile() []byte {
+	b, err := testdata.ReadFile("testdata/Caddyfile.crowd")
+	if err != nil {
+		panic(err) // embedded at build time
+	}
+	return b
 }
 
 // Handlers returns the Docker, Prometheus, Loki and Alertmanager handlers.

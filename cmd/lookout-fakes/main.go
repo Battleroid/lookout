@@ -2,6 +2,9 @@
 // Alertmanager fakes for local development, plus a manifest directory and a
 // Caddyfile, and prints the LOOKOUT_* variables that point Lookout at them.
 // Everything is invented data. Only loopback is ever bound.
+//
+// LOOKOUT_FAKES_CROWD=1 adds the crowd stack and its routes (fakes.AddCrowd),
+// as the e2e suite runs it.
 package main
 
 import (
@@ -23,15 +26,15 @@ import (
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, os.Stdout); err != nil {
+	if err := run(ctx, os.Stdout, os.Getenv("LOOKOUT_FAKES_CROWD") == "1"); err != nil {
 		fmt.Fprintln(os.Stderr, "lookout-fakes:", err)
 		os.Exit(1)
 	}
 }
 
 // run serves until ctx is cancelled, then closes every listener and removes
-// the temp directory.
-func run(ctx context.Context, out io.Writer) error {
+// the temp directory. crowd adds the crowd stack and its routes.
+func run(ctx context.Context, out io.Writer, crowd bool) error {
 	dir, err := os.MkdirTemp("", "lookout-fakes-")
 	if err != nil {
 		return err
@@ -39,6 +42,11 @@ func run(ctx context.Context, out io.Writer) error {
 	defer func() { _ = os.RemoveAll(dir) }()
 
 	w := fakes.New()
+	caddy := fakes.Caddyfile()
+	if crowd {
+		w.AddCrowd()
+		caddy = append(append([]byte(nil), caddy...), fakes.CrowdCaddyfile()...)
+	}
 	manifestDir := filepath.Join(dir, "manifests")
 	if err := os.Mkdir(manifestDir, 0o700); err != nil {
 		return err
@@ -47,7 +55,7 @@ func run(ctx context.Context, out io.Writer) error {
 		return err
 	}
 	caddyfile := filepath.Join(dir, "Caddyfile")
-	if err := fakes.WriteCaddyfile(caddyfile); err != nil {
+	if err := os.WriteFile(caddyfile, caddy, 0o600); err != nil {
 		return err
 	}
 
