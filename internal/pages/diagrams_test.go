@@ -213,13 +213,16 @@ func TestDiagramsDegraded(t *testing.T) {
 		t.Fatalf("no edges")
 	}
 	for _, e := range edges {
-		if e[4] != "" && !strings.Contains(e[4], "·") {
-			// The mount edges carry their destination and mode, not a reading.
+		if e[4] != "" && !strings.HasPrefix(e[4], "rw /") && !strings.HasPrefix(e[4], "ro /") {
+			// The mount edges carry their mode and destination, not a reading.
 			t.Errorf("edge label %q with Prometheus and Loki down", e[4])
 		}
 		if strings.Contains(e[4], "req/s") || strings.Contains(e[4], "lines/min") {
 			t.Errorf("reading label %q", e[4])
 		}
+	}
+	if strings.Contains(body, "/min") {
+		t.Errorf("a log rate with Loki not configured")
 	}
 	// Without Prometheus configured at all, too.
 	body = diagramsPage(t, snap, nil, "plain")

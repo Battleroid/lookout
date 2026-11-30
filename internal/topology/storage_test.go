@@ -42,7 +42,7 @@ func TestStorageGraph(t *testing.T) {
 	if !ok || vol.Host != "shop_cache" || kinds(g)[KindPath] != 1 || len(g.Nodes) != 6 {
 		t.Fatalf("nodes %+v", g.Nodes)
 	}
-	if !hasEdge(g, c, path, "/data · rw", EdgeNormal) || !hasEdge(g, c, vol, "/cache · rw", EdgeNormal) ||
+	if !hasEdge(g, c, path, "rw /data", EdgeNormal) || !hasEdge(g, c, vol, "rw /cache", EdgeNormal) ||
 		!hasEdge(g, path, ds, "", EdgeNormal) || !hasEdge(g, ds, pool, "", EdgeNormal) ||
 		!hasEdge(g, ds, sn, "newest 3h", EdgeAsync) {
 		t.Fatalf("edges %+v", g.Edges)
@@ -74,7 +74,7 @@ func TestStorageUnknowns(t *testing.T) {
 		}
 	}
 	c, _ := find(g, KindContainer, "shop-api")
-	if !hasEdge(g, c, plain, "/p · ro", EdgeNormal) {
+	if !hasEdge(g, c, plain, "ro /p", EdgeNormal) {
 		t.Fatal("ro label")
 	}
 	z, _ := find(g, KindPool, "z")
@@ -108,7 +108,7 @@ func TestStorageDataMountWithoutContainer(t *testing.T) {
 	}
 	c, _ := find(g, KindContainer, "shop-api")
 	x, _ := find(g, KindPath, "/srv/x")
-	if !hasEdge(g, c, x, "/x · ro", EdgeNormal) {
+	if !hasEdge(g, c, x, "ro /x", EdgeNormal) {
 		t.Fatal("manifest read_only wins over rw")
 	}
 	if mountMode(inventory.MountRef{DataMount: true}) != "rw" || mountMode(inventory.MountRef{DataMount: true, ReadOnly: true}) != "ro" {

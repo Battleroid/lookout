@@ -1087,6 +1087,11 @@ test('diagrams tab draws each of its three diagrams: one arrow per edge, between
   }
   expect(await edgeErrors()).toEqual([]);
   expect(await labelErrors()).toEqual([]);
+  // Mount labels lead with their mode, so a label cut to fit keeps it; labels take the pointer, so a cut one's
+  // <title> shows on hover.
+  const mounts = await panel.locator('.pb-diagram[data-diagram="storage"] svg text.pb-edge-label').evaluateAll((ts) => ts.map((t) => t.textContent || ''));
+  expect(mounts.filter((t) => !t.startsWith('newest ')).every((t) => /^(rw|ro) \//.test(t)), `mount labels ${mounts.join(', ')}`).toBe(true);
+  expect(await panel.locator('svg text.pb-edge-label').first().evaluate((t) => getComputedStyle(t).pointerEvents)).toBe('auto');
   // Long names are cut to the node, with the full text in the DOM and in a title.
   const spill = await panel.locator('.pb-node').evaluateAll((ns) => ns.flatMap((n) => {
     const box = n.getBoundingClientRect();
@@ -1143,6 +1148,60 @@ test('diagrams draw when their tab was hidden at load, and a resize redraws them
   } finally {
     await page.setViewportSize(DESKTOP);
   }
+});
+
+test('a depends_on cycle draws its two edges on separate lanes', async () => {
+  // The fakes have one depends_on (shop-api on shop-db); serve the shop page with the reverse edge added too.
+  await page.route('**/stacks/shop', async (route) => {
+    const res = await route.fetch();
+    const body = (await res.text()).replace(/(<li data-from="(n[0-9a-f]{12})" data-to="(n[0-9a-f]{12})" data-state="">depends on<\/li>)/,
+      '$1<li data-from="$3" data-to="$2" data-state="">depends on</li>');
+    expect(body.match(/>depends on<\/li>/g), 'the cycle is in the page').toHaveLength(2);
+    await route.fulfill({ response: res, body });
+  });
+  try {
+    await fresh('/stacks/shop#panel-diagrams');
+    await diagramsDrawn('shop with a cycle');
+    const lanes = await page.locator('#panel-diagrams .pb-diagram[data-diagram="traffic"]').evaluate((d) => {
+      const lis = [...d.querySelectorAll<HTMLElement>('ul[data-edges] > li')];
+      const paths = [...d.querySelectorAll('svg path.pb-edge')];
+      const labels = [...d.querySelectorAll('svg text.pb-edge-label')].filter((t) => t.textContent === 'depends on');
+      return {
+        // The lane is the x of the path's vertical run: its first H.
+        xs: lis.flatMap((li, i) => (li.textContent === 'depends on' ? [Number(/H(-?[\d.]+)/.exec(paths[i].getAttribute('d') || '')![1])] : [])),
+        labels: labels.map((t) => t.getAttribute('x')),
+        width: d.clientWidth,
+      };
+    });
+    expect(lanes.xs).toHaveLength(2);
+    expect(lanes.xs[0], 'a -> b and b -> a use different lanes').not.toBe(lanes.xs[1]);
+    expect(Math.abs(lanes.xs[0] - lanes.xs[1])).toBe(16);
+    expect(new Set(lanes.labels).size, 'their labels sit apart').toBe(2);
+    for (const x of lanes.xs) expect(x, 'each lane is inside the diagram').toBeLessThan(lanes.width);
+    expect(await edgeErrors()).toEqual([]);
+    expect(await labelErrors()).toEqual([]);
+  } finally {
+    await page.unroute('**/stacks/shop');
+  }
+});
+
+test('a container link in a diagram shows its focus ring on its node', async () => {
+  await fresh('/stacks/shop#panel-diagrams');
+  await diagramsDrawn('shop');
+  await page.getByRole('tab', { name: /^Diagrams/ }).focus();
+  let inNode = false;
+  for (let i = 0; i < 40 && !inNode; i++) {
+    await page.keyboard.press('Tab');
+    inNode = await page.evaluate(() => !!document.activeElement?.matches('#panel-diagrams .pb-node .pb-link'));
+  }
+  expect(inNode, 'Tab reaches a container link in a diagram').toBe(true);
+  const ring = await page.evaluate(() => {
+    const node = document.activeElement!.closest('.pb-node')!;
+    const cs = getComputedStyle(node);
+    return { style: cs.outlineStyle, width: parseFloat(cs.outlineWidth) };
+  });
+  expect(ring.style, 'the node draws the focus ring').not.toBe('none');
+  expect(ring.width).toBeGreaterThan(0);
 });
 
 test('hostile route hosts in a diagram are text, in the node and in the spoken list', async () => {

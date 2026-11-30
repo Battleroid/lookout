@@ -9,7 +9,8 @@ import { pbStyled, pbDiagramText } from '/static/vendor/patchbay/patchbay.mjs';
 
 const NS = 'http://www.w3.org/2000/svg';
 const LANE = 24; // how far a same-column edge runs out to the right of its nodes
-const LANE_STEP = 8; // how much further each further same-column edge from one node runs
+const LANE_STEP = 16; // how much further the second lane of a column runs
+const LANES = 2; // lanes per column: the right margin is 48px, so further edges share the last
 const GAP = 2; // space between an arrow tip and the node it points at
 
 // Per edge state (data-state; "" is a plain edge): its path modifier, its
@@ -74,8 +75,9 @@ function setup(diagram) {
 
     // How many edges leave each node's right side and enter each node's left
     // side, so a label can go on the end that belongs to its edge alone. A
-    // same-column edge leaves and enters on the right: it gets a lane of its
-    // own, staggered per edge leaving the same node.
+    // same-column edge leaves and enters on the right: it gets the next lane
+    // of its column (keyed by the column's right edge), so a -> b and b -> a
+    // draw apart, up to LANES lanes.
     const out = new Map();
     const into = new Map();
     const lanes = new Map();
@@ -83,9 +85,10 @@ function setup(diagram) {
       const a = rects.get(e.from);
       const b = rects.get(e.to);
       if (b.l < a.r) {
-        const k = lanes.get(e.from) || 0;
-        lanes.set(e.from, k + 1);
-        return { e, a, b, lane: k };
+        const col = Math.round(Math.max(a.r, b.r));
+        const k = lanes.get(col) || 0;
+        lanes.set(col, k + 1);
+        return { e, a, b, lane: Math.min(k, LANES - 1) };
       }
       out.set(e.from, (out.get(e.from) || 0) + 1);
       into.set(e.to, (into.get(e.to) || 0) + 1);
@@ -136,9 +139,9 @@ function setup(diagram) {
 // - "target": above the last segment, up to the arrow (this edge alone enters it);
 // - "middle": centred on the path's midpoint, as many edges share both ends.
 // For end "lane" (b not to the right of a: both in one column, as with
-// depends_on), the path runs out LANE px (plus LANE_STEP per earlier lane
-// from the same node) to the right of both nodes and back into b's
-// right-middle, with its label turned to run up the lane.
+// depends_on), the path runs out LANE px (plus LANE_STEP on the column's
+// second lane) to the right of both nodes and back into b's
+// right-middle, with its label turned to run up just inside the lane.
 function route(a, b, end, lane) {
   const n = (v) => Math.round(v * 10) / 10;
   const x1 = n(a.r);
@@ -146,7 +149,10 @@ function route(a, b, end, lane) {
   const y2 = n(b.cy);
   if (end === 'lane') {
     const x = n(Math.max(a.r, b.r) + LANE + LANE_STEP * lane);
-    const lx = n(x + 14);
+    // Turned to read upwards, the glyphs rise to the left of the baseline: the
+    // label sits just inside its lane, clear of the diagram's right edge and of
+    // the column's other lane.
+    const lx = n(x - 4);
     const ly = n((y1 + y2) / 2);
     return {
       d: `M${x1} ${y1}H${x}V${y2}H${n(b.r + GAP)}`,
@@ -166,7 +172,8 @@ function route(a, b, end, lane) {
 
 // fit cuts a label that is wider than room px to fit, ending it with an
 // ellipsis, so no label runs under the next column's nodes. The full text
-// stays in a <title> (a tooltip) and in pbDiagramText's list.
+// stays in a <title>, shown on hover (app.css lets labels take the pointer),
+// and in pbDiagramText's list.
 function fit(text, full, room) {
   if (room <= 0 || text.getComputedTextLength() <= room) return;
   let keep = full.length;

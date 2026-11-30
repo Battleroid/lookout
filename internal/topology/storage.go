@@ -62,7 +62,7 @@ func Storage(st inventory.Stack, r readings.Readings, now time.Time) Graph {
 		if m.Container != "" {
 			c := g.AddNode(Node{ID: NodeID(KindContainer, m.Container), Kind: KindContainer, Name: m.Container,
 				Href: containerHref(st, m.Container), Rank: rankStoreContainer})
-			g.AddEdge(c, store, m.Destination+" · "+mountMode(m), EdgeNormal)
+			g.AddEdge(c, store, mountMode(m)+" "+m.Destination, EdgeNormal) // mode first, so a cut label keeps it
 		}
 		if m.Dataset != "" {
 			addDataset(&g, store, m.Dataset, r, pools, now)

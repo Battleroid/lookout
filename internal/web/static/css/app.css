@@ -13,3 +13,16 @@
 .lk-flow-scroll {
   overflow-x: auto;
 }
+
+/* A diagram node cuts its text with pb-truncate, which would clip the focus ring of the container link inside it, so
+   the node carries the ring instead, with the kit's focus tokens. */
+.pb-node:has(.pb-link:focus-visible) {
+  outline: var(--pb-focus-width) solid var(--pb-focus-color);
+  outline-offset: var(--pb-focus-offset);
+}
+
+/* Edge labels take the pointer (the kit's diagram svg ignores it) so a label cut to fit shows its full text in its
+   <title> tooltip. */
+.pb-diagram > svg .pb-edge-label {
+  pointer-events: auto;
+}
