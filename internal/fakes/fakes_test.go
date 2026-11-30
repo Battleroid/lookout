@@ -30,6 +30,7 @@ type rig struct {
 	lc      *loki.Client
 	ac      *alertmanager.Client
 	promS   string
+	lokiS   string
 }
 
 func newRig(t *testing.T) *rig {
@@ -43,7 +44,7 @@ func newRig(t *testing.T) *rig {
 		t.Fatal(err)
 	}
 	hc := httpx.New(5*time.Second, 16<<20)
-	return &rig{w: w, dockerS: ds.URL, dc: dc, pc: prom.New(ps.URL, hc), lc: loki.New(ls.URL, hc), ac: alertmanager.New(as.URL, hc), promS: ps.URL}
+	return &rig{w: w, dockerS: ds.URL, dc: dc, pc: prom.New(ps.URL, hc), lc: loki.New(ls.URL, hc), ac: alertmanager.New(as.URL, hc), promS: ps.URL, lokiS: ls.URL}
 }
 
 func (r *rig) idOf(t *testing.T, name string) string {
@@ -722,6 +723,73 @@ func TestPromOutage(t *testing.T) {
 		t.Fatalf("bad value: %d", code)
 	}
 	resp, err := http.Get(r.promS + outagePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("get: %d", resp.StatusCode)
+	}
+}
+
+// The burst switch adds n shop-api lines with distinct timestamps in the
+// last n milliseconds, for the e2e case of a large tail batch; n=0 clears it.
+func TestLokiBurst(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	post := func(q string) int {
+		t.Helper()
+		resp, err := http.Post(r.lokiS+burstPath+q, "text/plain", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	burst := func() []loki.Entry {
+		t.Helper()
+		now := time.Now()
+		res, err := r.lc.QueryRangeForward(ctx, `{compose_project="shop",container=~"shop\\-api"} |= "burst"`, now.Add(-time.Minute), now.Add(time.Second), 5000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var es []loki.Entry
+		for _, st := range res.Streams {
+			if st.Labels["compose_project"] != "shop" || st.Labels["container"] != "shop-api" || st.Labels["level"] != "info" {
+				t.Fatalf("burst labels %v", st.Labels)
+			}
+			es = append(es, st.Entries...)
+		}
+		return es
+	}
+	before := time.Now()
+	if code := post("?n=600"); code != http.StatusNoContent {
+		t.Fatalf("burst: %d", code)
+	}
+	es := burst()
+	seen := map[int64]bool{}
+	for _, e := range es {
+		ns := e.Time.UnixNano()
+		if seen[ns] || e.Time.After(time.Now()) || e.Time.Before(before.Add(-time.Second)) {
+			t.Fatalf("burst entry at %v (repeat %v)", e.Time, seen[ns])
+		}
+		seen[ns] = true
+	}
+	if len(es) != 600 {
+		t.Fatalf("%d burst lines, want 600", len(es))
+	}
+	if code := post("?n=0"); code != http.StatusNoContent {
+		t.Fatalf("clear: %d", code)
+	}
+	if es := burst(); len(es) != 0 {
+		t.Fatalf("%d burst lines after clearing", len(es))
+	}
+	for _, bad := range []string{"", "?n=x", "?n=-1", "?n=5001"} {
+		if code := post(bad); code != http.StatusBadRequest {
+			t.Errorf("%q: %d", bad, code)
+		}
+	}
+	resp, err := http.Get(r.lokiS + burstPath)
 	if err != nil {
 		t.Fatal(err)
 	}

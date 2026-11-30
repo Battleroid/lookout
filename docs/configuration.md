@@ -56,18 +56,21 @@ Requests to sources time out after 5 seconds, never follow redirects, and cap th
 
 Lookout builds every LogQL query itself; nobody types LogQL or PromQL into it. A stack's Logs tab selects `{compose_project="<stack>"}`, narrowed to `container=~"…"` when it names containers, and only ever containers of that stack. So Loki's streams need a `compose_project` label holding the Compose project name and a `container` label holding the container name. A `level` label (`info`, `warn`, `error` and so on) colours the lines and feeds the error tile.
 
-- **Fetches.** A fetch returns at most the newest 1000 lines of the range; the tab then says so and suggests a shorter range. Each line is cut to 8 KiB, marked with `…`, and invalid UTF-8 is replaced. Only the stream labels `container`, `host`, `job`, `level` and `unit` are passed on; `compose_project` is implied by the stack.
+- **Fetches.** A fetch returns at most the newest 1000 lines of the range (fewer, a quarter, when that many lines are too large for one answer); the tab then says how many it shows and suggests a shorter range. At most 4 fetches run at once across all readers; past that a fetch gets 429 with the code `busy` and the tab says "Logs are busy. Try again in a moment." Each line is cut to 8 KiB, marked with `…`, and invalid UTF-8 is replaced. Only the stream labels `container`, `host`, `job`, `level` and `unit` are passed on; `compose_project` is implied by the stack.
 - **The line filter.** A "contains" (`|=`) filter in the explorer is sent to Loki when you press Enter in the box (or switch to `|=` with text in it), so it searches the whole range, not only the lines already shown. Like a range change, that refetch resets the explorer's label matchers, level toggles and open lines. Until you press Enter, the text only filters the lines already fetched: a range change keeps the filter that was last applied, and a filter counts as applied once its fetch succeeds, so pressing Enter again retries one that failed. A filter over 200 characters or with control characters, and the other operators (`!=`, `|~`, `!~`), also filter only the lines already fetched.
 - **The error tile.** "Log errors / min" on a stack's Overview is `sum(count_over_time({compose_project="<stack>",level="error"}[1m]))` over the last hour.
 - **Loki down.** The Logs tab shows a notice, the error tile shows "—", and the rest of the page works.
+- **Loki not configured.** Without `LOOKOUT_LOKI_URL` the Logs tab and the error tile say "Logs aren't configured." Likewise, without `LOOKOUT_PROMETHEUS_URL` the Metrics tab, its Targets card and the container page's Metrics section say "Metrics aren't configured."
 
 ### Live tail
 
 The Live switch on the Logs tab opens a server-sent event stream.
 
 - **Polling.** The server polls Loki every 2 seconds for lines after the newest one it sent, up to 3 seconds ago, so lines that Loki ingests late are not skipped; lines therefore show up about 3 seconds late. A new tail starts 10 seconds back. A `: ping` comment goes out every 15 seconds.
+- **Turning Live on.** When the tab's last fetch ended more than 10 seconds before Live is switched on (or failed), the tab refetches the range first and starts the tail after it, so no lines fall between the two. Like a range change, that refetch resets the explorer's label matchers, level toggles and open lines.
+- **Busy stacks.** The explorer redraws all its lines for each line added, so a poll that brings more than 25 lines (up to 500) is shown by rebuilding the explorer once from the newest 1000 lines instead. That keeps the line filter but resets label matchers, level toggles and open lines; when there were label matchers or level toggles the tab says "Live view caught up; label filters were cleared." While the explorer is paused, lines are held one by one and shown on Resume.
 - **Lifetime.** A tail is closed after 5 minutes, and the browser reconnects with the last line it saw (sign-in is checked again then; a cursor more than 10 minutes old resumes from 10 minutes ago). The page closes a tail that has been out of sight for a minute and turns Live off. Live needs a range that ends now.
-- **Limits.** At most 3 open tails per session and 32 in all. Over either limit, a new tail is refused with 429 and the tab says why.
+- **Limits.** At most 3 open tails per session, 6 per user (across all their sessions) and 32 in all. Over any limit, a new tail is refused with 429 and the tab says why.
 - **Loki down during a tail.** The tab shows "Live tail interrupted" and the server keeps retrying, backing off up to 10 seconds between tries.
 
 ### Time ranges
@@ -76,8 +79,8 @@ The Logs and Metrics tabs and the container charts send their range as `from` an
 
 - A `to` up to 10 minutes in the future (a client clock that runs fast) moves the whole range back so that it ends at the server's now, keeping its length. A `to` more than 10 minutes ahead is refused.
 - `from` must be before `to`, and the range must be from 5 minutes to 30 days long.
-- A refused range gets 400 with the code `bad_window`. The Metrics tab and the container charts then go back to the last range that worked; the Logs tab shows a notice.
-- Charts use a step of the range divided by 240, rounded up to a multiple of 15 seconds and at least 15 seconds, so a series has at most 241 points. A chart shows at most four series, the four with the highest average over the range, and says how many more there are in Grafana.
+- A refused range gets 400 with the code `bad_window`. The Logs and Metrics tabs and the container charts then go back to the last range that worked, once, and say so.
+- Charts use a step of the range divided by 240, rounded up to a multiple of 15 seconds and at least 15 seconds, so a series has at most 241 points. A chart shows at most four series, the four with the highest average over the range, and says how many more there are (in Grafana, when it is configured).
 
 ### Grafana links
 

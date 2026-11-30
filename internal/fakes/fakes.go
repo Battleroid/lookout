@@ -115,6 +115,7 @@ type World struct {
 	subs       map[*sub]struct{}
 	now        func() time.Time
 	promDown   atomic.Bool // a Prometheus outage (SetPromDown)
+	bursts     []lokiBurst // log line bursts (burstPath)
 }
 
 // New returns the standard world.

@@ -20,7 +20,9 @@ import (
 
 const (
 	maxTailsPerSession = 3
+	maxTailsPerUser    = 6 // a user may hold several sessions
 	maxTails           = 32
+	maxFetches         = 4 // concurrent fetches; each may buffer a 16 MiB Loki answer
 
 	tailStart        = 10 * time.Second // how far back a tail without Last-Event-ID starts
 	tailDelay        = 3 * time.Second  // each poll reads up to now-3s, so late-ingested lines aren't skipped
@@ -38,6 +40,8 @@ const (
 	msgBadWindow    = "The time range is not valid."
 	msgLogsDown     = "Logs are unavailable."
 	msgTooManyTails = "Too many live tails are open. Close one and try again."
+	msgLogsBusy     = "Logs are busy. Try again in a moment."
+	msgLogsOff      = "Logs aren't configured."
 )
 
 // tailOptions are the tail's timings and clock; tests replace them.
@@ -51,19 +55,22 @@ func defaultTailOptions() tailOptions {
 	return tailOptions{poll: 2 * time.Second, ping: 15 * time.Second, life: 5 * time.Minute, now: time.Now, after: time.After}
 }
 
-// tailLimiter caps open tails per session and overall.
+// tailLimiter caps open tails per session, per user and overall.
 type tailLimiter struct {
 	total atomic.Int32
 	mu    sync.Mutex
-	per   map[string]int
+	per   map[string]int // by tailKey
+	users map[string]int // by user id
 }
 
-func newTailLimiter() *tailLimiter { return &tailLimiter{per: map[string]int{}} }
+func newTailLimiter() *tailLimiter {
+	return &tailLimiter{per: map[string]int{}, users: map[string]int{}}
+}
 
-func (l *tailLimiter) acquire(key string) bool {
+func (l *tailLimiter) acquire(key, user string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.per[key] >= maxTailsPerSession {
+	if l.per[key] >= maxTailsPerSession || l.users[user] >= maxTailsPerUser {
 		return false
 	}
 	if l.total.Add(1) > maxTails {
@@ -71,14 +78,18 @@ func (l *tailLimiter) acquire(key string) bool {
 		return false
 	}
 	l.per[key]++
+	l.users[user]++
 	return true
 }
 
-func (l *tailLimiter) release(key string) {
+func (l *tailLimiter) release(key, user string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.per[key]--; l.per[key] <= 0 {
 		delete(l.per, key)
+	}
+	if l.users[user]--; l.users[user] <= 0 {
+		delete(l.users, user)
 	}
 	l.total.Add(-1)
 }
@@ -95,11 +106,18 @@ func tailKey(p *auth.Principal) string {
 	}
 }
 
+// tailUser is the principal's user id, "" for none.
+func tailUser(p *auth.Principal) string {
+	if p == nil {
+		return ""
+	}
+	return p.UserID
+}
+
 type logsResponse struct {
 	Lines     []logs.Line `json:"lines"`
-	LogQL     string      `json:"logql"`
-	Grafana   string      `json:"grafana"`
 	Truncated bool        `json:"truncated"`
+	Limit     int         `json:"limit"` // the limit actually queried, for the truncated note
 }
 
 type tailStatus struct {
@@ -160,7 +178,9 @@ func (p *Pages) logQL(w http.ResponseWriter, q logs.Query) (string, bool) {
 }
 
 // logsFetch answers GET /api/stacks/{name}/logs: the newest 1000 lines in the
-// window, the LogQL that found them and its Grafana Explore link.
+// window (fewer after a too-large retry), whether older ones may be missing,
+// and the limit used. At most maxFetches run at once; past that it answers
+// 429 busy.
 func (p *Pages) logsFetch(w http.ResponseWriter, r *http.Request) {
 	q, ok := p.logsQuery(w, r)
 	if !ok {
@@ -171,8 +191,14 @@ func (p *Pages) logsFetch(w http.ResponseWriter, r *http.Request) {
 		web.APIError(w, http.StatusBadRequest, "bad_window", msgBadWindow)
 		return
 	}
-	logql, ok := p.logQL(w, q)
-	if !ok {
+	if _, ok := p.logQL(w, q); !ok {
+		return
+	}
+	select {
+	case p.fetches <- struct{}{}:
+		defer func() { <-p.fetches }()
+	default:
+		web.APIError(w, http.StatusTooManyRequests, "busy", msgLogsBusy)
 		return
 	}
 	q.From, q.To, q.Limit = win.From, win.To, logs.MaxFetch
@@ -185,7 +211,7 @@ func (p *Pages) logsFetch(w http.ResponseWriter, r *http.Request) {
 	if lines == nil {
 		lines = []logs.Line{}
 	}
-	web.JSON(w, http.StatusOK, logsResponse{Lines: lines, LogQL: logql, Grafana: p.d.Grafana.ExploreLoki(logql, win.From, win.To), Truncated: res.Truncated})
+	web.JSON(w, http.StatusOK, logsResponse{Lines: lines, Truncated: res.Truncated, Limit: res.Limit})
 }
 
 // parseLastEventID reads a tail cursor: 1 to 19 decimal digits that fit an
@@ -224,12 +250,13 @@ func (p *Pages) logsTail(w http.ResponseWriter, r *http.Request) {
 	if _, ok := p.logQL(w, q); !ok {
 		return
 	}
-	key := tailKey(auth.FromContext(r.Context()))
-	if !p.tails.acquire(key) {
+	pr := auth.FromContext(r.Context())
+	key, user := tailKey(pr), tailUser(pr)
+	if !p.tails.acquire(key, user) {
 		web.APIError(w, http.StatusTooManyRequests, "too_many_tails", msgTooManyTails)
 		return
 	}
-	defer p.tails.release(key)
+	defer p.tails.release(key, user)
 
 	o := p.tail
 	start := o.now()
@@ -246,7 +273,11 @@ func (p *Pages) logsTail(w http.ResponseWriter, r *http.Request) {
 	}
 	rc := http.NewResponseController(w)
 	// net/http writes the stream's final chunk after the handler returns:
-	// bound it like any other send.
+	// bound it like any other send. This deadline outlives the request on a
+	// kept-alive connection; it is harmless only because the server sets a
+	// WriteTimeout (cmd/lookout/serve.go), so net/http resets the deadline
+	// for the next request on the connection. Keep that in mind before
+	// removing it.
 	defer func() { _ = rc.SetWriteDeadline(time.Now().Add(tailWriteTimeout)) }()
 	// The server's WriteTimeout would cut the stream at 60s, so lift it; each
 	// send sets its own short deadline instead. The read deadline is lifted

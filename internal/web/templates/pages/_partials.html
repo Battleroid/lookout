@@ -55,6 +55,12 @@ scripts. Sparkline paths are plain strings in d="" (the "spark" func).
     </div>
   </div>{{end}}
 
+{{/* An EmptyState for a source that is not configured; . is its fixed sentence. */}}
+{{define "not.configured"}}<div class="pb-empty pb-empty--compact">
+      <h2 class="pb-empty__title">Not configured</h2>
+      <p class="pb-empty__body">{{.}}</p>
+    </div>{{end}}
+
 {{/* The time range, the auto-refresh group, a Notice slot and one card per chart, for js/metrics.js. Prefix keeps the field ids unique. */}}
 {{define "metrics.body"}}  <div class="pb-toolbar">
     <div class="pb-trange" data-trange data-from="now-1h" data-to="now">

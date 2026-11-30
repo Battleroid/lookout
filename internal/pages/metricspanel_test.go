@@ -2,6 +2,7 @@ package pages_test
 
 import (
 	"encoding/json"
+	"html"
 	"net/url"
 	"regexp"
 	"strings"
@@ -15,7 +16,7 @@ func TestStackMetricsPanel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body := apiGet(newMetricsRouter(t, nil, links), "/stacks/shop", "").Body.String()
+	body := apiGet(newMetricsRouter(t, fakeProm(t), links), "/stacks/shop", "").Body.String()
 	for _, want := range []string{
 		`id="tab-metrics"`, `id="panel-metrics"`, `data-metrics`, `data-stack-name="shop"`, `data-lazy`, `js/metrics.js`,
 		`data-trange`, `data-refresh`, `data-interval="0"`, `data-interval="30"`, `data-interval="60"`,
@@ -64,7 +65,7 @@ func TestStackMetricsPanel(t *testing.T) {
 		}
 	}
 
-	plain := apiGet(newMetricsRouter(t, nil, nil), "/stacks/shop", "").Body.String()
+	plain := apiGet(newMetricsRouter(t, fakeProm(t), nil), "/stacks/shop", "").Body.String()
 	if strings.Contains(plain, "explore") || strings.Contains(plain, "Open in Explore") {
 		t.Errorf("explore link without Grafana")
 	}
@@ -73,14 +74,14 @@ func TestStackMetricsPanel(t *testing.T) {
 	if rec.Code != 200 || strings.Contains(rec.Body.String(), "panel-metrics") || strings.Contains(rec.Body.String(), "tab-metrics") {
 		t.Errorf("_unmanaged: %d, has a Metrics tab", rec.Code)
 	}
-	empty := apiGet(newMetricsRouter(t, nil, nil), "/stacks/empty", "").Body.String()
+	empty := apiGet(newMetricsRouter(t, fakeProm(t), nil), "/stacks/empty", "").Body.String()
 	if !strings.Contains(empty, "No scrape targets") {
 		t.Errorf("no empty targets state")
 	}
 }
 
 func TestContainerMetricsSection(t *testing.T) {
-	body := apiGet(newMetricsRouter(t, nil, nil), "/stacks/shop/c/shop-api", "").Body.String()
+	body := apiGet(newMetricsRouter(t, fakeProm(t), nil), "/stacks/shop/c/shop-api", "").Body.String()
 	for _, want := range []string{`data-metrics`, `data-stack-name="shop"`, `data-container-name="shop-api"`, `js/metrics.js`, `data-trange`, `data-refresh`, `data-metrics-notice`, `>Metrics<`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("page lacks %q", want)
@@ -118,5 +119,32 @@ func TestStackTargetsWhilePrometheusDown(t *testing.T) {
 	// Up, the card is unchanged.
 	if body := apiGet(newMetricsRouter(t, fakeProm(t), nil), "/stacks/empty", "").Body.String(); !strings.Contains(body, "No scrape targets") || strings.Contains(body, "Targets unavailable") {
 		t.Errorf("empty stack with Prometheus up")
+	}
+}
+
+// Without Prometheus the Metrics tab, its Targets card and the container's
+// Metrics section say metrics aren't configured, not that they are down, and
+// load no island.
+func TestMetricsNotConfigured(t *testing.T) {
+	rt := newMetricsRouter(t, nil, nil)
+	body := html.UnescapeString(apiGet(rt, "/stacks/shop", "").Body.String())
+	panel := regexp.MustCompile(`(?s)id="panel-metrics".*?id="panel-networks"`).FindString(body)
+	if panel == "" {
+		t.Fatal("no Metrics tab")
+	}
+	if n := strings.Count(panel, "Metrics aren't configured."); n != 2 {
+		t.Errorf("%d not-configured states in the Metrics tab, want 2 (charts and Targets)", n)
+	}
+	if !regexp.MustCompile(`(?s)Targets</h2>.*?Metrics aren't configured\.`).MatchString(panel) {
+		t.Errorf("Targets card does not say metrics aren't configured")
+	}
+	for _, bad := range []string{"js/metrics.js", "data-chart=", "Metrics unavailable", "No scrape targets", "Targets unavailable", "while Prometheus is down"} {
+		if strings.Contains(panel, bad) {
+			t.Errorf("Metrics tab has %q", bad)
+		}
+	}
+	body = html.UnescapeString(apiGet(rt, "/stacks/shop/c/shop-api", "").Body.String())
+	if !strings.Contains(body, "Metrics aren't configured.") || strings.Contains(body, "js/metrics.js") || strings.Contains(body, "data-chart=") {
+		t.Errorf("container page without Prometheus")
 	}
 }

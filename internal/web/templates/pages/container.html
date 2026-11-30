@@ -30,7 +30,11 @@
   </dl>
 </div>
 
-{{if $.Data.Metrics}}<section class="pb-stack" aria-label="Metrics" data-metrics data-stack-name="{{$.Data.Stack}}" data-container-name="{{.Name}}">
+{{if and $.Data.Metrics $.Data.MetricsOff}}<section class="pb-stack" aria-label="Metrics">
+  <div class="pb-card pb-stack pb-stack--sm"><div class="pb-card__head"><h2 class="pb-card__title">Metrics</h2></div>
+    {{template "not.configured" "Metrics aren't configured."}}
+  </div>
+{{else if $.Data.Metrics}}<section class="pb-stack" aria-label="Metrics" data-metrics data-stack-name="{{$.Data.Stack}}" data-container-name="{{.Name}}">
   <div class="pb-card"><div class="pb-card__head"><h2 class="pb-card__title">Metrics</h2></div></div>
 {{template "metrics.body" (dict "Prefix" "metrics" "Charts" $.Data.Charts "Grafana" $.Data.GrafanaURL)}}  <script type="module" src="{{asset "js/metrics.js"}}"></script>
 </section>

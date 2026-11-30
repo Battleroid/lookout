@@ -15,10 +15,12 @@ import (
 )
 
 // StackTile is one headline number on the stack's overview. Text, when set,
-// is shown as is; otherwise the last point of Series is.
+// is shown as is; otherwise the last point of Series is. Note, when set, is a
+// fixed line under the value.
 type StackTile struct {
 	Label  string
 	Text   string
+	Note   string
 	Series readings.Series
 }
 

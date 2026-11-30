@@ -172,7 +172,7 @@ func TestFetchLimitClamp(t *testing.T) {
 	s := newSvc(l)
 	res, err := s.Fetch(context.Background(), Query{Stack: "shop", Limit: 3})
 	lines := res.Lines
-	if err != nil || len(lines) != 3 || lines[2].Line != "l30" || lines[0].Line != "l28" || l.lastLim != 3 || !res.Truncated {
+	if err != nil || len(lines) != 3 || lines[2].Line != "l30" || lines[0].Line != "l28" || l.lastLim != 3 || !res.Truncated || res.Limit != 3 {
 		t.Fatalf("%+v %v lim=%d truncated=%v", lines, err, l.lastLim, res.Truncated)
 	}
 	if _, err := s.Fetch(context.Background(), Query{Stack: "shop", Limit: -4}); err != nil || l.lastLim != 1 {
@@ -403,7 +403,7 @@ func (s *tooLargeLoki) QueryRange(ctx context.Context, q string, a, b time.Time,
 func TestFetchRetriesTooLarge(t *testing.T) {
 	l := &tooLargeLoki{}
 	res, err := New(l, nil).Fetch(context.Background(), Query{Stack: "shop", Limit: 1000})
-	if err != nil || len(res.Lines) != 1 || len(l.limits) != 2 || l.limits[1] != 250 {
+	if err != nil || len(res.Lines) != 1 || len(l.limits) != 2 || l.limits[1] != 250 || res.Limit != 250 {
 		t.Fatalf("%v %v %v", res.Lines, err, l.limits)
 	}
 	if res.Truncated { // 1 line under the reduced limit of 250: nothing is missing

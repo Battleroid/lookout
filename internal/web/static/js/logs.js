@@ -13,6 +13,14 @@ import { api } from './lib.js';
 const HIDDEN_CLOSE_MS = 60 * 1000; // a tail left unseen this long is closed
 const MAX_LINE_FILTER = 200; // runes; the API refuses a longer filter
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/; // the API refuses these in a filter
+const MAX_LINES = 1000; // what the explorer keeps (its data-max)
+// A tail without a cursor starts 10s back on the server, so Live switched on
+// longer than this after the last fetch refetches first.
+const TAIL_START_MS = 10 * 1000;
+// A tail batch up to this size is appended line by line, keeping the
+// explorer's matchers and toggles; the kit redraws every line on each append,
+// so a larger batch reseeds the explorer once instead.
+const APPEND_MAX = 25;
 
 const panel = document.getElementById('panel-logs');
 if (panel) init(panel);
@@ -36,9 +44,13 @@ function init(panel) {
   let started = false; // the first activation has happened
   let seq = 0; // the newest fetch; older answers are dropped
   let newest = 0n; // newest line time (ns) shown, so the tail adds no repeats
+  let ring = []; // the lines the explorer holds, newest last, at most MAX_LINES
+  let fetchedTo = 0; // the end (unix ms) of the last successful fetch; 0 for none
+  let lastGood = null; // {from, to} of the last range the API accepted
+  let resetSeq = 0; // the seq of the fetch that follows a bad-window reset; 0 for none
   let source = null; // the open EventSource
   let unseenTimer = 0;
-  let shown = ''; // what the Notice slot holds: "", "fetch" or "tail"
+  let shown = ''; // what the Notice slot holds: "", "fetch", "tail" or "catchup"
   // The server-side line filter: applied is the one the last successful fetch
   // used, and the one a range change keeps; sent is the newest fetch's, which
   // the tail uses; failed says that fetch failed, so Enter retries it.
@@ -46,8 +58,8 @@ function init(panel) {
   let sent = '';
   let failed = false;
 
-  function showNotice(kind, title, body) {
-    pbNoticeInto(slot, { status: 'warn', title, body });
+  function showNotice(kind, title, body, status = 'warn') {
+    pbNoticeInto(slot, { status, title, body });
     shown = kind;
   }
   function clearNotice(kind) {
@@ -57,9 +69,29 @@ function init(panel) {
     shown = '';
   }
 
-  // append adds tail lines one by one: the kit redraws on each.
+  // append adds tail lines to the ring and the explorer. The kit redraws all
+  // its lines on every pbAppend, so a batch over APPEND_MAX is shown with one
+  // reseed from the ring instead, which resets matchers and level toggles
+  // (as a refetch does) and says so when there were any. While the explorer
+  // is paused pbAppend only holds lines, with no redraw, and a reseed would
+  // lose the pause, so a paused explorer always takes them one by one.
   function append(lines) {
-    for (const l of lines) explorer.pbAppend({ t: l.t, labels: l.labels || {}, line: l.line });
+    const shaped = lines.map((l) => ({ t: l.t, labels: l.labels || {}, line: l.line }));
+    ring = ring.concat(shaped).slice(-MAX_LINES);
+    if (shaped.length <= APPEND_MAX || explorer.hasAttribute('data-paused')) {
+      for (const l of shaped) explorer.pbAppend({ ...l, labels: { ...l.labels } });
+      return;
+    }
+    const filtered = hasLabelFilters();
+    swap(ring);
+    if (filtered && (shown === '' || shown === 'catchup')) {
+      showNotice('catchup', '', 'Live view caught up; label filters were cleared.', 'info');
+    }
+  }
+
+  // hasLabelFilters says the explorer has a label matcher or a level turned off.
+  function hasLabelFilters() {
+    return explorer.querySelector('.pb-logx__m, [data-lv][aria-pressed="false"]') !== null;
   }
 
   function nsOf(l) {
@@ -75,11 +107,12 @@ function init(panel) {
   // and carries the line filter and its operator over. Matchers, level
   // toggles, open details, Pause and any held lines reset.
   function swap(lines) {
+    ring = lines.slice(-MAX_LINES);
     const fresh = pristine.cloneNode(true);
     for (const old of fresh.querySelectorAll('script[type="application/json"]')) old.remove();
     const seed = document.createElement('script');
     seed.type = 'application/json';
-    seed.textContent = JSON.stringify({ lines: lines.map((l) => ({ t: l.t, labels: l.labels || {}, line: l.line })) });
+    seed.textContent = JSON.stringify({ lines: ring.map((l) => ({ t: l.t, labels: l.labels || {}, line: l.line })) });
     fresh.append(seed);
     const text = explorer.querySelector('[data-logx-line]');
     const op = explorer.querySelector('[data-logx-op] input:checked');
@@ -133,21 +166,49 @@ function init(panel) {
     } catch (err) {
       if (mine !== seq) return;
       failed = true;
+      fetchedTo = 0;
+      if (err.code === 'bad_window' && mine !== resetSeq) {
+        // Back to the last range that worked: pbSet fires the one refetch,
+        // which is the next seq, and that restarts the tail.
+        const back = lastGood || { from: 'now-1h', to: 'now' };
+        const next = seq + 1;
+        if (range.pbSet(back.from, back.to) && seq === next) {
+          resetSeq = next;
+          return;
+        }
+      }
       swap([]); // the previous range's lines must not stay on screen
       newest = 0n; // nothing is shown, so the tail must not skip any line
       truncated.hidden = true;
-      showNotice('fetch', 'Logs unavailable', err.message);
+      if (err.code === 'bad_window') {
+        resetSeq = 0;
+        showNotice('fetch', 'Time range not available', 'That range is not allowed. Pick a range from 5 minutes to 30 days.');
+      } else if (err.code === 'busy') {
+        showNotice('fetch', 'Logs busy', 'Logs are busy. Try again in a moment.');
+      } else {
+        showNotice('fetch', 'Logs unavailable', err.message);
+      }
       if (live.checked) startTail();
       return;
     }
     if (mine !== seq) return;
     applied = filter;
     failed = false;
-    clearNotice('fetch');
+    fetchedTo = r.toMs;
+    lastGood = { from: r.from, to: r.to };
+    clearNotice('catchup');
+    if (mine === resetSeq) {
+      resetSeq = 0;
+      showNotice('fetch', 'Time range not available', 'That range is not allowed, so the last one was restored. Use a range from 5 minutes to 30 days.');
+    } else {
+      clearNotice('fetch');
+    }
     const lines = res.lines || [];
     newest = 0n;
     for (const l of lines) newest = nsOf(l) > newest ? nsOf(l) : newest;
     swap(lines);
+    const limit = Number.isInteger(res.limit) && res.limit > 0 ? res.limit : MAX_LINES;
+    truncated.textContent = `Showing the newest ${limit} lines. Narrow the time range to see older ones.`;
     truncated.hidden = !res.truncated;
     refreshLink();
     if (live.checked) startTail();
@@ -267,7 +328,15 @@ function init(panel) {
     if (started) load();
     else syncLive();
   });
-  live.addEventListener('change', () => (live.checked ? startTail() : stopTail()));
+  // goLive starts the tail, after a refetch when the last fetch ended longer
+  // ago than the tail looks back (or failed): otherwise the lines in between
+  // would be neither fetched nor tailed. The refetch resets the explorer's
+  // matchers and toggles, as a range change does.
+  function goLive() {
+    if (started && (!fetchedTo || Date.now() - fetchedTo > TAIL_START_MS)) load();
+    else startTail();
+  }
+  live.addEventListener('change', () => (live.checked ? goLive() : stopTail()));
   // Applying a line filter (Enter in the box, or another operator) refetches
   // when what the server should filter on has changed, or when the last fetch
   // failed. Leaving the box does not: a refetch resets the explorer's matchers
@@ -292,7 +361,7 @@ function init(panel) {
   document.addEventListener('visibilitychange', syncUnseen);
   window.addEventListener('pagehide', stopTail);
   window.addEventListener('pageshow', (e) => {
-    if (e.persisted && live.checked) startTail();
+    if (e.persisted && live.checked) goLive();
   });
   activate(); // the tab may already be open from the URL
 }

@@ -41,10 +41,14 @@ type Pages struct {
 	d     Deps
 	tail  tailOptions
 	tails *tailLimiter // per Pages, so each App counts its own tails
+	// fetches holds a token per logs fetch in flight, at most maxFetches.
+	fetches chan struct{}
 }
 
 // New builds the pages.
-func New(d Deps) *Pages { return &Pages{d: d, tail: defaultTailOptions(), tails: newTailLimiter()} }
+func New(d Deps) *Pages {
+	return &Pages{d: d, tail: defaultTailOptions(), tails: newTailLimiter(), fetches: make(chan struct{}, maxFetches)}
+}
 
 // loadingRefresh is how often the loading page reloads itself, in seconds.
 const loadingRefresh = 5
@@ -113,6 +117,7 @@ func (p *Pages) stack(w http.ResponseWriter, r *http.Request) {
 		StackPage: sp, Crumbs: stackCrumbs(name, ""), Down: downSources(snap, rd),
 		Logs: hasLogs, GrafanaBase: p.d.Grafana.Base(),
 		Metrics: hasLogs, Charts: stackChartSlots, Targets: p.targetRows(sp.Stack.Targets), TargetsDown: promDown(snap, rd),
+		MetricsOff: p.d.Readings == nil, LogsOff: p.d.Logs == nil,
 	}})
 }
 
@@ -128,9 +133,13 @@ func (p *Pages) targetRows(targets []inventory.MetricTarget) []TargetRow {
 }
 
 // errorRateTile is the stack's "Log errors / min" tile. It shows a dash when
-// Loki is not configured or does not answer.
+// Loki is not configured (saying so) or does not answer.
 func (p *Pages) errorRateTile(ctx context.Context, stack string) StackTile {
 	t := StackTile{Label: "Log errors / min", Text: "—"}
+	if p.d.Logs == nil {
+		t.Note = msgLogsOff
+		return t
+	}
 	if ser, err := p.d.Logs.ErrorRate(ctx, stack, time.Now()); err == nil {
 		t.Text, t.Series = "", ser
 	}
@@ -155,7 +164,7 @@ func (p *Pages) container(w http.ResponseWriter, r *http.Request) {
 	}
 	p.d.Render.Page(w, r, http.StatusOK, "pages/container", web.View{Title: cname, Path: r.URL.Path, Data: containerView{
 		ContainerPage: cp, GrafanaURL: p.dash(grafana.DashCadvisor, url.Values{"var-container": {cname}}), Crumbs: stackCrumbs(name, cname), Down: downSources(snap, rd),
-		Metrics: name != inventory.UnmanagedStack, Charts: containerChartSlots,
+		Metrics: name != inventory.UnmanagedStack, MetricsOff: p.d.Readings == nil, Charts: containerChartSlots,
 	}})
 }
 

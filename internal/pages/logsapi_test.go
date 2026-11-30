@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"html"
 	"io"
 	"log/slog"
 	"net/http"
@@ -23,6 +24,7 @@ import (
 	"github.com/Battleroid/lookout/internal/inventory"
 	"github.com/Battleroid/lookout/internal/logs"
 	"github.com/Battleroid/lookout/internal/pages"
+	"github.com/Battleroid/lookout/internal/sources/httpx"
 	"github.com/Battleroid/lookout/internal/sources/loki"
 	"github.com/Battleroid/lookout/internal/web"
 )
@@ -44,6 +46,11 @@ type fakeLoki struct {
 	matrixes atomic.Int32
 	rate     float64 // the newest error-rate point QueryMatrix returns
 	matErr   error
+	tooLarge int // QueryRange limits above this answer httpx.ErrTooLarge; 0: none do
+	// gate, when set, holds every QueryRange until it is closed; each call
+	// first reports on entered.
+	gate    chan struct{}
+	entered chan struct{}
 }
 
 func (f *fakeLoki) add(container string, at time.Time, line string) {
@@ -97,6 +104,16 @@ func (f *fakeLoki) end() time.Time {
 
 func (f *fakeLoki) QueryRange(_ context.Context, q string, _, end time.Time, limit int) (loki.QueryRangeResult, error) {
 	f.fetches.Add(1)
+	if f.gate != nil {
+		f.entered <- struct{}{}
+		<-f.gate
+	}
+	if f.tooLarge > 0 && limit > f.tooLarge {
+		f.mu.Lock()
+		f.lastQ, f.lastLim, f.lastEnd = q, limit, end
+		f.mu.Unlock()
+		return loki.QueryRangeResult{}, httpx.ErrTooLarge
+	}
 	return f.result(q, end, limit)
 }
 
@@ -177,7 +194,8 @@ func (c *fakeClock) waitArmed(t *testing.T) time.Duration {
 
 // sessionAuthn signs every request in as a reader whose session is the
 // X-Test-Session header ("s1" when absent). "none" is signed out and "mfa"
-// still has to set up two-factor sign-in.
+// still has to set up two-factor sign-in. The user is "u-" plus the session,
+// or the X-Test-User header when set, so one user can hold several sessions.
 type sessionAuthn struct{}
 
 func (sessionAuthn) Authenticate(r *http.Request) (*auth.Principal, error) {
@@ -188,7 +206,11 @@ func (sessionAuthn) Authenticate(r *http.Request) (*auth.Principal, error) {
 	case "none":
 		return nil, nil
 	}
-	return &auth.Principal{UserID: "u-" + sid, Username: "ann", Role: auth.RoleReader, SessionID: sid, MustEnrollMFA: sid == "mfa"}, nil
+	uid := "u-" + sid
+	if u := r.Header.Get("X-Test-User"); u != "" {
+		uid = u
+	}
+	return &auth.Principal{UserID: uid, Username: "ann", Role: auth.RoleReader, SessionID: sid, MustEnrollMFA: sid == "mfa"}, nil
 }
 
 func logsSnap() inventory.Snapshot {
@@ -289,9 +311,20 @@ func wantAPIError(t *testing.T, what string, rec *httptest.ResponseRecorder, sta
 
 type logsBody struct {
 	Lines     []logs.Line `json:"lines"`
-	LogQL     string      `json:"logql"`
-	Grafana   string      `json:"grafana"`
 	Truncated bool        `json:"truncated"`
+	Limit     int         `json:"limit"`
+}
+
+// wantKeys checks a logs body has exactly the keys lines, truncated and limit.
+func wantKeys(t *testing.T, body []byte) {
+	t.Helper()
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(body, &m); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := m["lines"]; len(m) != 3 || !ok || m["truncated"] == nil || m["limit"] == nil {
+		t.Errorf("body keys: %s", body)
+	}
 }
 
 func TestLogsAPI(t *testing.T) {
@@ -311,9 +344,10 @@ func TestLogsAPI(t *testing.T) {
 	if len(b.Lines) != 2 || b.Lines[0].Line != "first" || b.Lines[1].Line != "second" || b.Lines[1].Labels["container"] != "shop-web" {
 		t.Errorf("lines %+v", b.Lines)
 	}
-	if b.LogQL != `{compose_project="shop"}` || b.Truncated || !strings.HasPrefix(b.Grafana, "https://grafana.example.com/explore?") {
-		t.Errorf("body %+v", b)
+	if sent := first(e.loki.last()); sent != `{compose_project="shop"}` || b.Truncated || b.Limit != 1000 {
+		t.Errorf("body %+v, sent %q", b, sent)
 	}
+	wantKeys(t, rec.Body.Bytes())
 	if _, lim := e.loki.last(); lim != 1000 {
 		t.Errorf("limit %d", lim)
 	}
@@ -328,11 +362,8 @@ func TestLogsAPI(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &b); err != nil || rec.Code != 200 {
 		t.Fatalf("%d %s", rec.Code, rec.Body.String())
 	}
-	if want, sent := `{compose_project="shop",container=~"shop-api"} |= "err\"or"`, first(e.loki.last()); b.LogQL != want || sent != want {
-		t.Errorf("logql %q, sent %q", b.LogQL, sent)
-	}
-	if !strings.Contains(b.Grafana, strconv.FormatInt(from, 10)) || !strings.Contains(b.Grafana, strconv.FormatInt(to, 10)) {
-		t.Errorf("grafana range: %s", b.Grafana)
+	if want, sent := `{compose_project="shop",container=~"shop-api"} |= "err\"or"`, first(e.loki.last()); sent != want {
+		t.Errorf("sent %q, want %q", sent, want)
 	}
 
 	fetches := e.loki.fetches.Load()
@@ -377,6 +408,59 @@ func TestLogsAPI(t *testing.T) {
 	wantAPIError(t, "disabled", apiGet(newLogsEnv(t, false, nil).h, "/api/stacks/shop/logs", ""), 503, "logs_unavailable")
 }
 
+// At most 4 fetches run at once; the next gets 429 busy with a fixed
+// message, and nothing of it reaches Loki.
+func TestLogsFetchBusy(t *testing.T) {
+	e := newLogsEnv(t, true, nil)
+	e.loki.gate, e.loki.entered = make(chan struct{}), make(chan struct{}, 8)
+	var wg sync.WaitGroup
+	codes := make([]int, 4)
+	for i := range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			codes[i] = apiGet(e.h, "/api/stacks/shop/logs", "").Code
+		}()
+	}
+	for range 4 {
+		select {
+		case <-e.loki.entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("fetches did not reach Loki")
+		}
+	}
+	// Run the 5th apart: without a bound it would wait on the gate.
+	fifth := make(chan *httptest.ResponseRecorder, 1)
+	go func() { fifth <- apiGet(e.h, "/api/stacks/shop/logs", "") }()
+	var rec *httptest.ResponseRecorder
+	select {
+	case rec = <-fifth:
+	case <-time.After(2 * time.Second):
+		close(e.loki.gate)
+		wg.Wait()
+		t.Fatal("the 5th fetch waited for a slot instead of answering busy")
+	}
+	wantAPIError(t, "5th fetch", rec, http.StatusTooManyRequests, "busy")
+	if !strings.Contains(rec.Body.String(), "Logs are busy. Try again in a moment.") {
+		t.Errorf("busy message: %s", rec.Body.String())
+	}
+	if n := e.loki.fetches.Load(); n != 4 {
+		t.Errorf("%d fetches reached Loki, want 4", n)
+	}
+	close(e.loki.gate)
+	wg.Wait()
+	for i, c := range codes {
+		if c != 200 {
+			t.Errorf("fetch %d: %d", i, c)
+		}
+	}
+	// The slots are free again.
+	e.loki.gate = nil
+	if rec := apiGet(e.h, "/api/stacks/shop/logs", ""); rec.Code != 200 {
+		t.Errorf("after: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
 // A client clock running fast sends a to ahead of now; the window shifts back
 // to end now, with its span kept, so a 5 minute window is still accepted.
 func TestLogsAPIShiftedWindow(t *testing.T) {
@@ -402,8 +486,19 @@ func TestLogsTruncated(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &b); err != nil {
 		t.Fatal(err)
 	}
-	if len(b.Lines) != 1000 || !b.Truncated || b.Lines[999].Line != "l1000" || b.Grafana != "" {
-		t.Errorf("%d lines truncated=%v last=%q grafana=%q", len(b.Lines), b.Truncated, b.Lines[len(b.Lines)-1].Line, b.Grafana)
+	if len(b.Lines) != 1000 || !b.Truncated || b.Lines[999].Line != "l1000" || b.Limit != 1000 {
+		t.Errorf("%d lines truncated=%v last=%q limit=%d", len(b.Lines), b.Truncated, b.Lines[len(b.Lines)-1].Line, b.Limit)
+	}
+	// A page too large for the body cap is retried with a quarter of the
+	// limit, and the answer says which limit it used.
+	e.loki.tooLarge = 999
+	b = logsBody{}
+	rec = apiGet(e.h, "/api/stacks/shop/logs", "")
+	if err := json.Unmarshal(rec.Body.Bytes(), &b); err != nil || rec.Code != 200 {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+	if len(b.Lines) != 250 || !b.Truncated || b.Limit != 250 || b.Lines[249].Line != "l1000" {
+		t.Errorf("retry: %d lines truncated=%v limit=%d", len(b.Lines), b.Truncated, b.Limit)
 	}
 	// An empty result is an empty list, not null.
 	e = newLogsEnv(t, true, nil)
@@ -757,6 +852,55 @@ func TestTailLimits(t *testing.T) {
 	wantTooMany("full again", openTail(t, srv, path, "A", ""))
 }
 
+// One user signed in many times still holds at most 6 tails: 3 per session
+// would otherwise let one reader take every slot.
+func TestTailPerUserLimit(t *testing.T) {
+	e := newLogsEnv(t, true, nil)
+	srv := e.serve(t, nil)
+	const path = "/api/stacks/shop/logs/tail"
+	open := func(session, user string) *tail {
+		t.Helper()
+		ctx, cancel := context.WithCancel(context.Background())
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Test-Session", session)
+		req.Header.Set("X-Test-User", user)
+		resp, err := srv.Client().Do(req) //nolint:bodyclose // closed by tl.close, registered with t.Cleanup below
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		tl := &tail{resp: resp, cancel: cancel}
+		t.Cleanup(tl.close)
+		if resp.StatusCode == http.StatusOK {
+			tl.events = readEvents(resp.Body)
+		}
+		return tl
+	}
+	var held []*tail
+	for i := range 6 {
+		tl := open("U"+strconv.Itoa(i/3), "carol")
+		tl.start(t)
+		held = append(held, tl)
+	}
+	waitActive(t, e.p, 6)
+	tl := open("U2", "carol") // a third session, with no tail of its own yet
+	var b apiErr
+	if err := json.NewDecoder(tl.resp.Body).Decode(&b); tl.resp.StatusCode != http.StatusTooManyRequests || err != nil || b.Error.Code != "too_many_tails" {
+		t.Fatalf("7th for one user: %d %+v %v", tl.resp.StatusCode, b, err)
+	}
+	// Another user is not affected.
+	open("V0", "dave").start(t)
+	waitActive(t, e.p, 7)
+	// Closing one of carol's frees a slot for her.
+	held[0].close()
+	waitActive(t, e.p, 6)
+	open("U2", "carol").start(t)
+	waitActive(t, e.p, 7)
+}
+
 func TestTailLifetime(t *testing.T) {
 	e := newLogsEnv(t, true, nil)
 	e.p.SetTailTiming(time.Hour, 15*time.Second, 5*time.Minute, e.clk.Now, e.clk.After)
@@ -1014,5 +1158,35 @@ func TestStackErrorRateTile(t *testing.T) {
 	}
 	if got := value(newLogsEnv(t, false, nil)); got != "—" {
 		t.Errorf("unconfigured tile = %q", got)
+	}
+	// Only the unconfigured tile says why it has no value.
+	note := regexp.MustCompile(`(?s)Log errors / min</div>\s*<div class="pb-tile__value">[^<]*</div>\s*<div class="pb-tile__delta">([^<]*)</div>`)
+	if m := note.FindStringSubmatch(apiGet(newLogsEnv(t, false, nil).h, "/stacks/shop", "").Body.String()); m == nil || html.UnescapeString(m[1]) != "Logs aren't configured." {
+		t.Errorf("unconfigured tile note %q", m)
+	}
+	if note.MatchString(apiGet(d.h, "/stacks/shop", "").Body.String()) {
+		t.Errorf("a Loki outage reads as not configured")
+	}
+}
+
+// Without Loki the Logs tab says logs aren't configured, not that they are
+// unavailable, and loads no island.
+func TestLogsNotConfigured(t *testing.T) {
+	body := html.UnescapeString(apiGet(newLogsEnv(t, false, nil).h, "/stacks/shop", "").Body.String())
+	panel := regexp.MustCompile(`(?s)id="panel-logs".*?id="panel-`).FindString(body)
+	if panel == "" || !strings.Contains(body, `id="tab-logs"`) {
+		t.Fatal("no Logs tab")
+	}
+	if !strings.Contains(panel, "Logs aren't configured.") {
+		t.Errorf("Logs tab lacks the not-configured state")
+	}
+	for _, bad := range []string{"js/logs.js", "data-logx", "Logs unavailable", "data-logs-live"} {
+		if strings.Contains(panel, bad) {
+			t.Errorf("Logs tab has %q", bad)
+		}
+	}
+	// Configured, it has no such state.
+	if body := html.UnescapeString(apiGet(newLogsEnv(t, true, nil).h, "/stacks/shop", "").Body.String()); strings.Contains(body, "Logs aren't configured.") {
+		t.Errorf("configured page says logs aren't configured")
 	}
 }

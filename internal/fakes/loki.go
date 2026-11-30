@@ -42,12 +42,46 @@ var hostileLines = []func() string{
 const hostilePeriod = 5 * time.Minute
 
 // lokiStream is a synthetic stream: one entry every period, at offsets from
-// the unix epoch, so the same instant always yields the same line.
+// the unix epoch, so the same instant always yields the same line. count,
+// when above 0, ends it after that many entries (a burst).
 type lokiStream struct {
 	labels map[string]string
 	period time.Duration
 	offset time.Duration
+	count  int64
 	line   func(k int64) string
+}
+
+// burstPath is the fake's test-only switch for a burst of log lines: POST
+// with n=1..5000 to add n shop-api lines, one per millisecond, ending now,
+// and n=0 to remove every burst. The e2e suite uses it for a tail batch of
+// 500 lines. No real Loki has this path and Lookout never calls it.
+const burstPath = "/-/fake/burst"
+
+// burstMax is the most lines one burst may add.
+const burstMax = 5000
+
+type lokiBurst struct{ start, n int64 } // the first entry's ns and the count
+
+func (w *World) serveBurst(rw http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		rw.Header().Set("Allow", http.MethodPost)
+		rw.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	n, err := strconv.ParseInt(r.URL.Query().Get("n"), 10, 64)
+	if err != nil || n < 0 || n > burstMax {
+		rw.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	w.mu.Lock()
+	if n == 0 {
+		w.bursts = nil
+	} else {
+		w.bursts = append(w.bursts, lokiBurst{start: w.now().UnixNano() - (n-1)*int64(time.Millisecond), n: n})
+	}
+	w.mu.Unlock()
+	rw.WriteHeader(http.StatusNoContent)
 }
 
 // lokiStreams returns, per compose container, an info, warn, warning and
@@ -91,6 +125,13 @@ func (w *World) lokiStreams() []lokiStream {
 			})
 		}
 	}
+	for _, b := range w.bursts {
+		out = append(out, lokiStream{
+			labels: map[string]string{"compose_project": "shop", "container": "shop-api", "level": "info"},
+			period: time.Millisecond, offset: time.Duration(b.start), count: b.n,
+			line: func(k int64) string { return "shop-api: burst line " + strconv.FormatInt(k, 10) },
+		})
+	}
 	return out
 }
 
@@ -104,6 +145,9 @@ func (s lokiStream) ticks(start, end int64) (first, last int64) {
 	last = (end - o - 1) / p
 	if end-o-1 < 0 {
 		last = -1
+	}
+	if s.count > 0 {
+		last = min(last, s.count-1)
 	}
 	return first, last
 }
@@ -144,6 +188,7 @@ func lokiOK(rw http.ResponseWriter, data any) {
 
 func (w *World) lokiHandler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc(burstPath, w.serveBurst)
 	mux.HandleFunc("GET /loki/api/v1/query_range", func(rw http.ResponseWriter, r *http.Request) {
 		qv := r.URL.Query()
 		q := qv.Get("query")

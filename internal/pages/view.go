@@ -25,6 +25,10 @@ type stackView struct {
 	Targets []TargetRow
 	// TargetsDown says Prometheus is unreachable, so the targets are unknown.
 	TargetsDown bool
+	// MetricsOff and LogsOff say Prometheus or Loki is not configured: the
+	// tab then says so instead of loading its island.
+	MetricsOff bool
+	LogsOff    bool
 }
 
 // containerView is the container template's data: the page and its frame.
@@ -34,9 +38,12 @@ type containerView struct {
 	// Metrics is whether the page has a Metrics section: not for _unmanaged,
 	// whose metrics API answers 404.
 	Metrics bool
-	Charts  []ChartSlot
-	Crumbs  []Crumb
-	Down    []DownSource
+	// MetricsOff says Prometheus is not configured: the section says so
+	// instead of loading its island.
+	MetricsOff bool
+	Charts     []ChartSlot
+	Crumbs     []Crumb
+	Down       []DownSource
 }
 
 // stackCrumbs is the trail to a stack, or to one of its containers.

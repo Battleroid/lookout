@@ -96,6 +96,9 @@ type FetchResult struct {
 	// missing. It is judged against the limit actually queried, which is a
 	// quarter of the requested one after a too-large retry.
 	Truncated bool
+	// Limit is the limit actually queried: the requested one, or a quarter
+	// of it after a too-large retry.
+	Limit int
 }
 
 // Fetch returns the newest q.Limit lines (at most 1000) in [From, To],
@@ -122,7 +125,7 @@ func (s *Service) Fetch(ctx context.Context, q Query) (FetchResult, error) {
 	if len(lines) > limit {
 		lines = lines[len(lines)-limit:] // keep the newest
 	}
-	return FetchResult{Lines: lines, Truncated: len(lines) >= limit}, nil
+	return FetchResult{Lines: lines, Truncated: len(lines) >= limit, Limit: limit}, nil
 }
 
 // Since returns the oldest lines (at most 500) strictly after the cursor

@@ -149,7 +149,8 @@ function init(root) {
     c.fig.querySelector('.pb-eyebrow').textContent = `${c.title} · ${rangeLabel.textContent} · ${sc.unit}`;
 
     const more = Number.isFinite(data.more) ? data.more : 0;
-    c.more.textContent = more > 0 ? `+${more} more in Grafana` : '';
+    // "in Grafana" only where there is a Grafana link to follow.
+    c.more.textContent = more > 0 ? (c.link ? `+${more} more in Grafana` : `+${more} more`) : '';
     c.more.hidden = more <= 0;
     const href = grafanaHref(data.grafana);
     if (c.link) {

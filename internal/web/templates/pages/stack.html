@@ -21,7 +21,8 @@
 {{range $t := .Data.Tiles}}    <div class="pb-tile">
       <div class="pb-tile__label">{{.Label}}</div>
       <div class="pb-tile__value">{{if .Text}}{{.Text}}{{else}}{{num .Series}}{{end}}</div>
-      {{with $line := spark .Series 240 48}}<svg class="pb-tile__bg" viewBox="0 0 240 48" preserveAspectRatio="none" aria-hidden="true"><path class="pb-tile__area" d="{{sparkArea $t.Series 240 48}}"/><path d="{{$line}}"/></svg>{{end}}
+{{if .Note}}      <div class="pb-tile__delta">{{.Note}}</div>
+{{end}}      {{with $line := spark .Series 240 48}}<svg class="pb-tile__bg" viewBox="0 0 240 48" preserveAspectRatio="none" aria-hidden="true"><path class="pb-tile__area" d="{{sparkArea $t.Series 240 48}}"/><path d="{{$line}}"/></svg>{{end}}
     </div>
 {{end}}  </div>
 {{if .Data.Routes}}  <div class="pb-tablewrap">
@@ -79,7 +80,12 @@
   </div>
 {{end}}</div>
 
-{{if .Data.Logs}}<div class="pb-tabpanel pb-stack" role="tabpanel" id="panel-logs" aria-labelledby="tab-logs" data-logs data-stack-name="{{.Data.Stack.Name}}" data-grafana-base="{{.Data.GrafanaBase}}" hidden>
+{{if .Data.Logs}}{{if .Data.LogsOff}}<div class="pb-tabpanel pb-stack" role="tabpanel" id="panel-logs" aria-labelledby="tab-logs" hidden>
+  <div class="pb-card">
+    {{template "not.configured" "Logs aren't configured."}}
+  </div>
+</div>
+{{else}}<div class="pb-tabpanel pb-stack" role="tabpanel" id="panel-logs" aria-labelledby="tab-logs" data-logs data-stack-name="{{.Data.Stack.Name}}" data-grafana-base="{{.Data.GrafanaBase}}" hidden>
   <div class="pb-toolbar">
     <div class="pb-trange" data-trange data-from="now-1h" data-to="now">
       <div class="pb-btngroup">
@@ -124,11 +130,16 @@
 {{if .Data.GrafanaBase}}  <p hidden data-logs-grafana-wrap><a class="pb-link" data-logs-grafana target="_blank" rel="noopener noreferrer">Open in Grafana Explore</a></p>
 {{end}}  <script type="module" src="{{asset "js/logs.js"}}"></script>
 </div>
-{{end}}
-{{if .Data.Metrics}}<div class="pb-tabpanel pb-stack" role="tabpanel" id="panel-metrics" aria-labelledby="tab-metrics" data-metrics data-lazy data-stack-name="{{.Data.Stack.Name}}" hidden>
-{{template "metrics.body" (dict "Prefix" "metrics" "Charts" .Data.Charts "Grafana" .Data.GrafanaBase)}}  <div class="pb-card pb-stack pb-stack--sm">
+{{end}}{{end}}
+{{if .Data.Metrics}}{{if .Data.MetricsOff}}<div class="pb-tabpanel pb-stack" role="tabpanel" id="panel-metrics" aria-labelledby="tab-metrics" hidden>
+  <div class="pb-card">
+    {{template "not.configured" "Metrics aren't configured."}}
+  </div>
+{{else}}<div class="pb-tabpanel pb-stack" role="tabpanel" id="panel-metrics" aria-labelledby="tab-metrics" data-metrics data-lazy data-stack-name="{{.Data.Stack.Name}}" hidden>
+{{template "metrics.body" (dict "Prefix" "metrics" "Charts" .Data.Charts "Grafana" .Data.GrafanaBase)}}{{end}}  <div class="pb-card pb-stack pb-stack--sm">
     <div class="pb-card__head"><h2 class="pb-card__title">Targets</h2></div>
-{{if .Data.TargetsDown}}    <div class="pb-empty pb-empty--compact">
+{{if .Data.MetricsOff}}    {{template "not.configured" "Metrics aren't configured."}}
+{{else if .Data.TargetsDown}}    <div class="pb-empty pb-empty--compact">
       <h2 class="pb-empty__title">Targets unavailable</h2>
       <p class="pb-empty__body">Scrape targets are unavailable while Prometheus is down.</p>
     </div>
@@ -153,8 +164,8 @@
       <p class="pb-empty__body">Prometheus has no scrape targets for this stack.</p>
     </div>
 {{end}}  </div>
-  <script type="module" src="{{asset "js/metrics.js"}}"></script>
-</div>
+{{if not .Data.MetricsOff}}  <script type="module" src="{{asset "js/metrics.js"}}"></script>
+{{end}}</div>
 {{end}}
 <div class="pb-tabpanel pb-stack" role="tabpanel" id="panel-networks" aria-labelledby="tab-networks" hidden>
 {{range $n := .Data.Networks}}  <div class="pb-card pb-stack pb-stack--sm">

@@ -161,10 +161,11 @@ async function drawn(target: string, where: string) {
   }
 }
 
-// keepScrubbed keeps the page for the secrets scan without the Logs tab's line text: the explorer's lines and
+// keepScrubbed keeps the page for the secrets scan without the Logs tab's lines: the explorer's line list and
 // its data block. Log lines are shown as logged, by design (readers are trusted, and Lookout does not scrub
-// logs), and the fake plants a secret in one (internal/fakes/loki.go), so line text is the one thing the scan
-// must leave out. Labels, the LogQL and everything else on the page are still scanned.
+// logs), and the fake plants a secret in one (internal/fakes/loki.go), so the lines are what the scan must
+// leave out. The line list also holds each line's label tags and open label table, so those go with it; the
+// label browser, the common-labels row, the LogQL and everything else on the page are still scanned.
 async function keepScrubbed() {
   const html = await page.evaluate(() => {
     const doc = document.documentElement.cloneNode(true) as HTMLElement;
@@ -239,12 +240,18 @@ async function expectEmpty(scope: Locator, id: string, title: string) {
   await expect(card.locator('[data-metrics-more]'), `${id} shows no more note`).toBeHidden();
 }
 
-// promURL is the fake Prometheus's address, from the exports the fakes write to the shared volume.
-function promURL(): string {
+// fakeURL is a fake's address, from the exports the fakes write to the shared volume.
+function fakeURL(name: 'PROMETHEUS' | 'LOKI'): string {
   const env = readFileSync('/shared/env', 'utf8');
-  const m = env.match(/^export LOOKOUT_PROMETHEUS_URL=(\S+)$/m);
-  expect(m, 'the fakes export LOOKOUT_PROMETHEUS_URL').toBeTruthy();
+  const m = env.match(new RegExp(`^export LOOKOUT_${name}_URL=(\\S+)$`, 'm'));
+  expect(m, `the fakes export LOOKOUT_${name}_URL`).toBeTruthy();
   return m![1];
+}
+const promURL = () => fakeURL('PROMETHEUS');
+// lokiBurst adds n shop-api lines to the fake Loki, one per millisecond ending now; 0 removes every burst.
+async function lokiBurst(n: number) {
+  const res = await fetch(`${fakeURL('LOKI')}/-/fake/burst?n=${n}`, { method: 'POST' });
+  expect(res.status, 'the fake Loki takes the burst switch').toBe(204);
 }
 async function promOutage(down: boolean) {
   const res = await fetch(`${promURL()}/-/fake/outage?down=${down ? 1 : 0}`, { method: 'POST' });
@@ -253,8 +260,9 @@ async function promOutage(down: boolean) {
 
 test.afterAll(async () => {
   await context?.close();
-  // The outage case restores the fake Prometheus in its finally; this covers a body abandoned on a timeout.
+  // The outage and burst cases restore their fake in a finally; this covers a body abandoned on a timeout.
   await promOutage(false).catch(() => {});
+  await lokiBurst(0).catch(() => {});
 });
 
 test('totp matches the RFC 6238 SHA-1 vector', () => {
@@ -465,6 +473,108 @@ test('live tail adds new lines, and turning it off stops the tail', async () => 
   } finally {
     page.off('request', onReq);
   }
+});
+
+test('turning Live on long after the fetch refetches first, so no lines are skipped', async () => {
+  test.setTimeout(60_000);
+  const events: string[] = [];
+  const onReq = (r: { url(): string }) => {
+    const p = new URL(r.url()).pathname;
+    if (p === '/api/stacks/shop/logs/tail') events.push('tail');
+    else if (p === '/api/stacks/shop/logs') events.push('fetch');
+  };
+  const onRes = (r: { url(): string }) => { if (new URL(r.url()).pathname === '/api/stacks/shop/logs') events.push('fetched'); };
+  const initial = logsResponse('shop');
+  await fresh('/stacks/shop#panel-logs');
+  expect((await initial).status()).toBe(200);
+  const panel = page.locator('#panel-logs');
+  await expect(panel.locator('.pb-log__body .pb-log__line').first()).toBeVisible();
+  const live = panel.getByRole('switch', { name: 'Live' });
+  page.on('request', onReq);
+  page.on('response', onRes);
+  try {
+    // A tail starts 10s back, so lines between the fetch and then would be skipped without a refetch.
+    await page.waitForTimeout(11_000);
+    const refetched = logsResponse('shop');
+    await live.check();
+    expect((await refetched).status(), 'Live refetches the range').toBe(200);
+    await expect.poll(() => events.includes('tail'), { message: 'a tail opens' }).toBe(true);
+    expect(events.indexOf('fetched'), `the tail opens after the refetch: ${events}`).toBeGreaterThanOrEqual(0);
+    expect(events.indexOf('fetched'), `the tail opens after the refetch: ${events}`).toBeLessThan(events.indexOf('tail'));
+    await live.uncheck();
+  } finally {
+    page.off('request', onReq);
+    page.off('response', onRes);
+  }
+});
+
+test('a 500-line tail batch lands in one redraw and the page stays responsive', async () => {
+  test.setTimeout(90_000);
+  const tails: string[] = [];
+  const onReq = (r: { url(): string }) => { if (new URL(r.url()).pathname.endsWith('/logs/tail')) tails.push(r.url()); };
+  page.on('request', onReq);
+  try {
+    const initial = logsResponse('shop');
+    await fresh('/stacks/shop#panel-logs');
+    expect((await initial).status()).toBe(200);
+    const panel = page.locator('#panel-logs');
+    await expect(panel.locator('.pb-log__body .pb-log__line').first()).toBeVisible();
+    // A label matcher: the catch-up redraw clears it, and says so.
+    const add = panel.locator('.pb-logx__add');
+    await add.fill('container="shop-api"');
+    await add.press('Enter');
+    await expect(panel.locator('.pb-logx__m')).toHaveCount(1);
+    await panel.getByRole('switch', { name: 'Live' }).check();
+    await expect.poll(() => tails.length, { message: 'a tail opens' }).toBeGreaterThan(0);
+    await page.evaluate(() => {
+      const w = window as unknown as { longest: number };
+      w.longest = 0;
+      new PerformanceObserver((l) => { for (const e of l.getEntries()) w.longest = Math.max(w.longest, e.duration); }).observe({ type: 'longtask' });
+    });
+    // 600 lines in 600ms: the next poll returns its cap of 500 at once.
+    await lokiBurst(600);
+    const burst = panel.locator('.pb-log__body .pb-log__line', { hasText: 'burst line' });
+    await expect.poll(() => burst.count(), { message: 'the burst is shown', timeout: 30_000 }).toBeGreaterThanOrEqual(500);
+    await expect(panel.locator('[data-logs-notice]')).toContainText('Live view caught up; label filters were cleared.');
+    await expect(panel.locator('.pb-logx__m'), 'the matcher was cleared').toHaveCount(0);
+    const tab = page.getByRole('tab', { name: /^Containers/ });
+    const t0 = Date.now();
+    await tab.click({ timeout: 2_000 });
+    await expect(tab).toHaveAttribute('aria-selected', 'true', { timeout: 2_000 });
+    expect(Date.now() - t0, 'a tab click answers within 2s').toBeLessThan(2_000);
+    const longest = await page.evaluate(() => (window as unknown as { longest: number }).longest);
+    test.info().annotations.push({ type: 'longest task (ms)', description: String(Math.round(longest)) });
+    console.log(`burst: longest task ${Math.round(longest)}ms`);
+    expect(longest, 'no task blocked the page for 2s').toBeLessThan(2_000);
+  } finally {
+    page.off('request', onReq);
+    await lokiBurst(0);
+  }
+});
+
+test('a refused logs range goes back to the last good one, with a notice', async () => {
+  const initial = logsResponse('shop');
+  await fresh('/stacks/shop#panel-logs');
+  expect((await initial).status()).toBe(200);
+  const panel = page.locator('#panel-logs');
+  const lines = panel.locator('.pb-log__body .pb-log__line');
+  await expect(lines.first()).toBeVisible();
+  const path = (r: Response) => new URL(r.url()).pathname === '/api/stacks/shop/logs';
+  const refused = page.waitForResponse((r) => path(r) && r.status() === 400);
+  const restored = page.waitForResponse((r) => {
+    if (!path(r) || r.status() !== 200) return false;
+    const w = windowOf(r.url());
+    return Math.abs(w.to - w.from - 60 * 60_000) < 2_000;
+  });
+  await setRange(panel, 'now-60d', 'now');
+  const bad = await refused;
+  expect((await bad.json()).error.code).toBe('bad_window');
+  const notice = panel.locator('[data-logs-notice]');
+  await expect(notice).toContainText('Time range not available');
+  await restored;
+  await expect(notice).not.toContainText('Logs unavailable');
+  await expect(lines.first(), 'the restored range shows its lines').toBeVisible();
+  await expect(panel.locator('.pb-trange__label')).toHaveText('Last 1 hour');
 });
 
 test('hostile log lines and labels render as text', async () => {
@@ -768,7 +878,7 @@ test('no planted secret reaches any page', async () => {
     expect(api.ok(), path).toBe(true);
     let text = await api.text();
     if (path.endsWith('/logs')) {
-      // As on the page, line text is left out (see keepScrubbed); labels, the LogQL and the link are kept.
+      // As on the page, line text is left out (see keepScrubbed); labels are kept.
       expect(text, 'the planted log line comes back as logged').toContain('hunter2');
       const body = JSON.parse(text);
       for (const l of body.lines) l.line = '';
