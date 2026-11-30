@@ -579,3 +579,21 @@ func TestRecoveredPanicLogsGroup(t *testing.T) {
 		}
 	}
 }
+
+func TestReadingsUnreachable(t *testing.T) {
+	all := []string{hostProblem, poolProblem, datasetProblem, smartProblem, containerProblem, routeProblem}
+	for _, tc := range []struct {
+		r    Readings
+		want bool
+	}{
+		{Readings{}, false},
+		{Readings{Disabled: true, Problems: []string{allProblem}}, false},
+		{Readings{Problems: []string{allProblem}}, true},
+		{Readings{Problems: all}, true},
+		{Readings{Problems: all[1:]}, false}, // the host group answered
+	} {
+		if got := tc.r.Unreachable(); got != tc.want {
+			t.Errorf("%+v: %v, want %v", tc.r, got, tc.want)
+		}
+	}
+}

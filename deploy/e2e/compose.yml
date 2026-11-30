@@ -11,7 +11,8 @@
 #   so the __Host- cookies and WebAuthn work over plain http, and config allows http only
 #   for a loopback host.
 # - The fakes hand lookout their socket, manifests, Caddyfile and the LOOKOUT_* exports
-#   (with the ports they picked) through the shared volume.
+#   (with the ports they picked) through the shared volume. The e2e service
+#   reads the same exports to reach the fake Prometheus's outage switch.
 name: lookout-e2e
 
 services:
@@ -23,6 +24,9 @@ services:
     networks: [isolated]
     volumes:
       - shared:/shared
+    environment:
+      # The crowd stack (more containers than a chart shows, and a hostile route host).
+      LOOKOUT_FAKES_CROWD: "1"
 
   lookout:
     image: ${IMAGE:-lookout:dev}
@@ -43,6 +47,8 @@ services:
       LOOKOUT_DATA_DIR: /data
       LOOKOUT_LAN_ONLY_SUFFIXES: lan.example.com
       LOOKOUT_LOG_LEVEL: warn
+      # Links only: nothing in the isolated network answers there.
+      LOOKOUT_GRAFANA_URL: https://grafana.example.com
 
   e2e:
     image: mcr.microsoft.com/playwright:v1.65.1-noble
@@ -54,6 +60,9 @@ services:
     working_dir: /e2e
     volumes:
       - ../../test/e2e:/e2e
+      # Read-only, for the fakes' ports in /shared/env: the suite switches the
+      # fake Prometheus off and on (POST /-/fake/outage) for its outage case.
+      - shared:/shared:ro
     environment:
       HOME: /tmp
       NPM_CONFIG_UPDATE_NOTIFIER: "false"

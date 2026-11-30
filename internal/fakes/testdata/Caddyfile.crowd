@@ -1,0 +1,26 @@
+
+# ---- crowd.example.com (crowd stack, e2e only)
+crowd.example.com, *.crowd.example.com {
+	tls {
+		dns cloudflare {env.DNS_TOKEN}
+	}
+
+	# crowd: crowd.example.com -> crowd-web:8080
+	@crowd {
+		host crowd.example.com
+	}
+	handle @crowd {
+		route {
+			reverse_proxy crowd-web:8080
+		}
+	}
+	# crowd: <img>.crowd.example.com -> crowd-api:9000
+	@crowd_hostile {
+		host <img>.crowd.example.com
+	}
+	handle @crowd_hostile {
+		route {
+			reverse_proxy crowd-api:9000
+		}
+	}
+}

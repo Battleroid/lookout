@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Battleroid/lookout/internal/auth"
+	"github.com/Battleroid/lookout/internal/grafana"
 	"github.com/Battleroid/lookout/internal/inventory"
 	"github.com/Battleroid/lookout/internal/pages"
 	"github.com/Battleroid/lookout/internal/web"
@@ -24,6 +25,11 @@ type authn struct{ p *auth.Principal }
 func (a authn) Authenticate(*http.Request) (*auth.Principal, error) { return a.p, nil }
 
 func newRouter(t *testing.T, snap inventory.Snapshot, signedIn bool) *web.Router {
+	t.Helper()
+	return newRouterGrafana(t, snap, signedIn, nil)
+}
+
+func newRouterGrafana(t *testing.T, snap inventory.Snapshot, signedIn bool, links *grafana.Links) *web.Router {
 	t.Helper()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	assets, err := web.NewAssets()
@@ -42,7 +48,7 @@ func newRouter(t *testing.T, snap inventory.Snapshot, signedIn bool) *web.Router
 		p = &auth.Principal{Username: "ann", Role: auth.RoleReader, SessionID: "s1"}
 	}
 	rt.SetAuthenticator(authn{p: p})
-	pages.New(pages.Deps{Render: rd, Errors: errs, Inv: snapInv{snap}}).Register(rt)
+	pages.New(pages.Deps{Render: rd, Errors: errs, Inv: snapInv{snap}, Grafana: links}).Register(rt)
 	return rt
 }
 
@@ -69,7 +75,9 @@ func TestLoadingPage(t *testing.T) {
 
 func TestPagesRoutesDeclareReader(t *testing.T) {
 	rt := newRouter(t, inventory.Snapshot{}, false)
-	want := map[string]bool{"GET /{$}": true, "GET /stacks/{name}": true, "GET /stacks/{name}/c/{container}": true}
+	want := map[string]bool{"GET /{$}": true, "GET /stacks/{name}": true, "GET /stacks/{name}/c/{container}": true,
+		"GET /api/stacks/{name}/logs": true, "GET /api/stacks/{name}/logs/tail": true,
+		"GET /api/stacks/{name}/metrics": true, "GET /api/stacks/{name}/c/{container}/metrics": true}
 	for _, r := range rt.Routes() {
 		if want[r.Pattern] {
 			delete(want, r.Pattern)

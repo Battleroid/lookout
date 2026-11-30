@@ -3,11 +3,18 @@
 package pages
 
 import (
+	"context"
+	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
+	"time"
 
+	"github.com/Battleroid/lookout/internal/grafana"
 	"github.com/Battleroid/lookout/internal/inventory"
+	"github.com/Battleroid/lookout/internal/logs"
 	"github.com/Battleroid/lookout/internal/readings"
+	"github.com/Battleroid/lookout/internal/sources/httpx"
 	"github.com/Battleroid/lookout/internal/web"
 )
 
@@ -22,13 +29,26 @@ type Deps struct {
 	Errors   *web.ErrorPages
 	Inv      InventoryReader
 	Readings *readings.Reader // nil when Prometheus is not configured
+	Grafana  *grafana.Links   // nil when Grafana is not configured; links are then ""
+	Logs     *logs.Service    // nil when Loki is not configured
+	// Shutdown is done when the server starts shutting down; open log tails
+	// then end. nil: they end only with their request.
+	Shutdown context.Context
 }
 
 // Pages serves the pages.
-type Pages struct{ d Deps }
+type Pages struct {
+	d     Deps
+	tail  tailOptions
+	tails *tailLimiter // per Pages, so each App counts its own tails
+	// fetches holds a token per logs fetch in flight, at most maxFetches.
+	fetches chan struct{}
+}
 
 // New builds the pages.
-func New(d Deps) *Pages { return &Pages{d: d} }
+func New(d Deps) *Pages {
+	return &Pages{d: d, tail: defaultTailOptions(), tails: newTailLimiter(), fetches: make(chan struct{}, maxFetches)}
+}
 
 // loadingRefresh is how often the loading page reloads itself, in seconds.
 const loadingRefresh = 5
@@ -36,8 +56,12 @@ const loadingRefresh = 5
 // containerNameRE bounds a requested container name.
 var containerNameRE = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,254}$`)
 
-// Register adds the pages' routes, all for signed-in readers.
+// Register adds the pages' routes and the logs and metrics APIs, all for signed-in readers.
 func (p *Pages) Register(r *web.Router) {
+	r.Handle(web.Route{Pattern: "GET /api/stacks/{name}/logs", Access: web.AccessReader, Handler: http.HandlerFunc(p.logsFetch)})
+	r.Handle(web.Route{Pattern: "GET /api/stacks/{name}/logs/tail", Access: web.AccessReader, Handler: http.HandlerFunc(p.logsTail)})
+	r.Handle(web.Route{Pattern: "GET /api/stacks/{name}/metrics", Access: web.AccessReader, Handler: http.HandlerFunc(p.metricsStackFetch)})
+	r.Handle(web.Route{Pattern: "GET /api/stacks/{name}/c/{container}/metrics", Access: web.AccessReader, Handler: http.HandlerFunc(p.metricsContainerFetch)})
 	r.Handle(web.Route{Pattern: "GET /{$}", Access: web.AccessReader, Handler: http.HandlerFunc(p.host)})
 	r.Handle(web.Route{Pattern: "GET /stacks/{name}", Access: web.AccessReader, Handler: http.HandlerFunc(p.stack)})
 	r.Handle(web.Route{Pattern: "GET /stacks/{name}/c/{container}", Access: web.AccessReader, Handler: http.HandlerFunc(p.container)})
@@ -59,7 +83,9 @@ func (p *Pages) host(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	p.d.Render.Page(w, r, http.StatusOK, "pages/host", web.View{Path: r.URL.Path, Data: HostView(snap, p.d.Readings.Read(r.Context()))})
+	hp := HostView(snap, p.d.Readings.Read(r.Context()))
+	hp.NodeURL, hp.SmartURL = p.dash(grafana.DashNode, nil), p.dash(grafana.DashSmart, nil)
+	p.d.Render.Page(w, r, http.StatusOK, "pages/host", web.View{Path: r.URL.Path, Data: hp})
 }
 
 func (p *Pages) stack(w http.ResponseWriter, r *http.Request) {
@@ -78,9 +104,46 @@ func (p *Pages) stack(w http.ResponseWriter, r *http.Request) {
 		p.d.Errors.NotFound(w, r)
 		return
 	}
+	for i := range sp.Routes {
+		if sp.Routes[i].Host != "" {
+			sp.Routes[i].ProbeURL = p.dash(grafana.DashBlackbox, url.Values{"var-target": {"https://" + sp.Routes[i].Host + "/"}})
+		}
+	}
+	hasLogs := name != inventory.UnmanagedStack
+	if hasLogs {
+		sp.Tiles = append(sp.Tiles, p.errorRateTile(r.Context(), name))
+	}
 	p.d.Render.Page(w, r, http.StatusOK, "pages/stack", web.View{Title: name, Path: r.URL.Path, Data: stackView{
 		StackPage: sp, Crumbs: stackCrumbs(name, ""), Down: downSources(snap, rd),
+		Logs: hasLogs, GrafanaBase: p.d.Grafana.Base(),
+		Metrics: hasLogs, Charts: stackChartSlots, Targets: p.targetRows(sp.Stack.Targets), TargetsDown: promDown(snap, rd),
+		MetricsOff: p.d.Readings == nil, LogsOff: p.d.Logs == nil,
 	}})
+}
+
+// targetRows adds each target's Explore link: its up series over the last hour.
+func (p *Pages) targetRows(targets []inventory.MetricTarget) []TargetRow {
+	now := time.Now()
+	rows := make([]TargetRow, len(targets))
+	for i, t := range targets {
+		expr := fmt.Sprintf("up{job=%s,instance=%s}", httpx.QuoteLabel(t.Job), httpx.QuoteLabel(t.Instance))
+		rows[i] = TargetRow{MetricTarget: t, Explore: p.d.Grafana.ExplorePrometheus(expr, now.Add(-time.Hour), now)}
+	}
+	return rows
+}
+
+// errorRateTile is the stack's "Log errors / min" tile. It shows a dash when
+// Loki is not configured (saying so) or does not answer.
+func (p *Pages) errorRateTile(ctx context.Context, stack string) StackTile {
+	t := StackTile{Label: "Log errors / min", Text: "—"}
+	if p.d.Logs == nil {
+		t.Note = msgLogsOff
+		return t
+	}
+	if ser, err := p.d.Logs.ErrorRate(ctx, stack, time.Now()); err == nil {
+		t.Text, t.Series = "", ser
+	}
+	return t
 }
 
 func (p *Pages) container(w http.ResponseWriter, r *http.Request) {
@@ -100,11 +163,18 @@ func (p *Pages) container(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.d.Render.Page(w, r, http.StatusOK, "pages/container", web.View{Title: cname, Path: r.URL.Path, Data: containerView{
-		ContainerPage: cp, Crumbs: stackCrumbs(name, cname), Down: downSources(snap, rd),
+		ContainerPage: cp, GrafanaURL: p.dash(grafana.DashCadvisor, url.Values{"var-container": {cname}}), Crumbs: stackCrumbs(name, cname), Down: downSources(snap, rd),
+		Metrics: name != inventory.UnmanagedStack, MetricsOff: p.d.Readings == nil, Charts: containerChartSlots,
 	}})
 }
 
 // validStack accepts a compose stack name or the _unmanaged pseudo-stack.
 func validStack(name string) bool {
 	return name == inventory.UnmanagedStack || inventory.ValidStackName(name)
+}
+
+// dash is the Grafana dashboard link for the last hour, or "" without Grafana.
+func (p *Pages) dash(uid string, vars url.Values) string {
+	now := time.Now()
+	return p.d.Grafana.Dashboard(uid, vars, now.Add(-time.Hour), now)
 }

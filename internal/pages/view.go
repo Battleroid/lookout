@@ -13,13 +13,37 @@ type stackView struct {
 	StackPage
 	Crumbs []Crumb
 	Down   []DownSource
+	// Logs is whether the page has a Logs tab: every stack but _unmanaged.
+	Logs bool
+	// GrafanaBase is the Grafana base URL for the logs island, "" without Grafana.
+	GrafanaBase string
+	// Metrics is whether the page has a Metrics tab: every stack but _unmanaged.
+	Metrics bool
+	// Charts are the figures of the Metrics tab, one per chart the API can return.
+	Charts []ChartSlot
+	// Targets are the stack's scrape targets, each with its Explore link.
+	Targets []TargetRow
+	// TargetsDown says Prometheus is unreachable, so the targets are unknown.
+	TargetsDown bool
+	// MetricsOff and LogsOff say Prometheus or Loki is not configured: the
+	// tab then says so instead of loading its island.
+	MetricsOff bool
+	LogsOff    bool
 }
 
 // containerView is the container template's data: the page and its frame.
 type containerView struct {
 	ContainerPage
-	Crumbs []Crumb
-	Down   []DownSource
+	GrafanaURL string // Grafana cadvisor dashboard for the container, "" without Grafana
+	// Metrics is whether the page has a Metrics section: not for _unmanaged,
+	// whose metrics API answers 404.
+	Metrics bool
+	// MetricsOff says Prometheus is not configured: the section says so
+	// instead of loading its island.
+	MetricsOff bool
+	Charts     []ChartSlot
+	Crumbs     []Crumb
+	Down       []DownSource
 }
 
 // stackCrumbs is the trail to a stack, or to one of its containers.
@@ -53,4 +77,38 @@ func downSources(snap inventory.Snapshot, r readings.Readings) []DownSource {
 		out = append(out, DownSource{SourceStatus: st, Stale: st.Name == inventory.NameDocker})
 	}
 	return out
+}
+
+// promDown reports whether Prometheus is unreachable: the inventory's
+// Prometheus source is down, or it answered none of the readings.
+func promDown(snap inventory.Snapshot, r readings.Readings) bool {
+	for _, st := range snap.Sources {
+		if st.Name == inventory.NamePrometheus && st.State == inventory.StateDown {
+			return true
+		}
+	}
+	return r.Unreachable()
+}
+
+// ChartSlot is one chart's figure as the page renders it before any data
+// arrives. ID is the chart ID the metrics API answers with.
+type ChartSlot struct{ ID, Title, Unit string }
+
+// stackChartSlots and containerChartSlots mirror the chart IDs of
+// readings.StackCharts and readings.ContainerCharts. A chart the API leaves
+// out shows its empty state.
+var (
+	containerChartSlots = []ChartSlot{
+		{"cpu", "CPU", "cores"}, {"memory", "Memory", "bytes"},
+		{"network", "Network", "bytes/s"}, {"blockio", "Block I/O", "bytes/s"},
+	}
+	stackChartSlots = append(append([]ChartSlot(nil), containerChartSlots...),
+		ChartSlot{"requests", "Requests", "req/s"}, ChartSlot{"status", "Status codes", "req/s"})
+)
+
+// TargetRow is one scrape target of the stack. Explore is the Grafana Explore
+// link for its up series, "" without Grafana.
+type TargetRow struct {
+	inventory.MetricTarget
+	Explore string
 }

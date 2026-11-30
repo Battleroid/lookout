@@ -2,7 +2,8 @@
   {{template "crumbs" .Data.Crumbs}}
   <h1 class="pb-pagehead__title">{{.Data.Row.Name}}</h1>
   <p class="pb-pagehead__meta">{{template "state.badge" .Data.Row.Container}}</p>
-</header>
+{{if .Data.GrafanaURL}}  <div class="pb-pagehead__actions"><a class="pb-link" href="{{.Data.GrafanaURL}}" target="_blank" rel="noopener noreferrer">Open in Grafana</a></div>
+{{end}}</header>
 {{template "sources.notice" .Data.Down}}
 {{range .Data.Notices}}{{template "notice" .}}
 {{end}}
@@ -29,7 +30,16 @@
   </dl>
 </div>
 
-<div class="pb-card pb-stack pb-stack--sm">
+{{if and $.Data.Metrics $.Data.MetricsOff}}<section class="pb-stack" aria-label="Metrics">
+  <div class="pb-card pb-stack pb-stack--sm"><div class="pb-card__head"><h2 class="pb-card__title">Metrics</h2></div>
+    {{template "not.configured" "Metrics aren't configured."}}
+  </div>
+{{else if $.Data.Metrics}}<section class="pb-stack" aria-label="Metrics" data-metrics data-stack-name="{{$.Data.Stack}}" data-container-name="{{.Name}}">
+  <div class="pb-card"><div class="pb-card__head"><h2 class="pb-card__title">Metrics</h2></div></div>
+{{template "metrics.body" (dict "Prefix" "metrics" "Charts" $.Data.Charts "Grafana" $.Data.GrafanaURL)}}  <script type="module" src="{{asset "js/metrics.js"}}"></script>
+</section>
+
+{{end}}<div class="pb-card pb-stack pb-stack--sm">
   <div class="pb-card__head"><h2 class="pb-card__title">Ports</h2></div>
 {{if .Ports}}  <div class="pb-tablewrap">
     <div class="pb-tablescroll" data-stack>

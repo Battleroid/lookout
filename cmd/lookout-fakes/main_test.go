@@ -36,7 +36,7 @@ func TestRunServesAndStopsCleanly(t *testing.T) {
 	defer cancel()
 	out := &syncBuf{}
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, out) }()
+	go func() { done <- run(ctx, out, false) }()
 
 	env := map[string]string{}
 	deadline := time.Now().Add(5 * time.Second)

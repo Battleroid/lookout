@@ -80,6 +80,9 @@ func serve(ctx context.Context, getenv func(string) string, stderr io.Writer, re
 	}
 
 	servers := []*http.Server{newServer(a.Handler()), newServer(a.InternalHandler())}
+	// Shutdown waits for active connections; open log tails end at once
+	// instead of holding it to its deadline.
+	servers[0].RegisterOnShutdown(a.StopStreams)
 	lns := []net.Listener{appLn, intLn}
 
 	errc := make(chan error, len(servers))

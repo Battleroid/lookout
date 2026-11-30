@@ -25,6 +25,7 @@ var knownMetrics = map[string]bool{
 	"zfs_newest_snapshot_timestamp_seconds": true,
 	"zpool_size_bytes":                      true, "zpool_allocated_bytes": true, "zpool_free_bytes": true, "zpool_healthy": true,
 	"container_memory_working_set_bytes": true, "container_cpu_usage_seconds_total": true, "container_network_receive_bytes_total": true,
+	"container_network_transmit_bytes_total": true, "container_fs_reads_bytes_total": true, "container_fs_writes_bytes_total": true,
 	"caddy_http_requests_total": true, "caddy_http_request_duration_seconds_count": true,
 	"probe_success": true, "probe_duration_seconds": true, "up": true,
 	"node_cpu_seconds_total": true, "node_memory_MemAvailable_bytes": true, "node_memory_MemTotal_bytes": true, "node_load1": true,
@@ -76,6 +77,15 @@ func (w *World) datasets() []string {
 }
 
 const gib = 1 << 30
+
+// hostileHost is a crowd route host (CrowdCaddyfile) whose Caddy host label
+// would create an element if a page ever rendered it as HTML. A route comment
+// cannot hold spaces or slashes, so it is a bare tag with no attributes.
+const hostileHost = "<img>.crowd.example.com"
+
+// promRetention is how much history the fake keeps: range queries get no
+// points older than this, like a real Prometheus past its retention.
+const promRetention = 15 * 24 * time.Hour
 
 // series returns every series the world holds for metric, stale ones included.
 // w.mu must be held.
@@ -147,7 +157,8 @@ func (w *World) series(metric string) []sample {
 				add(1, stale, "pool", p, "health", "ONLINE")
 			}
 		}
-	case "container_memory_working_set_bytes", "container_cpu_usage_seconds_total", "container_network_receive_bytes_total":
+	case "container_memory_working_set_bytes", "container_cpu_usage_seconds_total", "container_network_receive_bytes_total",
+		"container_network_transmit_bytes_total", "container_fs_reads_bytes_total", "container_fs_writes_bytes_total":
 		for _, c := range w.containers {
 			if !c.running() {
 				continue
@@ -160,12 +171,25 @@ func (w *World) series(metric string) []sample {
 				"container_memory_working_set_bytes":    float64(c.n * 100 << 20),
 				"container_cpu_usage_seconds_total":     float64(1000 + c.n*10),
 				"container_network_receive_bytes_total": float64(c.n * 1 << 20),
+				// Rates, not counters: the fake does not evaluate rate().
+				"container_network_transmit_bytes_total": float64(c.n * 512 << 10),
+				"container_fs_reads_bytes_total":         float64(c.n * 64 << 10),
+				"container_fs_writes_bytes_total":        float64(c.n * 128 << 10),
 			}[metric]
 			add(v, false, kv...)
 		}
 	case "caddy_http_requests_total", "caddy_http_request_duration_seconds_count":
-		for i, h := range []string{"shop.example.com", "api.example.com", "wiki.example.com", "admin.example.com"} {
+		hosts := []string{"shop.example.com", "api.example.com", "wiki.example.com", "admin.example.com"}
+		if w.find("crowd-web") != nil { // AddCrowd's routes
+			hosts = append(hosts, "crowd.example.com", hostileHost)
+		}
+		for i, h := range hosts {
+			if metric == "caddy_http_requests_total" { // no code label, as on the real host
+				add(float64(1000*(i+1)), false, "host", h, "handler", "reverse_proxy")
+				continue
+			}
 			add(float64(1000*(i+1)), false, "host", h, "code", "200", "handler", "reverse_proxy")
+			add(float64(10*(i+1)), false, "host", h, "code", "404", "handler", "reverse_proxy")
 		}
 	case "probe_success", "probe_duration_seconds":
 		for _, p := range []struct{ host, backend string }{
@@ -312,6 +336,7 @@ func (w *World) promHandler() http.Handler {
 		}
 		result := []map[string]any{}
 		w.mu.Lock()
+		oldest := float64(w.now().Add(-promRetention).Unix())
 		for _, s := range w.answer(qv.Get("query")) {
 			last := end
 			if s.stale {
@@ -319,9 +344,13 @@ func (w *World) promHandler() http.Handler {
 			}
 			var pts [][]any
 			for t := start; t <= last; t += step {
-				pts = append(pts, []any{t, fnum(s.value)})
+				if t >= oldest {
+					pts = append(pts, []any{t, fnum(s.value)})
+				}
 			}
-			result = append(result, map[string]any{"metric": s.labels, "values": pts})
+			if len(pts) > 0 { // a series with no points in the window is left out, as in Prometheus
+				result = append(result, map[string]any{"metric": s.labels, "values": pts})
+			}
 		}
 		w.mu.Unlock()
 		promOK(rw, map[string]any{"resultType": "matrix", "result": result})
@@ -352,5 +381,56 @@ func (w *World) promHandler() http.Handler {
 		w.mu.Unlock()
 		promOK(rw, map[string]any{"activeTargets": active, "droppedTargets": []any{}})
 	})
-	return mux
+	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == outagePath {
+			w.serveOutage(rw, r)
+			return
+		}
+		if w.promDown.Load() {
+			dropConn(rw)
+			return
+		}
+		mux.ServeHTTP(rw, r)
+	})
+}
+
+// outagePath is the fake's test-only switch for a Prometheus outage: POST
+// with down=1 to start one and down=0 to end it. While it lasts, every other
+// request has its connection closed with no answer, as if nothing listened.
+// No real Prometheus has this path and Lookout never calls it.
+const outagePath = "/-/fake/outage"
+
+func (w *World) serveOutage(rw http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		rw.Header().Set("Allow", http.MethodPost)
+		rw.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	switch r.URL.Query().Get("down") {
+	case "1":
+		w.SetPromDown(true)
+	case "0":
+		w.SetPromDown(false)
+	default:
+		rw.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	rw.WriteHeader(http.StatusNoContent)
+}
+
+// SetPromDown starts or ends a Prometheus outage (see outagePath).
+func (w *World) SetPromDown(down bool) { w.promDown.Store(down) }
+
+// dropConn closes the request's connection without writing a response.
+func dropConn(rw http.ResponseWriter) {
+	hj, ok := rw.(http.Hijacker)
+	if !ok {
+		rw.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	conn, _, err := hj.Hijack()
+	if err != nil {
+		return
+	}
+	_ = conn.Close()
 }
