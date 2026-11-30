@@ -381,8 +381,11 @@ func TestRouteLink(t *testing.T) {
 	if !strings.Contains(body, `href="https://shop.example.com" target="_blank" rel="noopener noreferrer">shop.example.com</a>`) {
 		t.Errorf("link text is not the linked host")
 	}
-	if strings.Contains(body, "evil.example\"") || strings.Contains(body, `href="https://*`) || strings.Contains(body, "host:8443\"") {
-		t.Errorf("unsafe route rendered as a link")
+	// Only links matter: the Diagrams tab shows every route host as text, with a title.
+	for _, m := range regexp.MustCompile(`href="([^"]*)"`).FindAllStringSubmatch(body, -1) {
+		if strings.HasSuffix(m[1], "evil.example") || strings.HasPrefix(m[1], "https://*") || strings.HasSuffix(m[1], "host:8443") {
+			t.Errorf("unsafe route rendered as a link: %q", m[1])
+		}
 	}
 }
 
@@ -515,7 +518,7 @@ func TestStackPageNetworksStorageRender(t *testing.T) {
 			t.Errorf("page lacks %q", want)
 		}
 	}
-	if strings.Contains(body, "style=") {
+	if regexp.MustCompile(`[\s"']style=`).MatchString(body) {
 		t.Errorf("inline style in the page")
 	}
 	if strings.Contains(body, "Docker is unreachable") || strings.Count(body, "Some sources are down.") != 1 {

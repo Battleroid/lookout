@@ -5,9 +5,9 @@ package pages
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
-	"regexp"
 	"time"
 
 	"github.com/Battleroid/lookout/internal/grafana"
@@ -15,6 +15,7 @@ import (
 	"github.com/Battleroid/lookout/internal/logs"
 	"github.com/Battleroid/lookout/internal/readings"
 	"github.com/Battleroid/lookout/internal/sources/httpx"
+	"github.com/Battleroid/lookout/internal/topology"
 	"github.com/Battleroid/lookout/internal/web"
 )
 
@@ -43,18 +44,19 @@ type Pages struct {
 	tails *tailLimiter // per Pages, so each App counts its own tails
 	// fetches holds a token per logs fetch in flight, at most maxFetches.
 	fetches chan struct{}
+	// rates looks up a stack's container log rates: d.Logs.ContainerRates,
+	// which a test may replace.
+	rates func(ctx context.Context, stack string, end time.Time) (map[string]logs.Rate, error)
 }
 
 // New builds the pages.
 func New(d Deps) *Pages {
-	return &Pages{d: d, tail: defaultTailOptions(), tails: newTailLimiter(), fetches: make(chan struct{}, maxFetches)}
+	return &Pages{d: d, tail: defaultTailOptions(), tails: newTailLimiter(), fetches: make(chan struct{}, maxFetches),
+		rates: d.Logs.ContainerRates}
 }
 
 // loadingRefresh is how often the loading page reloads itself, in seconds.
 const loadingRefresh = 5
-
-// containerNameRE bounds a requested container name.
-var containerNameRE = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,254}$`)
 
 // Register adds the pages' routes and the logs and metrics APIs, all for signed-in readers.
 func (p *Pages) Register(r *web.Router) {
@@ -110,15 +112,43 @@ func (p *Pages) stack(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	hasLogs := name != inventory.UnmanagedStack
+	now := time.Now()
+	var rates map[string]logs.Rate // nil with Loki down or off: the logging diagram shows no rates
 	if hasLogs {
+		// The container rates and the error tile are fetched together, so a
+		// stalled Loki holds the page for one Loki timeout, not two.
+		ratesDone := make(chan struct{})
+		go func() {
+			defer close(ratesDone)
+			// A panic here would end the process: it isn't the handler's
+			// goroutine, so the router's recovery can't see it. The page
+			// then draws without rates.
+			defer func() {
+				if recover() != nil {
+					rates = nil
+					slog.Error("pages: container log rates lookup panicked; the logging diagram has no rates")
+				}
+			}()
+			if m, err := p.rates(r.Context(), name, now); err == nil {
+				rates = m
+			}
+		}()
 		sp.Tiles = append(sp.Tiles, p.errorRateTile(r.Context(), name))
+		<-ratesDone
 	}
-	p.d.Render.Page(w, r, http.StatusOK, "pages/stack", web.View{Title: name, Path: r.URL.Path, Data: stackView{
+	sv := stackView{
 		StackPage: sp, Crumbs: stackCrumbs(name, ""), Down: downSources(snap, rd),
 		Logs: hasLogs, GrafanaBase: p.d.Grafana.Base(),
 		Metrics: hasLogs, Charts: stackChartSlots, Targets: p.targetRows(sp.Stack.Targets), TargetsDown: promDown(snap, rd),
 		MetricsOff: p.d.Readings == nil, LogsOff: p.d.Logs == nil,
-	}})
+		Diagrams: hasLogs,
+	}
+	if hasLogs {
+		sv.TrafficGraph = topology.Traffic(sp.Stack, rd)
+		sv.LoggingGraph = topology.Logging(sp.Stack, rates)
+		sv.StorageGraph = topology.Storage(sp.Stack, rd, now)
+	}
+	p.d.Render.Page(w, r, http.StatusOK, "pages/stack", web.View{Title: name, Path: r.URL.Path, Data: sv})
 }
 
 // targetRows adds each target's Explore link: its up series over the last hour.
@@ -148,7 +178,7 @@ func (p *Pages) errorRateTile(ctx context.Context, stack string) StackTile {
 
 func (p *Pages) container(w http.ResponseWriter, r *http.Request) {
 	name, cname := r.PathValue("name"), r.PathValue("container")
-	if !validStack(name) || !containerNameRE.MatchString(cname) {
+	if !validStack(name) || !inventory.ValidContainerName(cname) {
 		p.d.Errors.NotFound(w, r)
 		return
 	}

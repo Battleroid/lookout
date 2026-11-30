@@ -31,6 +31,7 @@ const (
 	truncMark    = "…"
 	rateCacheTTL = 15 * time.Second
 	rateTimeout  = 5 * time.Second
+	ratesWindow  = 5 * time.Minute
 	ratePoints   = 60
 	rateCacheMax = 256
 
@@ -73,13 +74,19 @@ type rateEntry struct {
 	series readings.Series
 	err    error
 	flight *rateFlight
+	// rates is the ContainerRates result; those entries use their own key.
+	rates map[string]Rate
 }
 
 type rateFlight struct {
 	done   chan struct{}
 	series readings.Series
+	rates  map[string]Rate
 	err    error
 }
+
+// Rate is one container's log rates, per minute. A nil field is unknown.
+type Rate struct{ LinesPerMin, ErrorsPerMin *float64 }
 
 // New returns a Service over c. now defaults to time.Now.
 func New(c LokiAPI, now func() time.Time) *Service {
@@ -306,4 +313,104 @@ func (s *Service) queryRate(ctx context.Context, stack string, end time.Time) (r
 		}
 	}
 	return readings.Series{Points: pts}, nil
+}
+
+// ContainerRates returns each container's log lines and error lines per
+// minute over the ratesWindow (5 minutes) ending at end, keyed by the container label. It
+// is one instant evaluation: QueryMatrix with start = end, whose single point
+// is the count over the window; the count is divided by 5. Errors are the
+// level="error" streams only. A container with lines but no error line has
+// 0 errors; a container Loki returned nothing for has no entry. The result
+// is not limited to the stack's containers; callers filter. Results are
+// cached per stack for 15s, failures included, with one shared query like
+// ErrorRate.
+func (s *Service) ContainerRates(ctx context.Context, stack string, end time.Time) (map[string]Rate, error) {
+	if s == nil {
+		return nil, ErrDisabled
+	}
+	key := "\x00rates\x00" + stack
+	s.mu.Lock()
+	e := s.rates[key]
+	if e == nil {
+		if len(s.rates) >= rateCacheMax {
+			s.sweepLocked()
+		}
+		e = &rateEntry{}
+		s.rates[key] = e
+	}
+	if e.have && s.now().Sub(e.at) < rateCacheTTL {
+		r, err := e.rates, e.err
+		s.mu.Unlock()
+		return cloneRates(r), err
+	}
+	f := e.flight
+	if f == nil {
+		f = &rateFlight{done: make(chan struct{})}
+		e.flight = f
+		go s.fetchContainerRates(context.WithoutCancel(ctx), stack, end, e, f)
+	}
+	s.mu.Unlock()
+	select {
+	case <-f.done:
+		return cloneRates(f.rates), f.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// cloneRates copies the map, so a caller can't edit the cached one. The
+// pointed-to values are never written after they are built.
+func cloneRates(m map[string]Rate) map[string]Rate {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]Rate, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
+
+func (s *Service) fetchContainerRates(ctx context.Context, stack string, end time.Time, e *rateEntry, f *rateFlight) {
+	ctx, cancel := context.WithTimeout(ctx, rateTimeout)
+	defer cancel()
+	f.rates, f.err = s.queryContainerRates(ctx, stack, end)
+	s.mu.Lock()
+	e.rates, e.err, e.at, e.have, e.flight = f.rates, f.err, s.now(), true, nil
+	s.mu.Unlock()
+	close(f.done)
+}
+
+func (s *Service) queryContainerRates(ctx context.Context, stack string, end time.Time) (map[string]Rate, error) {
+	sel, err := loki.Selector(stack, nil)
+	if err != nil {
+		return nil, err
+	}
+	q := "sum by (container, level) (count_over_time(" + sel + "[" + strconv.Itoa(int(ratesWindow/time.Minute)) + "m]))"
+	m, err := s.c.QueryMatrix(ctx, q, end, end, time.Minute)
+	if err != nil {
+		return nil, err
+	}
+	lines, errs := map[string]float64{}, map[string]float64{}
+	for _, ser := range m.Series {
+		c := ser.Labels["container"]
+		if c == "" || len(ser.Points) == 0 {
+			continue
+		}
+		v := ser.Points[len(ser.Points)-1].V // the instant at end
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+			continue
+		}
+		per := v / float64(ratesWindow/time.Minute)
+		lines[c] += per
+		if ser.Labels["level"] == "error" {
+			errs[c] += per
+		}
+	}
+	out := make(map[string]Rate, len(lines))
+	for c, l := range lines {
+		l, e := l, errs[c]
+		out[c] = Rate{LinesPerMin: &l, ErrorsPerMin: &e}
+	}
+	return out, nil
 }

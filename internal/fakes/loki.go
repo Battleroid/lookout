@@ -206,6 +206,10 @@ func (w *World) lokiHandler() http.Handler {
 		}
 		start = max(start, now.Add(-lokiLookback).UnixNano())
 		match := lokiMatcher(q)
+		if strings.Contains(q, "sum by (container, level) (count_over_time(") {
+			w.lokiRates(rw, match, end)
+			return
+		}
 		if strings.Contains(q, "count_over_time(") {
 			w.lokiMatrix(rw, qv.Get("step"), match, start, end)
 			return
@@ -313,6 +317,45 @@ func (w *World) lokiMatrix(rw http.ResponseWriter, stepStr string, match func(lo
 	result := []map[string]any{}
 	if len(values) > 0 {
 		result = append(result, map[string]any{"metric": map[string]string{}, "values": values})
+	}
+	lokiOK(rw, map[string]any{"resultType": "matrix", "result": result})
+}
+
+// lokiRates answers sum by (container, level) (count_over_time(<selector>[5m]))
+// as an instant at end: one series per container and level with the number of
+// matching entries in the 5 minutes ending at end, in one point. Series with
+// no entries are omitted, as in Loki.
+func (w *World) lokiRates(rw http.ResponseWriter, match func(lokiStream) bool, end int64) {
+	w.mu.Lock()
+	streams := w.lokiStreams()
+	w.mu.Unlock()
+	type key struct{ container, level string }
+	counts := map[key]int64{}
+	for _, s := range streams {
+		if !match(s) {
+			continue
+		}
+		first, last := s.ticks(end-int64(5*time.Minute)+1, end+1)
+		if n := last - first + 1; n > 0 {
+			counts[key{s.labels["container"], s.labels["level"]}] += n
+		}
+	}
+	keys := make([]key, 0, len(counts))
+	for k := range counts {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].container != keys[j].container {
+			return keys[i].container < keys[j].container
+		}
+		return keys[i].level < keys[j].level
+	})
+	result := []map[string]any{}
+	for _, k := range keys {
+		result = append(result, map[string]any{
+			"metric": map[string]string{"container": k.container, "level": k.level},
+			"values": [][]any{{float64(end) / 1e9, strconv.FormatInt(counts[k], 10)}},
+		})
 	}
 	lokiOK(rw, map[string]any{"resultType": "matrix", "result": result})
 }

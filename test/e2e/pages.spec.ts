@@ -50,7 +50,7 @@ function code(): string {
 const stackLink = (name: string) => page.locator(`td.pb-table__name > a[href="/stacks/${name}"]`);
 
 // panels are the stack page's tab panels. showPanel opens one by its hash and asserts that it, and only it, is on screen.
-const PANELS = ['panel-overview', 'panel-containers', 'panel-logs', 'panel-metrics', 'panel-networks', 'panel-storage'];
+const PANELS = ['panel-overview', 'panel-containers', 'panel-logs', 'panel-metrics', 'panel-diagrams', 'panel-networks', 'panel-storage'];
 async function showPanel(target: string, where = target) {
   await page.goto(target);
   const id = target.split('#')[1];
@@ -144,10 +144,12 @@ async function fresh(path: string) {
   await page.goto(path);
 }
 
-// drawn waits until the islands of target have drawn what their API sent: log lines on a Logs tab, and on a
-// Metrics tab or container page every chart either plotted or showing its empty state. showPanel to a hash of
+// drawn waits until the islands of target have drawn what their API sent: log lines on a Logs tab, every edge of
+// every diagram on a Diagrams tab, and on a Metrics tab or container page every chart either plotted or showing
+// its empty state. showPanel to a hash of
 // the page already open is a same-document navigation, so networkidle alone returns before any fetch lands.
 async function drawn(target: string, where: string) {
+  if (target.endsWith('#panel-diagrams')) await diagramsDrawn(where);
   if (target.endsWith('#panel-logs')) {
     await expect(page.locator('#panel-logs .pb-log__body .pb-log__line').first(), `${where}: log lines drawn`).toBeVisible();
   }
@@ -159,6 +161,103 @@ async function drawn(target: string, where: string) {
     const card = chart(scope, id);
     await expect.poll(async () => (await lineCount(card)) > 0 || (await card.locator('[data-metrics-empty]').isVisible()), { message: `${where}: ${id} drawn or empty` }).toBe(true);
   }
+}
+
+// diagramsDrawn waits until every Flow diagram on the Diagrams tab has drawn: one path per edge the server
+// listed, and the kit's spoken list of the edges (pbDiagramText, added after the first real draw). A diagram may
+// have no edges, so the list is what says it has drawn.
+async function diagramsDrawn(where: string) {
+  const diagrams = page.locator('#panel-diagrams .pb-diagram[data-flow]');
+  const n = await diagrams.count();
+  for (let i = 0; i < n; i++) {
+    const d = diagrams.nth(i);
+    const name = `${where}: ${await d.getAttribute('data-diagram')} diagram`;
+    await expect(d.locator('ul.pb-sr'), `${name} lists its edges for screen readers`).toHaveCount(1);
+    const want = await d.locator('ul[data-edges] > li').count();
+    await expect(d.locator('svg path.pb-edge'), `${name} draws one path per edge`).toHaveCount(want);
+  }
+}
+
+// edgeErrors checks every drawn edge against the nodes it joins: it starts at the source's right-middle and
+// ends 2px short of the target's left-middle, or, for a target not to the right of its source, of the target's
+// right-middle. It returns the edges that do not, and any path that starts at the origin.
+async function edgeErrors(): Promise<string[]> {
+  return page.evaluate(() => {
+    const out: string[] = [];
+    for (const d of document.querySelectorAll<HTMLElement>('#panel-diagrams .pb-diagram[data-flow]')) {
+      const o = d.getBoundingClientRect();
+      const box = (id: string) => {
+        const n = [...d.querySelectorAll<HTMLElement>('.pb-node')].find((x) => x.dataset.id === id)!;
+        const r = n.getBoundingClientRect();
+        return { l: r.left - o.left, r: r.right - o.left, cy: r.top - o.top + r.height / 2 };
+      };
+      const lis = [...d.querySelectorAll<HTMLElement>('ul[data-edges] > li')];
+      const paths = [...d.querySelectorAll('svg path.pb-edge')];
+      lis.forEach((li, i) => {
+        const dd = paths[i]?.getAttribute('d') || '';
+        const nums = (dd.match(/-?\d+(\.\d+)?/g) || []).map(Number);
+        const a = box(li.dataset.from!);
+        const b = box(li.dataset.to!);
+        const [x1, y1] = nums;
+        const end = { x: 0, y: 0 };
+        // H x and V y alternate after the move, so the last H and V numbers are the end point.
+        for (const m of dd.matchAll(/([HV])(-?\d+(?:\.\d+)?)/g)) {
+          if (m[1] === 'H') end.x = Number(m[2]);
+          else end.y = Number(m[2]);
+        }
+        if (!dd.includes('V')) end.y = y1;
+        const tx = b.l >= a.r ? b.l - 2 : b.r + 2;
+        const near = (p: number, q: number) => Math.abs(p - q) <= 1.5;
+        if (/^M0 0/.test(dd) || !near(x1, a.r) || !near(y1, a.cy) || !near(end.x, tx) || !near(end.y, b.cy)) {
+          out.push(`${d.dataset.diagram} edge ${i}: d="${dd}" from ${JSON.stringify(a)} to ${JSON.stringify(b)}`);
+        }
+      });
+    }
+    return out;
+  });
+}
+
+// labelErrors checks every edge label: it is not under any node, it overlaps no other label, and it sits on its
+// own edge, within 12px of the edge's start or end height or of its midpoint. Same-column (dependency) lanes draw
+// no label at all.
+async function labelErrors(): Promise<string[]> {
+  return page.evaluate(() => {
+    const out: string[] = [];
+    for (const d of document.querySelectorAll<HTMLElement>('#panel-diagrams .pb-diagram[data-flow]')) {
+      const o = d.getBoundingClientRect();
+      const nodes = [...d.querySelectorAll<HTMLElement>('.pb-node')];
+      const box = (id: string) => {
+        const r = nodes.find((x) => x.dataset.id === id)!.getBoundingClientRect();
+        return { l: r.left - o.left, r: r.right - o.left, t: r.top - o.top, b: r.bottom - o.top, cy: r.top - o.top + r.height / 2 };
+      };
+      const lane = (li: HTMLElement) => box(li.dataset.to!).l < box(li.dataset.from!).r;
+      const labelled = [...d.querySelectorAll<HTMLElement>('ul[data-edges] > li')].filter((li) => li.textContent && !lane(li));
+      const texts = [...d.querySelectorAll<SVGTextElement>('svg text.pb-edge-label')];
+      if (texts.length !== labelled.length) out.push(`${d.dataset.diagram}: ${texts.length} labels for ${labelled.length} labelled edges between columns`);
+      const rects = texts.map((t) => t.getBoundingClientRect());
+      rects.forEach((p, i) => rects.slice(i + 1).forEach((q, j) => {
+        if (p.left < q.right - 1 && p.right > q.left + 1 && p.top < q.bottom - 1 && p.bottom > q.top + 1) {
+          out.push(`${d.dataset.diagram} labels "${texts[i].textContent}" and "${texts[i + 1 + j].textContent}" overlap`);
+        }
+      }));
+      texts.forEach((t, i) => {
+        const li = labelled[i];
+        const r = t.getBoundingClientRect();
+        const l = { l: r.left - o.left, r: r.right - o.left, t: r.top - o.top, b: r.bottom - o.top, cy: r.top - o.top + r.height / 2 };
+        const what = `${d.dataset.diagram} label "${t.textContent}"`;
+        for (const n of nodes) {
+          const b = box(n.dataset.id!);
+          if (l.l < b.r - 1 && l.r > b.l + 1 && l.t < b.b - 1 && l.b > b.t + 1) out.push(`${what} is under ${n.querySelector('.pb-node__name')?.textContent}`);
+        }
+        if (!li) return;
+        const a = box(li.dataset.from!);
+        const c = box(li.dataset.to!);
+        const near = [a.cy, c.cy, (a.cy + c.cy) / 2].some((y) => Math.abs(l.cy - y) <= 12);
+        if (!near) out.push(`${what} is not on its edge ${li.dataset.from} -> ${li.dataset.to}`);
+      });
+    }
+    return out;
+  });
 }
 
 // keepScrubbed keeps the page for the secrets scan without the Logs tab's lines: the explorer's line list and
@@ -962,9 +1061,265 @@ test('container page lists env keys and says values are never read', async () =>
   await expect(page.locator('.pb-pill', { hasText: 'DB_PASSWORD' })).toBeVisible();
 });
 
+test('diagrams tab draws each of its three diagrams: one arrow per edge, between the nodes it joins, and a spoken list', async () => {
+  await fresh('/stacks/shop#panel-diagrams');
+  const panel = page.locator('#panel-diagrams');
+  await expect(panel).toBeVisible();
+  const diagrams = panel.locator('.pb-diagram[data-flow]');
+  await expect(diagrams).toHaveCount(3);
+  expect(await diagrams.evaluateAll((ds) => ds.map((d) => d.getAttribute('data-diagram')))).toEqual(['traffic', 'logging', 'storage']);
+  await diagramsDrawn('shop');
+  for (const name of ['traffic', 'logging', 'storage']) {
+    const d = panel.locator(`.pb-diagram[data-diagram="${name}"]`);
+    const edges = await d.locator('ul[data-edges] > li').count();
+    expect(edges, `${name} has edges`).toBeGreaterThan(0);
+    await expect(d.locator('ul.pb-sr > li'), `${name}: one spoken line per edge`).toHaveCount(edges);
+    await expect(d.locator('svg'), `${name}: the drawing is hidden from assistive tech`).toHaveAttribute('aria-hidden', 'true');
+    // pbStyled has placed the diagram and its nodes: no data-style is left.
+    await expect(d.locator('[data-style]'), `${name}: every node placed`).toHaveCount(0);
+    expect(await d.getAttribute('data-style'), `${name}: the diagram is sized`).toBeNull();
+    const svg = await d.locator('svg').evaluate((s) => ({
+      defs: s.querySelectorAll(':scope > defs').length,
+      markers: [...s.querySelectorAll('defs > marker')].map((m) => m.id),
+      heads: [...s.querySelectorAll('defs > marker > path')].map((p) => p.getAttribute('class')),
+      ends: [...new Set([...s.querySelectorAll('path.pb-edge')].map((p) => p.getAttribute('marker-end')))],
+      // A label cut to fit keeps its full text in a <title>.
+      labels: [...s.querySelectorAll('text.pb-edge-label')].map((t) => t.querySelector('title')?.textContent ?? t.textContent),
+    }));
+    expect(svg.defs, `${name}: one defs`).toBe(1);
+    expect(svg.markers).toEqual([`${name}-arrow`, `${name}-arrow-accent`, `${name}-arrow-down`]);
+    expect(svg.heads).toEqual(['pb-arrowhead', 'pb-arrowhead pb-arrowhead--accent', 'pb-arrowhead pb-arrowhead--down']);
+    for (const end of svg.ends) expect(svg.markers.map((m) => `url(#${m})`), `${name}: marker-end ${end}`).toContain(end);
+    // Every labelled edge between columns shows its label; a same-column (dependency) lane shows none.
+    const labels = await d.evaluate((dg) => {
+      const at = (id: string) => [...dg.querySelectorAll<HTMLElement>('.pb-node')].find((n) => n.dataset.id === id)!.getBoundingClientRect();
+      return [...dg.querySelectorAll<HTMLElement>('ul[data-edges] > li')]
+        .filter((li) => li.textContent && at(li.dataset.to!).left >= at(li.dataset.from!).right)
+        .map((li) => li.textContent);
+    });
+    expect(svg.labels, `${name}: one label per labelled edge between columns`).toEqual(labels);
+  }
+  expect(await edgeErrors()).toEqual([]);
+  expect(await labelErrors()).toEqual([]);
+  // Mount labels lead with their mode, so a label cut to fit keeps it; labels take the pointer, so a cut one's
+  // <title> shows on hover.
+  const mounts = await panel.locator('.pb-diagram[data-diagram="storage"] svg text.pb-edge-label').evaluateAll((ts) => ts.map((t) => t.textContent || ''));
+  expect(mounts.filter((t) => !t.startsWith('newest ')).every((t) => /^(rw|ro) \//.test(t)), `mount labels ${mounts.join(', ')}`).toBe(true);
+  expect(await panel.locator('svg text.pb-edge-label').first().evaluate((t) => getComputedStyle(t).pointerEvents)).toBe('auto');
+  // Long names are cut to the node, with the full text in the DOM and in a title.
+  const spill = await panel.locator('.pb-node').evaluateAll((ns) => ns.flatMap((n) => {
+    const box = n.getBoundingClientRect();
+    return [...n.querySelectorAll<HTMLElement>('.pb-node__name, .pb-node__host')]
+      .filter((t) => t.getBoundingClientRect().right > box.right + 0.5 || t.title !== (t.querySelector('.pb-sr')?.textContent ?? t.textContent))
+      .map((t) => `${t.className}: ${t.textContent}`);
+  }));
+  expect(spill, 'node text inside its node, titled with its full text').toEqual([]);
+  // Container log rates: the short form on screen, the long one in the title and for screen readers.
+  const rates = await panel.locator('.pb-diagram[data-diagram="logging"] .pb-node__host:has(.pb-sr)').evaluateAll((hs) => hs.map((h) => ({
+    shown: h.querySelector('[aria-hidden="true"]')?.textContent, spoken: h.querySelector('.pb-sr')?.textContent, title: h.getAttribute('title'),
+  })));
+  expect(rates.length, 'shop containers have log rates').toBeGreaterThan(0);
+  for (const r of rates) {
+    expect(r.shown).toMatch(/^[\d.]+\/min( · [\d.]+ err)?$/);
+    expect(r.spoken).toMatch(/^[\d.]+ lines\/min( · [\d.]+ errors\/min)?$/);
+    expect(r.title).toBe(r.spoken);
+  }
+});
+
+test('diagrams draw when their tab was hidden at load, and a resize redraws them without duplicates', async () => {
+  await fresh('/stacks/shop#panel-overview');
+  await expect(page.locator('#panel-diagrams')).toBeHidden();
+  await expect(page.locator('#panel-diagrams svg path'), 'nothing is drawn while the tab is hidden').toHaveCount(0);
+  await page.getByRole('tab', { name: /^Diagrams/ }).click();
+  await expect(page.locator('#panel-diagrams')).toBeVisible();
+  await diagramsDrawn('shop, shown after load');
+  expect(await edgeErrors()).toEqual([]);
+
+  const paths = page.locator('#panel-diagrams svg path.pb-edge');
+  const count = await paths.count();
+  expect(count).toBeGreaterThan(0);
+  // Every fake stack's diagrams are wider than the page column at any viewport, so a viewport change leaves their
+  // boxes, and so their nodes, where they were: it must not add paths. Then each diagram is made wider, which its
+  // ResizeObserver sees: every marked path must go, replaced one for one, still joining its nodes.
+  const mark = () => page.evaluate(() => document.querySelectorAll('#panel-diagrams svg path.pb-edge').forEach((p) => p.setAttribute('data-old', '')));
+  try {
+    for (const size of [PHONE, { width: 1920, height: 1000 }]) {
+      await page.setViewportSize(size);
+      await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+      await expect(paths, `${size.width}px: no duplicate paths`).toHaveCount(count);
+      await expect(page.locator('#panel-diagrams svg > defs'), `${size.width}px: one defs per diagram`).toHaveCount(3);
+      expect(await edgeErrors(), `${size.width}px`).toEqual([]);
+    }
+    await mark();
+    await page.evaluate(() => document.querySelectorAll<HTMLElement>('#panel-diagrams .pb-diagram[data-flow]').forEach((d) => {
+      d.style.minWidth = `${d.offsetWidth + 200}px`;
+    }));
+    await expect(page.locator('#panel-diagrams svg path.pb-edge[data-old]'), 'every diagram redrew on its resize').toHaveCount(0);
+    await expect(paths, 'no duplicate paths after the redraw').toHaveCount(count);
+    await expect(page.locator('#panel-diagrams svg > defs')).toHaveCount(3);
+    expect(await edgeErrors(), 'after the redraw').toEqual([]);
+    expect(await labelErrors(), 'after the redraw').toEqual([]);
+  } finally {
+    await page.setViewportSize(DESKTOP);
+  }
+});
+
+// servedWith opens path with its HTML passed through edit, for shapes the fakes don't have. The handler only
+// records and always fulfils; the caller checks what it recorded, so a broken edit fails with its message
+// instead of hanging the navigation.
+async function servedWith(path: string, edit: (html: string) => string): Promise<string[]> {
+  const bodies: string[] = [];
+  const glob = `**${path.split('#')[0]}`;
+  await page.route(glob, async (route) => {
+    const res = await route.fetch();
+    const body = edit(await res.text());
+    bodies.push(body);
+    await route.fulfill({ response: res, body });
+  });
+  try {
+    await fresh(path);
+  } finally {
+    await page.unroute(glob);
+  }
+  return bodies;
+}
+
+// nodeIdOf is the data-id of the diagram node whose name links to container c of the shop stack.
+function nodeIdOf(html: string, c: string): string {
+  const m = new RegExp(`data-id="(n[0-9a-f]{12})"[^>]*>(?:(?!</div>).)*?href="/stacks/shop/c/${c}"`).exec(html);
+  return m ? m[1] : '';
+}
+
+// laneXs is the x of each "depends on" edge's vertical run (its path's first H) in shop's traffic diagram.
+async function laneXs() {
+  return page.locator('#panel-diagrams .pb-diagram[data-diagram="traffic"]').evaluate((d) => {
+    const lis = [...d.querySelectorAll<HTMLElement>('ul[data-edges] > li')];
+    const paths = [...d.querySelectorAll('svg path.pb-edge')];
+    return {
+      xs: lis.flatMap((li, i) => (li.textContent === 'depends on' ? [Number(/H(-?[\d.]+)/.exec(paths[i].getAttribute('d') || '')![1])] : [])),
+      texts: [...d.querySelectorAll('svg text.pb-edge-label')].filter((t) => (t.textContent || '').startsWith('dep')).length,
+      width: d.clientWidth,
+    };
+  });
+}
+
+test('a depends_on cycle draws its two edges on separate lanes, without text', async () => {
+  // The fakes have one depends_on (shop-api on shop-db); serve the shop page with the reverse edge added too.
+  const re = /(<li data-from="(n[0-9a-f]{12})" data-to="(n[0-9a-f]{12})" data-state="">depends on<\/li>)/;
+  const bodies = await servedWith('/stacks/shop#panel-diagrams', (html) => html.replace(re, '$1<li data-from="$3" data-to="$2" data-state="">depends on</li>'));
+  expect(bodies).toHaveLength(1);
+  expect(bodies[0].match(/>depends on<\/li>/g), 'the cycle is in the page').toHaveLength(2);
+  await diagramsDrawn('shop with a cycle');
+  const lanes = await laneXs();
+  expect(lanes.xs).toHaveLength(2);
+  expect(Math.abs(lanes.xs[0] - lanes.xs[1]), 'a -> b and b -> a use different lanes').toBe(16);
+  for (const x of lanes.xs) expect(x, 'each lane is inside the diagram').toBeLessThan(lanes.width);
+  expect(lanes.texts, 'no lane draws text').toBe(0);
+  expect(await edgeErrors()).toEqual([]);
+  expect(await labelErrors()).toEqual([]);
+});
+
+test('three dependencies all draw, with no lane text, the legend naming them and the spoken list keeping them', async () => {
+  // web -> api and web -> db, beside the fakes' api -> db.
+  const bodies = await servedWith('/stacks/shop#panel-diagrams', (html) => {
+    const web = nodeIdOf(html, 'shop-web');
+    const api = nodeIdOf(html, 'shop-api');
+    const db = nodeIdOf(html, 'shop-db');
+    if (!web || !api || !db) return html;
+    return html.replace(/(<li data-from="n[0-9a-f]{12}" data-to="n[0-9a-f]{12}" data-state="">depends on<\/li>)/,
+      `$1<li data-from="${web}" data-to="${api}" data-state="">depends on</li><li data-from="${web}" data-to="${db}" data-state="">depends on</li>`);
+  });
+  expect(bodies).toHaveLength(1);
+  expect(bodies[0].match(/>depends on<\/li>/g), 'three dependencies are in the page').toHaveLength(3);
+  await diagramsDrawn('shop with three dependencies');
+  const traffic = page.locator('#panel-diagrams .pb-diagram[data-diagram="traffic"]');
+  const lanes = await laneXs();
+  expect(lanes.xs, 'every dependency is drawn').toHaveLength(3);
+  expect(lanes.texts, 'no lane draws text').toBe(0);
+  await expect(traffic.locator('svg text.pb-edge-label', { hasText: 'depends on' })).toHaveCount(0);
+  const legend = page.locator('#panel-diagrams section:has(.pb-diagram[data-diagram="traffic"]) .pb-legend');
+  await expect(legend, 'the legend names the dependency lanes').toContainText('depends on');
+  await expect(traffic.locator('ul.pb-sr > li', { hasText: 'depends on' }), 'each dependency is spoken').toHaveCount(3);
+  expect(await edgeErrors()).toEqual([]);
+  expect(await labelErrors()).toEqual([]);
+});
+
+test('an entry of unknown exposure is spoken once as unknown, not scheduled', async () => {
+  // The fakes' routes all have a known exposure: serve shop with its Internet -> Router edge marked unknown, as
+  // the server marks it for a route whose exposure is unknown.
+  const bodies = await servedWith('/stacks/shop#panel-diagrams', (html) => html.replace(
+    /(<div class="pb-diagram" data-flow data-diagram="traffic"(?:(?!<\/ul>).)*?<li data-from="n[0-9a-f]{12}" data-to="n[0-9a-f]{12}" data-state=")active(">)(<\/li>)/s,
+    '$1async$2unknown$3'));
+  expect(bodies).toHaveLength(1);
+  expect(bodies[0], 'an unknown entry edge is in the page').toMatch(/data-state="async">unknown<\/li>/);
+  await diagramsDrawn('shop with an unknown entry');
+  const spoken = await page.locator('#panel-diagrams .pb-diagram[data-diagram="traffic"] ul.pb-sr > li').allTextContents();
+  const unknown = spoken.filter((l) => l.includes(', unknown'));
+  expect(unknown, 'the edge says unknown').toHaveLength(1);
+  expect(unknown[0], 'its label says unknown, with no state word after it').toMatch(/^Internet to Router, unknown$/);
+  expect(spoken.filter((l) => l.includes('scheduled')), 'nothing is called scheduled').toEqual([]);
+});
+
+test('a container link in a diagram shows its focus ring on its node', async () => {
+  await fresh('/stacks/shop#panel-diagrams');
+  await diagramsDrawn('shop');
+  await page.getByRole('tab', { name: /^Diagrams/ }).focus();
+  let inNode = false;
+  for (let i = 0; i < 40 && !inNode; i++) {
+    await page.keyboard.press('Tab');
+    inNode = await page.evaluate(() => !!document.activeElement?.matches('#panel-diagrams .pb-node .pb-link'));
+  }
+  expect(inNode, 'Tab reaches a container link in a diagram').toBe(true);
+  const ring = await page.evaluate(() => {
+    const node = document.activeElement!.closest('.pb-node')!;
+    const cs = getComputedStyle(node);
+    return { style: cs.outlineStyle, width: parseFloat(cs.outlineWidth) };
+  });
+  expect(ring.style, 'the node draws the focus ring').not.toBe('none');
+  expect(ring.width).toBeGreaterThan(0);
+});
+
+test('hostile route hosts in a diagram are text, in the node and in the spoken list', async () => {
+  await fresh('/stacks/crowd#panel-diagrams');
+  await diagramsDrawn('crowd');
+  const panel = page.locator('#panel-diagrams');
+  await expect(panel.locator('img'), 'no image was made from a host name').toHaveCount(0);
+  await expect(panel.locator('.pb-node__name').filter({ hasText: HOSTILE_HOST }), 'the hostile host is a node name').toHaveCount(1);
+  await expect(panel.locator('.pb-node__name').filter({ hasText: HOSTILE_HOST })).toHaveText(HOSTILE_HOST);
+  const spoken = await panel.locator('.pb-diagram[data-diagram="traffic"] ul.pb-sr').textContent();
+  expect(spoken, 'the spoken list names the hostile host as text').toContain(HOSTILE_HOST);
+  expect(await edgeErrors()).toEqual([]);
+  expect(await labelErrors()).toEqual([]);
+});
+
+test('a route whose probe is down draws a failing edge to a node marked down', async () => {
+  // admin.example.com routes to the wiki stack, and its fake blackbox probe always fails. The diagram is drawn from
+  // the server's readings, which may not have landed on the first load, so reload until they have.
+  const traffic = page.locator('#panel-diagrams .pb-diagram[data-diagram="traffic"]');
+  const node = traffic.locator('.pb-node').filter({ has: page.locator('.pb-node__name', { hasText: /^admin\.example\.com$/ }) });
+  await expect.poll(async () => {
+    await fresh('/stacks/wiki#panel-diagrams');
+    await diagramsDrawn('wiki');
+    return node.getAttribute('data-status');
+  }, { message: 'the admin.example.com node is down', timeout: 30_000, intervals: [1_000, 2_000, 5_000] }).toBe('down');
+  await expect(node.locator('.pb-dot[data-status="down"]')).toHaveCount(1);
+  await expect(node.locator('.pb-dot')).toHaveAttribute('aria-hidden', 'true');
+  await expect(node.locator('.pb-sr')).toHaveText('down');
+  // The edge into it is drawn failing, with the failing arrowhead.
+  const id = await node.getAttribute('data-id');
+  const into = await traffic.evaluate((d, to) => {
+    const lis = [...d.querySelectorAll<HTMLElement>('ul[data-edges] > li')];
+    const paths = [...d.querySelectorAll('svg path.pb-edge')];
+    return lis.flatMap((li, i) => (li.dataset.to === to ? [{ state: li.dataset.state, cls: paths[i].getAttribute('class'), end: paths[i].getAttribute('marker-end') }] : []));
+  }, id);
+  expect(into).toEqual([{ state: 'down', cls: 'pb-edge pb-edge--down', end: 'url(#traffic-arrow-down)' }]);
+  const spoken = await traffic.locator('ul.pb-sr > li').allTextContents();
+  expect(spoken.filter((l) => l.includes(' to admin.example.com,') && l.endsWith(', down')), 'the spoken list says the link is down').toHaveLength(1);
+});
+
 test('stacked components never touch, on every page, at desktop and phone width', async ({ browser }, info) => {
   test.setTimeout(240_000);
-  const targets = ['/', '/stacks/shop#panel-overview', '/stacks/shop#panel-containers', '/stacks/shop#panel-logs', '/stacks/wiki#panel-logs', '/stacks/shop#panel-metrics', '/stacks/crowd#panel-metrics', '/stacks/shop#panel-networks', '/stacks/shop#panel-storage', '/stacks/shop/c/shop-api', '/stacks/shop/c/shop-web', '/settings', '/admin/users', '/admin/audit'];
+  const targets = ['/', '/stacks/shop#panel-overview', '/stacks/shop#panel-containers', '/stacks/shop#panel-logs', '/stacks/wiki#panel-logs', '/stacks/shop#panel-metrics', '/stacks/crowd#panel-metrics', '/stacks/shop#panel-diagrams', '/stacks/crowd#panel-diagrams', '/stacks/shop#panel-networks', '/stacks/shop#panel-storage', '/stacks/shop/c/shop-api', '/stacks/shop/c/shop-web', '/settings', '/admin/users', '/admin/audit'];
   // The sign-in page needs no session: a fresh context sees it, where this one would be sent on.
   const anon = await browser.newContext({ baseURL: info.project.use.baseURL });
   failOnDialog(anon);
@@ -995,7 +1350,7 @@ test('axe finds nothing in light and dark, at phone and desktop width, and nothi
   await theme('system'); // follow emulateMedia below
 
   // wiki's Logs tab always holds the planted 8 KiB unbroken line, the widest thing a phone has to fit.
-  const targets = ['/', '/stacks/shop#panel-overview', '/stacks/shop#panel-containers', '/stacks/shop#panel-logs', '/stacks/wiki#panel-logs', '/stacks/shop#panel-metrics', '/stacks/crowd#panel-metrics', '/stacks/shop#panel-networks', '/stacks/shop#panel-storage', '/stacks/shop/c/shop-api', '/stacks/shop/c/shop-web'];
+  const targets = ['/', '/stacks/shop#panel-overview', '/stacks/shop#panel-containers', '/stacks/shop#panel-logs', '/stacks/wiki#panel-logs', '/stacks/shop#panel-metrics', '/stacks/crowd#panel-metrics', '/stacks/shop#panel-diagrams', '/stacks/crowd#panel-diagrams', '/stacks/shop#panel-networks', '/stacks/shop#panel-storage', '/stacks/shop/c/shop-api', '/stacks/shop/c/shop-web'];
   for (const size of [PHONE, DESKTOP]) {
     await page.setViewportSize(size);
     for (const scheme of SCHEMES) {
@@ -1010,6 +1365,11 @@ test('axe finds nothing in light and dark, at phone and desktop width, and nothi
         if (size === PHONE) {
           const { scroll, inner } = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, inner: window.innerWidth }));
           expect.soft(scroll, `${where}: page scrolls sideways`).toBeLessThanOrEqual(inner);
+          if (target.endsWith('#panel-diagrams')) {
+            // The diagrams are wider than a phone: their scrollers scroll instead of the page.
+            const wide = await page.locator('#panel-diagrams .lk-flow-scroll').evaluateAll((ss) => ss.filter((s) => s.scrollWidth > s.clientWidth).length);
+            expect.soft(wide, `${where}: a diagram scrolls sideways in its scroller`).toBeGreaterThan(0);
+          }
         }
       }
     }
@@ -1046,6 +1406,9 @@ test('no planted secret reaches any page', async () => {
     expect((await metrics).ok(), `${s} metrics`).toBe(true);
     await drawn('#panel-metrics', `${s}#panel-metrics`);
     await page.waitForLoadState('networkidle');
+    await keep();
+    await fresh(`${s}#panel-diagrams`);
+    await drawn('#panel-diagrams', `${s}#panel-diagrams`);
     await keep();
   }
   await visit('/settings');

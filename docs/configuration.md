@@ -52,6 +52,8 @@ Requests to sources time out after 5 seconds, never follow redirects, and cap th
 
 `lookout check-sources` shows which sources are reachable; see [deploy.md](deploy.md).
 
+The Diagrams tab of a stack's page reads Prometheus for its traffic and storage diagrams (route request rates and blackbox probes on the edges, ZFS usage on the dataset nodes, the newest snapshot's age) and Loki for its logging diagram (each container's log and error rate, on the container's node). With Prometheus down or not configured, those edges have no labels and a failing probe can't be shown; with Loki down or not configured, the container nodes show their service name instead of a rate.
+
 ### Logs (Loki)
 
 Lookout builds every LogQL query itself; nobody types LogQL or PromQL into it. A stack's Logs tab selects `{compose_project="<stack>"}`, narrowed to `container=~"…"` when it names containers, and only ever containers of that stack. So Loki's streams need a `compose_project` label holding the Compose project name and a `container` label holding the container name. A `level` label (`info`, `warn`, `error` and so on) colours the lines and feeds the error tile.

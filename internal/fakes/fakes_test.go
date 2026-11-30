@@ -594,6 +594,31 @@ func TestLokiTimeBasedLevelsAndHostile(t *testing.T) {
 	if m, err := r.lc.QueryMatrix(ctx, `sum(count_over_time({compose_project="nope",level="error"}[1m]))`, clock.Add(-time.Hour), clock, time.Minute); err != nil || len(m.Series) != 0 {
 		t.Fatalf("%+v %v", m, err)
 	}
+
+	// The per-container rates query is one instant: a series per container
+	// and level with the count over 5 minutes.
+	rq := `sum by (container, level) (count_over_time({compose_project="shop"}[5m]))`
+	m, err = r.lc.QueryMatrix(ctx, rq, clock, clock, time.Minute)
+	if err != nil || len(m.Series) < 8 {
+		t.Fatalf("%+v %v", m, err)
+	}
+	got := map[string]float64{}
+	for _, s := range m.Series {
+		if len(s.Points) != 1 {
+			t.Fatalf("%+v", s)
+		}
+		got[s.Labels["container"]+"/"+s.Labels["level"]] = s.Points[0].V
+	}
+	if v := got["shop-api/error"]; v < 2 || v > 3 {
+		t.Fatalf("shop-api errors = %v", v)
+	}
+	if v := got["shop-api/info"]; v < 30 {
+		t.Fatalf("shop-api info = %v", v)
+	}
+	rq = `sum by (container, level) (count_over_time({compose_project="nope"}[5m]))`
+	if m, err = r.lc.QueryMatrix(ctx, rq, clock, clock, time.Minute); err != nil || len(m.Series) != 0 {
+		t.Fatalf("%+v %v", m, err)
+	}
 }
 
 func TestCrowd(t *testing.T) {
