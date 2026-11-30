@@ -169,7 +169,8 @@
 </div>
 {{end}}{{end}}
 {{if .Data.Diagrams}}<div class="pb-tabpanel pb-stack" role="tabpanel" id="panel-diagrams" aria-labelledby="tab-diagrams" data-diagrams hidden>
-{{template "topology.flow" (dict "Graph" .Data.TrafficGraph "Title" "Traffic" "Prefix" "traffic")}}{{template "topology.flow" (dict "Graph" .Data.LoggingGraph "Title" "Logging" "Prefix" "logging")}}{{template "topology.flow" (dict "Graph" .Data.StorageGraph "Title" "Storage" "Prefix" "storage")}}</div>
+{{template "topology.flow" (dict "Graph" .Data.TrafficGraph "Title" "Traffic" "Prefix" "traffic")}}{{template "topology.flow" (dict "Graph" .Data.LoggingGraph "Title" "Logging" "Prefix" "logging")}}{{template "topology.flow" (dict "Graph" .Data.StorageGraph "Title" "Storage" "Prefix" "storage")}}  <script type="module" src="{{asset "js/topology.js"}}"></script>
+</div>
 {{end}}<div class="pb-tabpanel pb-stack" role="tabpanel" id="panel-networks" aria-labelledby="tab-networks" hidden>
 {{range $n := .Data.Networks}}  <div class="pb-card pb-stack pb-stack--sm">
     <div class="pb-card__head">

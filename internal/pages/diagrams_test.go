@@ -250,3 +250,58 @@ func TestDiagramsLegend(t *testing.T) {
 		t.Errorf("legend names a state no edge has")
 	}
 }
+
+// probeProm is a Prometheus whose only series is a failing blackbox probe of
+// lan.crowd.example.com; every other query answers empty.
+type probeProm struct{}
+
+func (probeProm) Query(_ context.Context, q string, _ time.Time) (prom.Vector, error) {
+	if q == "probe_success" {
+		return prom.Vector{Samples: []prom.Sample{{Metric: map[string]string{"instance": "https://lan.crowd.example.com/"}, Value: 0}}}, nil
+	}
+	return prom.Vector{}, nil
+}
+
+func (probeProm) QueryRange(context.Context, string, time.Time, time.Time, time.Duration) (prom.Matrix, error) {
+	return prom.Matrix{}, nil
+}
+
+var downNodeRE = regexp.MustCompile(`<div class="pb-node"[^>]*data-status="down"[^>]*>.*?</div>`)
+
+func TestDiagramsDownNodeDot(t *testing.T) {
+	body := diagramsPage(t, diagramSnap(), probeProm{}, "crowd")
+	nodes := downNodeRE.FindAllString(body, -1)
+	if len(nodes) != 1 {
+		t.Fatalf("%d down nodes, want 1", len(nodes))
+	}
+	n := nodes[0]
+	if !strings.Contains(n, "lan.crowd.example.com") {
+		t.Errorf("down node is not the probed route: %s", n)
+	}
+	if !strings.Contains(n, `<span class="pb-dot" data-status="down" aria-hidden="true"></span><span class="pb-sr">down</span>`) {
+		t.Errorf("down node lacks the dot and its word: %s", n)
+	}
+	if !strings.Contains(body, `data-state="down"`) {
+		t.Errorf("no down edge to the failing route")
+	}
+	if strings.Count(body, `class="pb-dot" data-status="down"`) != 1 {
+		t.Errorf("a dot on a node that is not down")
+	}
+}
+
+func TestDiagramsHeadingOrder(t *testing.T) {
+	body := diagramsPage(t, diagramSnap(), nil, "bare")
+	panel := body[strings.Index(body, `id="panel-diagrams"`):]
+	panel = panel[:strings.Index(panel, `id="panel-networks"`)]
+	// Card titles sit under the page's h1, as on the other tabs; the
+	// storage card's EmptyState title sits under its card title.
+	if n := strings.Count(panel, `<h2 class="pb-card__title"`); n != 3 {
+		t.Errorf("%d h2 card titles, want 3", n)
+	}
+	if !strings.Contains(panel, `<h3 class="pb-empty__title">Nothing to draw</h3>`) {
+		t.Errorf("EmptyState title is not an h3")
+	}
+	if strings.Contains(panel, "<h4") || strings.Contains(panel, `<h2 class="pb-empty__title"`) {
+		t.Errorf("heading level skipped or repeated in the panel")
+	}
+}
