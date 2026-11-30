@@ -12,8 +12,10 @@ import (
 	"time"
 
 	"github.com/Battleroid/lookout/internal/inventory"
+	"github.com/Battleroid/lookout/internal/logs"
 	"github.com/Battleroid/lookout/internal/pages"
 	"github.com/Battleroid/lookout/internal/readings"
+	"github.com/Battleroid/lookout/internal/sources/loki"
 	"github.com/Battleroid/lookout/internal/sources/prom"
 	"github.com/Battleroid/lookout/internal/web"
 )
@@ -32,6 +34,12 @@ func (failProm) QueryRange(context.Context, string, time.Time, time.Time, time.D
 // newSnapRouter serves the pages over snap, with Prometheus api (nil: not
 // configured) and no Loki.
 func newSnapRouter(t *testing.T, snap inventory.Snapshot, api readings.PromAPI) *web.Router {
+	t.Helper()
+	return newSnapRouterLoki(t, snap, api, nil)
+}
+
+// newSnapRouterLoki is newSnapRouter with Loki lk (nil: not configured).
+func newSnapRouterLoki(t *testing.T, snap inventory.Snapshot, api readings.PromAPI, lk logs.LokiAPI) *web.Router {
 	t.Helper()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	assets, err := web.NewAssets()
@@ -52,7 +60,11 @@ func newSnapRouter(t *testing.T, snap inventory.Snapshot, api readings.PromAPI) 
 			t.Fatal(err)
 		}
 	}
-	pages.New(pages.Deps{Render: rd, Errors: errs, Inv: snapInv{snap}, Readings: rdr}).Register(rt)
+	var svc *logs.Service
+	if lk != nil {
+		svc = logs.New(lk, time.Now)
+	}
+	pages.New(pages.Deps{Render: rd, Errors: errs, Inv: snapInv{snap}, Readings: rdr, Logs: svc}).Register(rt)
 	return rt
 }
 
@@ -314,5 +326,44 @@ func TestDiagramsHeadingOrder(t *testing.T) {
 	}
 	if strings.Contains(panel, "<h4") || strings.Contains(panel, `<h2 class="pb-empty__title"`) {
 		t.Errorf("heading level skipped or repeated in the panel")
+	}
+}
+
+// lokiStub is a Loki that fails every query, or, with stall, answers none
+// until the caller gives up.
+type lokiStub struct{ stall bool }
+
+func (l lokiStub) wait(ctx context.Context) error {
+	if l.stall {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return errors.New("loki: down")
+}
+
+func (l lokiStub) QueryRange(ctx context.Context, _ string, _, _ time.Time, _ int) (loki.QueryRangeResult, error) {
+	return loki.QueryRangeResult{}, l.wait(ctx)
+}
+
+func (l lokiStub) QueryRangeForward(ctx context.Context, _ string, _, _ time.Time, _ int) (loki.QueryRangeResult, error) {
+	return loki.QueryRangeResult{}, l.wait(ctx)
+}
+
+func (l lokiStub) QueryMatrix(ctx context.Context, _ string, _, _ time.Time, _ time.Duration) (loki.Matrix, error) {
+	return loki.Matrix{}, l.wait(ctx)
+}
+
+// A stalled Loki holds the stack page for one Loki timeout, not one per
+// lookup: the error tile and the container rates are fetched together.
+func TestStackPageLokiStalled(t *testing.T) {
+	h := newSnapRouterLoki(t, diagramSnap(), nil, lokiStub{stall: true})
+	start := time.Now()
+	rec := apiGet(h, "/stacks/crowd", "")
+	took := time.Since(start)
+	if rec.Code != 200 {
+		t.Fatalf("status %d", rec.Code)
+	}
+	if took > 6*time.Second {
+		t.Errorf("page took %v with Loki stalled, want under 6s", took)
 	}
 }

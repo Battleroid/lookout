@@ -316,7 +316,7 @@ func (s *Service) queryRate(ctx context.Context, stack string, end time.Time) (r
 }
 
 // ContainerRates returns each container's log lines and error lines per
-// minute over the 5 minutes ending at end, keyed by the container label. It
+// minute over the ratesWindow (5 minutes) ending at end, keyed by the container label. It
 // is one instant evaluation: QueryMatrix with start = end, whose single point
 // is the count over the window; the count is divided by 5. Errors are the
 // level="error" streams only. A container with lines but no error line has
@@ -386,7 +386,7 @@ func (s *Service) queryContainerRates(ctx context.Context, stack string, end tim
 	if err != nil {
 		return nil, err
 	}
-	q := "sum by (container, level) (count_over_time(" + sel + "[5m]))"
+	q := "sum by (container, level) (count_over_time(" + sel + "[" + strconv.Itoa(int(ratesWindow/time.Minute)) + "m]))"
 	m, err := s.c.QueryMatrix(ctx, q, end, end, time.Minute)
 	if err != nil {
 		return nil, err

@@ -107,8 +107,20 @@ func (p *Pages) stack(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	hasLogs := name != inventory.UnmanagedStack
+	now := time.Now()
+	var rates map[string]logs.Rate // nil with Loki down or off: the logging diagram shows no rates
 	if hasLogs {
+		// The container rates and the error tile are fetched together, so a
+		// stalled Loki holds the page for one Loki timeout, not two.
+		ratesDone := make(chan struct{})
+		go func() {
+			defer close(ratesDone)
+			if m, err := p.d.Logs.ContainerRates(r.Context(), name, now); err == nil {
+				rates = m
+			}
+		}()
 		sp.Tiles = append(sp.Tiles, p.errorRateTile(r.Context(), name))
+		<-ratesDone
 	}
 	sv := stackView{
 		StackPage: sp, Crumbs: stackCrumbs(name, ""), Down: downSources(snap, rd),
@@ -118,12 +130,6 @@ func (p *Pages) stack(w http.ResponseWriter, r *http.Request) {
 		Diagrams: hasLogs,
 	}
 	if hasLogs {
-		now := time.Now()
-		// Loki down or off: the logging edges carry no rate labels.
-		rates, err := p.d.Logs.ContainerRates(r.Context(), name, now)
-		if err != nil {
-			rates = nil
-		}
 		sv.TrafficGraph = topology.Traffic(sp.Stack, rd)
 		sv.LoggingGraph = topology.Logging(sp.Stack, rates)
 		sv.StorageGraph = topology.Storage(sp.Stack, rd, now)
