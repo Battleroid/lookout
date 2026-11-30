@@ -53,7 +53,7 @@ function init(root) {
   let stale = false; // a refresh came while the tab was hidden
   let ctl = null; // the AbortController of the fetch in flight
   let lastGood = null; // {from, to} of the last window the API answered
-  let resetNote = false; // show the bad-window sentence after the next answer
+  let resetSeq = 0; // the seq of the fetch that follows a bad-window reset; 0 for none
 
   const visible = () => !root.hidden && !document.hidden;
 
@@ -173,11 +173,21 @@ function init(root) {
     } catch (err) {
       if (err.name === 'AbortError' || mine !== seq) return;
       if (err.code === 'bad_window') {
-        // Back to the last window that worked: pbSet fires the one refetch.
-        resetNote = true;
+        if (mine === resetSeq) {
+          // The restored window was refused too: stop here.
+          resetSeq = 0;
+          notice('Time range not available', 'That range is not allowed. Pick a range from 5 minutes to 30 days.');
+          for (const c of charts.values()) showEmpty(c, 'Metrics unavailable', 'The metrics could not be loaded.');
+          return;
+        }
+        // Back to the last window that worked: pbSet fires the one refetch,
+        // which is the next seq.
         const back = lastGood || { from: 'now-1h', to: 'now' };
-        if (range.pbSet(back.from, back.to)) return;
-        resetNote = false;
+        const next = seq + 1;
+        if (range.pbSet(back.from, back.to) && seq === next) {
+          resetSeq = next;
+          return;
+        }
       }
       notice('Metrics unavailable', err.message);
       for (const c of charts.values()) showEmpty(c, 'Metrics unavailable', 'The metrics could not be loaded.');
@@ -186,8 +196,8 @@ function init(root) {
     if (mine !== seq) return;
     lastGood = { from: r.from, to: r.to };
     const problems = Array.isArray(res.problems) ? res.problems.map(String) : [];
-    if (resetNote) {
-      resetNote = false;
+    if (mine === resetSeq) {
+      resetSeq = 0;
       notice('Time range not available', 'That range is not allowed, so the last one was restored. Use a range from 5 minutes to 30 days.');
     } else if (problems.length > 0) notice('Some metrics are unavailable', problems.join('; '));
     else clearNotice();
