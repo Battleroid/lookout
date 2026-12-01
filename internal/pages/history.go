@@ -33,7 +33,8 @@ type EventRow struct {
 	Rest       string
 	BoldHref   string
 	InStack    string // the stack to name after the title ("" for none)
-	// InStackHref links InStack to its page; "" for a stack that is gone.
+	// InStackHref links InStack to its page; "" for a stack that is gone,
+	// whose name is then bold text.
 	InStackHref string
 	Detail      string
 	At          time.Time
@@ -64,6 +65,8 @@ type changesView struct {
 	HistoryView
 	Kinds []kindChoice
 	Stack string // the ?stack= filter, "" for none
+	// StackLive says Stack is in the snapshot, so its name links to its page.
+	StackLive bool
 }
 
 type kindChoice struct {
@@ -273,7 +276,7 @@ func (p *Pages) changesPage(w http.ResponseWriter, r *http.Request) {
 	for _, st := range p.d.Inv.Snapshot().Stacks {
 		live[st.Name] = true
 	}
-	cv := changesView{HistoryView: p.historyList(r.Context(), q, true, live), Stack: q.Stack}
+	cv := changesView{HistoryView: p.historyList(r.Context(), q, true, live), Stack: q.Stack, StackLive: live[q.Stack]}
 	for _, k := range history.Kinds() {
 		cv.Kinds = append(cv.Kinds, kindChoice{Value: string(k), Label: strings.ReplaceAll(string(k), "_", " "), Checked: slices.Contains(q.Kinds, k)})
 	}

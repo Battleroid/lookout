@@ -304,7 +304,7 @@ func TestChangesLinksOnlyCurrentStacks(t *testing.T) {
 	)
 	body := get(rt, "/changes").Body.String()
 	for _, want := range []string{
-		`Stack <b>blog</b> disappeared`, `<b>blog-web</b> restarted in blog</p>`,
+		`Stack <b>blog</b> disappeared`, `<b>blog-web</b> restarted in <b>blog</b></p>`,
 		`Stack <b><a class="pb-link" href="/stacks/shop">shop</a></b> appeared`,
 		`<b>wiki-web</b> restarted in <a class="pb-link" href="/stacks/wiki">wiki</a>`,
 	} {
@@ -314,6 +314,14 @@ func TestChangesLinksOnlyCurrentStacks(t *testing.T) {
 	}
 	if strings.Contains(body, `href="/stacks/blog"`) {
 		t.Error("a link to the gone stack blog")
+	}
+	// The stack filter's heading too.
+	body = get(rt, "/changes?stack=blog").Body.String()
+	if !strings.Contains(body, `Showing changes for <b>blog</b>.`) || strings.Contains(body, `href="/stacks/blog"`) {
+		t.Error("the filter heading links the gone stack blog")
+	}
+	if body = get(rt, "/changes?stack=shop").Body.String(); !strings.Contains(body, `Showing changes for <a class="pb-link" href="/stacks/shop">shop</a>.`) {
+		t.Error("the filter heading does not link the current stack shop")
 	}
 }
 

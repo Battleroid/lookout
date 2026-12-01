@@ -68,6 +68,9 @@ async function openPalette() {
   await expect(palette().locator('input')).toBeFocused();
   await expect(palette().locator('.pb-cmd__list')).not.toHaveAttribute('aria-busy', 'true');
   await expect(palette().locator('.pb-cmd__item').first()).toBeAttached();
+  // The kit's dialog fades in (pb-pop, from opacity 0): until it ends, axe can measure half-faded text.
+  await palette().evaluate((d) => Promise.all(d.getAnimations({ subtree: true })
+    .filter((a) => a.effect?.getTiming().iterations !== Infinity).map((a) => a.finished)));
 }
 
 // panels are the stack page's tab panels. showPanel opens one by its hash and asserts that it, and only it, is on screen.

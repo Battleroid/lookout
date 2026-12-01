@@ -224,7 +224,7 @@ scripts. Sparkline paths are plain strings in d="" (the "spark" func).
 {{define "history.body"}}{{if .Notice}}{{template "notice" .Notice}}
 {{else if .Days}}  <ol class="pb-timeline">
 {{range .Days}}    <li class="pb-timeline__day">{{.Label}}</li>
-{{range .Events}}    <li class="pb-event"{{if .Status}} data-status="{{.Status}}"{{end}}><span class="pb-event__mark"><span class="pb-icon pb-icon--{{.Icon}}"></span></span><p class="pb-event__title">{{.Lead}}<b>{{if .BoldHref}}<a class="pb-link" href="{{.BoldHref}}">{{.Bold}}</a>{{else}}{{.Bold}}{{end}}</b>{{.Rest}}{{if .InStack}} in {{if .InStackHref}}<a class="pb-link" href="{{.InStackHref}}">{{.InStack}}</a>{{else}}{{.InStack}}{{end}}{{end}}</p><time class="pb-event__time pb-reltime" datetime="{{iso .At}}">{{.Clock}}</time>{{if .Detail}}<p class="pb-event__body">{{.Detail}}</p>{{end}}</li>
+{{range .Events}}    <li class="pb-event"{{if .Status}} data-status="{{.Status}}"{{end}}><span class="pb-event__mark"><span class="pb-icon pb-icon--{{.Icon}}"></span></span><p class="pb-event__title">{{.Lead}}<b>{{if .BoldHref}}<a class="pb-link" href="{{.BoldHref}}">{{.Bold}}</a>{{else}}{{.Bold}}{{end}}</b>{{.Rest}}{{if .InStack}} in {{if .InStackHref}}<a class="pb-link" href="{{.InStackHref}}">{{.InStack}}</a>{{else}}<b>{{.InStack}}</b>{{end}}{{end}}</p><time class="pb-event__time pb-reltime" datetime="{{iso .At}}">{{.Clock}}</time>{{if .Detail}}<p class="pb-event__body">{{.Detail}}</p>{{end}}</li>
 {{end}}{{end}}  </ol>
 {{if .OlderHref}}  <p><a class="pb-link" href="{{.OlderHref}}">Older changes</a></p>
 {{end}}{{else}}  <div class="pb-card">
