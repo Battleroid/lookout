@@ -101,9 +101,10 @@ func Diff(stack string, old, cur *StackFP) []Event {
 			ev(HealthChanged, transition(ov, cv))
 		}
 		// A newer oom event is a kill. The inspect flag turning on with no
-		// newer event catches an event the stream missed; a kill with both
-		// is one event.
-		if c.LastOOMAt > o.LastOOMAt || (!o.OOMKilled && c.OOMKilled && c.LastOOMAt == o.LastOOMAt) {
+		// newer event catches an event the stream missed, or one from while
+		// Lookout was down (oom times live in memory, so the first build
+		// after a restart has none); a kill with both is one event.
+		if c.LastOOMAt > o.LastOOMAt || (!o.OOMKilled && c.OOMKilled && c.LastOOMAt <= o.LastOOMAt) {
 			ev(OOMKilled, "")
 		}
 		slices.SortStableFunc(evs, func(a, b Event) int { return cmp.Compare(a.Kind, b.Kind) })

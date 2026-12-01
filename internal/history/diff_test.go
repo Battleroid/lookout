@@ -95,6 +95,11 @@ func TestDiffKinds(t *testing.T) {
 		{"oom flag, event missed", mut(setC("db", func(c *history.ContainerFP) { c.LastOOMAt = 1000 })), mut(setC("db", func(c *history.ContainerFP) { c.LastOOMAt, c.OOMKilled = 1000, true })),
 			[]history.Event{ev(history.OOMKilled, "db", "")}},
 		{"oom event gone", mut(setC("db", func(c *history.ContainerFP) { c.LastOOMAt = 1000 })), base(), nil},
+		// Oom times live in memory, so after a Lookout restart the first
+		// build has none: a kill while Lookout was down shows only as the
+		// flag, under an older stored time.
+		{"oom flag after a lookout restart", mut(setC("db", func(c *history.ContainerFP) { c.LastOOMAt = 1000 })), mut(setC("db", func(c *history.ContainerFP) { c.OOMKilled = true })),
+			[]history.Event{ev(history.OOMKilled, "db", "")}},
 		{"route added", base(), mut(func(s *history.StackFP) { s.Routes = []string{"a.example.com /", "b.example.com /x"} }),
 			[]history.Event{ev(history.RouteAdded, "b.example.com /x", "")}},
 		{"route removed", base(), mut(func(s *history.StackFP) { s.Routes = nil }),

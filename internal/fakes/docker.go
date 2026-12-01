@@ -98,8 +98,11 @@ func (w *World) serveDockerSwitch(rw http.ResponseWriter, r *http.Request) {
 //
 // Each op is a transition a real daemon makes (moby daemon/monitor.go,
 // daemon/start.go, daemon/container/state.go):
-//   - restart: a restart-policy restart, the only kind that bumps
-//     RestartCount (a manual docker restart does not).
+//   - restart: RestartCount goes up as a restart-policy restart makes it
+//     (the only kind that bumps it; a manual docker restart does not), but
+//     the events are a manual docker restart's (kill, die, stop, start,
+//     restart). Lookout reads no meaning into those actions; any of them
+//     only schedules a rebuild.
 //   - recreate, image: a new container with a new ID and RestartCount 0;
 //     a container's image is fixed at create, so a new image is a recreate.
 //   - oom: an OOM kill with no restart policy; the container stays exited

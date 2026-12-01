@@ -1,10 +1,11 @@
 -- Change history: the two tables derived from the inventory, and nothing else
 -- copied from it. stack_fingerprints holds each managed stack's last seen
 -- fingerprint (JSON of names, image refs and IDs, states, health, restart
--- counts, the OOM flag, route keys and volume names; never env, labels or
--- command lines). changes holds the events found by diffing a new build
--- against it, kept for 180 days. Fingerprints are never pruned. Each list
--- filter (stack, kind) and the last-change lookup searches its own index.
+-- counts, the OOM flag and the last OOM event time, route keys and volume
+-- names; never env, labels or command lines). changes holds the events
+-- found by diffing a new build against it, kept for 180 days. Fingerprints
+-- are never pruned. Each list filter (stack, kind) and the last-change
+-- lookup searches its own index.
 CREATE TABLE stack_fingerprints (
   stack      TEXT PRIMARY KEY,
   fp         TEXT NOT NULL,                     -- JSON history.StackFP
