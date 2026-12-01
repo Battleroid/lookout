@@ -39,14 +39,26 @@ type pageData struct {
 	CSRF string
 	Site string
 	Auth bool
+	// Nav is the navigation's live numbers; the zero Nav for auth pages and
+	// requests without a principal.
+	Nav Nav
 }
+
+// Nav is what the main navigation shows besides its links. Firing is the
+// number of firing alerts; the Alerts item shows it when above zero.
+type Nav struct{ Firing int }
 
 // Renderer executes page templates.
 type Renderer struct {
 	pages  map[string]*template.Template
 	assets *Assets
 	log    *slog.Logger
+	nav    func() Nav
 }
+
+// SetNav sets the function Page calls for the navigation's numbers, only for
+// AppShell pages with a principal. Call it once, before serving.
+func (rd *Renderer) SetNav(f func() Nav) { rd.nav = f }
 
 // NewRenderer parses every template. templates/_layout holds the document and
 // its frame; every other templates/<feature>/<page>.html is a page, named
@@ -100,6 +112,9 @@ func (rd *Renderer) Page(w http.ResponseWriter, r *http.Request, status int, pag
 		CSRF: csrfTokenFrom(r.Context()),
 		Site: "Lookout",
 		Auth: strings.HasPrefix(page, "auth/") || strings.HasPrefix(page, "core/"),
+	}
+	if rd.nav != nil && d.P != nil && !d.Auth {
+		d.Nav = rd.nav()
 	}
 	if err := t.ExecuteTemplate(&buf, "base", d); err != nil {
 		rd.log.Error("render failed", "page", page, "err", err)

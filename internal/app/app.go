@@ -137,7 +137,16 @@ func New(cfg config.Config, log *slog.Logger, opts ...Option) (a *App, err error
 		return nil, fmt.Errorf("LOOKOUT_GRAFANA_URL: %w", err)
 	}
 	streams, stopStreams := context.WithCancel(context.Background())
-	pages.New(pages.Deps{Render: rd, Errors: errs, Inv: src.Inv, Readings: src.Readings, Grafana: links, Logs: src.Logs, Shutdown: streams}).Register(rt)
+	pd := pages.Deps{Render: rd, Errors: errs, Inv: src.Inv, Readings: src.Readings, Grafana: links, Logs: src.Logs, Shutdown: streams}
+	// A nil source stays a nil interface: a typed nil pointer would look configured.
+	if src.AM != nil {
+		pd.Silences = src.AM
+	}
+	if src.Prom != nil {
+		pd.Rules = src.Prom
+	}
+	rd.SetNav(pages.NavFunc(src.Inv))
+	pages.New(pd).Register(rt)
 	registerInventoryAPI(rt, src.Inv)
 	rt.Handle(web.Route{Pattern: "GET /static/", Access: web.AccessPublic, Handler: assets.Handler()})
 	rt.Handle(web.Route{Pattern: "/", Access: web.AccessPublic, Handler: http.HandlerFunc(errs.NotFound)})

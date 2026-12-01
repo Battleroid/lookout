@@ -26,8 +26,10 @@ const sourceTimeout = 5 * time.Second
 // Run.
 type Sources struct {
 	Inv       *inventory.Inventory
-	Readings  *readings.Reader // nil unless Prometheus is configured
-	Logs      *logs.Service    // nil unless Loki is configured
+	Readings  *readings.Reader     // nil unless Prometheus is configured
+	Logs      *logs.Service        // nil unless Loki is configured
+	AM        *alertmanager.Client // nil unless Alertmanager is configured
+	Prom      *prom.Client         // nil unless Prometheus is configured
 	manifests *manifest.Poller
 	caddy     *caddyfile.Poller
 }
@@ -48,6 +50,7 @@ func NewSources(cfg config.Config, log *slog.Logger, onBuild func(inventory.Snap
 	if sc.Prometheus != "" {
 		pc := prom.New(sc.Prometheus, httpx.New(sourceTimeout, 16<<20))
 		d.Prom = pc
+		s.Prom = pc
 		r, err := readings.New(pc, sc.ZFSMetricsPrefix, time.Now, log)
 		if err != nil {
 			return nil, err
@@ -61,7 +64,8 @@ func NewSources(cfg config.Config, log *slog.Logger, onBuild func(inventory.Snap
 		s.Logs = logs.New(loki.New(sc.Loki, httpx.New(sourceTimeout, 16<<20)), time.Now)
 	}
 	if sc.Alertmanager != "" {
-		d.AM = alertmanager.New(sc.Alertmanager, httpx.New(sourceTimeout, 2<<20))
+		s.AM = alertmanager.New(sc.Alertmanager, httpx.New(sourceTimeout, 2<<20))
+		d.AM = s.AM
 	}
 	if sc.ManifestDir != "" {
 		s.manifests = manifest.NewPoller(sc.ManifestDir, log)

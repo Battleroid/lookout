@@ -46,6 +46,8 @@ type DiskSummary struct {
 type AlertRow struct {
 	Name, Severity, Stack, Summary string
 	StartsAt                       time.Time
+	// Why is "silenced" or "inhibited" for a suppressed alert, else "".
+	Why string
 }
 
 // StackRow is one line of the stack table. CPU (cores) and Mem (bytes) are

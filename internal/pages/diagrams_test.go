@@ -184,7 +184,7 @@ func TestDiagramsDataStyleNumeric(t *testing.T) {
 	body := diagramsPage(t, diagramSnap(), nil, "crowd")
 	// Only diagram and node attributes: other panels may carry their own.
 	panel := body[strings.Index(body, `id="panel-diagrams"`):]
-	panel = panel[:strings.Index(panel, `id="panel-networks"`)]
+	panel = panel[:strings.Index(panel, `id="panel-alerts"`)]
 	ms := styleRE.FindAllStringSubmatch(panel, -1)
 	if len(ms) != 3+23 {
 		t.Errorf("%d data-style attributes, want 26", len(ms))
@@ -208,7 +208,7 @@ func TestDiagramsHostileText(t *testing.T) {
 		t.Errorf("hostile host does not appear as text")
 	}
 	panel := body[strings.Index(body, `id="panel-diagrams"`):]
-	panel = panel[:strings.Index(panel, `id="panel-networks"`)]
+	panel = panel[:strings.Index(panel, `id="panel-alerts"`)]
 	if !strings.Contains(panel, `<span class="pb-node__name pb-truncate" title="&lt;img&gt;.crowd.example.com">&lt;img&gt;.crowd.example.com</span>`) {
 		t.Errorf("hostile host is not escaped text, and an escaped title, in a node name")
 	}
@@ -320,7 +320,7 @@ func TestDiagramsDownNodeDot(t *testing.T) {
 func TestDiagramsHeadingOrder(t *testing.T) {
 	body := diagramsPage(t, diagramSnap(), nil, "bare")
 	panel := body[strings.Index(body, `id="panel-diagrams"`):]
-	panel = panel[:strings.Index(panel, `id="panel-networks"`)]
+	panel = panel[:strings.Index(panel, `id="panel-alerts"`)]
 	// Card titles sit under the page's h1, as on the other tabs; the
 	// storage card's EmptyState title sits under its card title.
 	if n := strings.Count(panel, `<h2 class="pb-card__title"`); n != 3 {
@@ -341,7 +341,7 @@ func diagramsPanel(body string) string {
 		return ""
 	}
 	panel := body[i:]
-	return panel[:strings.Index(panel, `id="panel-networks"`)]
+	return panel[:strings.Index(panel, `id="panel-alerts"`)]
 }
 
 // lokiStub is a Loki that fails every query, or, with stall, answers none

@@ -32,6 +32,10 @@ type Deps struct {
 	Readings *readings.Reader // nil when Prometheus is not configured
 	Grafana  *grafana.Links   // nil when Grafana is not configured; links are then ""
 	Logs     *logs.Service    // nil when Loki is not configured
+	// Silences and Rules list Alertmanager silences and Prometheus rules.
+	// nil, not a typed nil pointer, when the source is not configured.
+	Silences SilenceSource
+	Rules    RuleSource
 	// Shutdown is done when the server starts shutting down; open log tails
 	// then end. nil: they end only with their request.
 	Shutdown context.Context
@@ -47,12 +51,14 @@ type Pages struct {
 	// rates looks up a stack's container log rates: d.Logs.ContainerRates,
 	// which a test may replace.
 	rates func(ctx context.Context, stack string, end time.Time) (map[string]logs.Rate, error)
+	// alerts looks up silences and rules, cached.
+	alerts *alertFetcher
 }
 
 // New builds the pages.
 func New(d Deps) *Pages {
 	return &Pages{d: d, tail: defaultTailOptions(), tails: newTailLimiter(), fetches: make(chan struct{}, maxFetches),
-		rates: d.Logs.ContainerRates}
+		rates: d.Logs.ContainerRates, alerts: newAlertFetcher(d.Silences, d.Rules, time.Now)}
 }
 
 // loadingRefresh is how often the loading page reloads itself, in seconds.
@@ -65,6 +71,7 @@ func (p *Pages) Register(r *web.Router) {
 	r.Handle(web.Route{Pattern: "GET /api/stacks/{name}/metrics", Access: web.AccessReader, Handler: http.HandlerFunc(p.metricsStackFetch)})
 	r.Handle(web.Route{Pattern: "GET /api/stacks/{name}/c/{container}/metrics", Access: web.AccessReader, Handler: http.HandlerFunc(p.metricsContainerFetch)})
 	r.Handle(web.Route{Pattern: "GET /{$}", Access: web.AccessReader, Handler: http.HandlerFunc(p.host)})
+	r.Handle(web.Route{Pattern: "GET /alerts", Access: web.AccessReader, Handler: http.HandlerFunc(p.alertsPage)})
 	r.Handle(web.Route{Pattern: "GET /stacks/{name}", Access: web.AccessReader, Handler: http.HandlerFunc(p.stack)})
 	r.Handle(web.Route{Pattern: "GET /stacks/{name}/c/{container}", Access: web.AccessReader, Handler: http.HandlerFunc(p.container)})
 }
@@ -114,7 +121,19 @@ func (p *Pages) stack(w http.ResponseWriter, r *http.Request) {
 	hasLogs := name != inventory.UnmanagedStack
 	now := time.Now()
 	var rates map[string]logs.Rate // nil with Loki down or off: the logging diagram shows no rates
+	var ad alertsData
 	if hasLogs {
+		// Silences and rules are looked up alongside Loki, never after it.
+		alertsDone := make(chan struct{})
+		go func() {
+			defer close(alertsDone)
+			defer func() {
+				if recover() != nil {
+					slog.Error("pages: alerts lookup panicked; the Alerts tab has no silences or rules")
+				}
+			}()
+			ad = p.alerts.get(r.Context())
+		}()
 		// The container rates and the error tile are fetched together, so a
 		// stalled Loki holds the page for one Loki timeout, not two.
 		ratesDone := make(chan struct{})
@@ -135,18 +154,20 @@ func (p *Pages) stack(w http.ResponseWriter, r *http.Request) {
 		}()
 		sp.Tiles = append(sp.Tiles, p.errorRateTile(r.Context(), name))
 		<-ratesDone
+		<-alertsDone
 	}
 	sv := stackView{
 		StackPage: sp, Crumbs: stackCrumbs(name, ""), Down: downSources(snap, rd),
 		Logs: hasLogs, GrafanaBase: p.d.Grafana.Base(),
 		Metrics: hasLogs, Charts: stackChartSlots, Targets: p.targetRows(sp.Stack.Targets), TargetsDown: promDown(snap, rd),
 		MetricsOff: p.d.Readings == nil, LogsOff: p.d.Logs == nil,
-		Diagrams: hasLogs,
+		Diagrams: hasLogs, Alerts: hasLogs,
 	}
 	if hasLogs {
 		sv.TrafficGraph = topology.Traffic(sp.Stack, rd)
 		sv.LoggingGraph = topology.Logging(sp.Stack, rates)
 		sv.StorageGraph = topology.Storage(sp.Stack, rd, now)
+		sv.AlertsView = StackAlerts(sp.Stack, ad.Silences, ad.Rules).withSources(ad)
 	}
 	p.d.Render.Page(w, r, http.StatusOK, "pages/stack", web.View{Title: name, Path: r.URL.Path, Data: sv})
 }
@@ -174,6 +195,18 @@ func (p *Pages) errorRateTile(ctx context.Context, stack string) StackTile {
 		t.Text, t.Series = "", ser
 	}
 	return t
+}
+
+// alertsPage is /alerts: firing and suppressed alerts from the snapshot, with
+// the silences and rules the sources give.
+func (p *Pages) alertsPage(w http.ResponseWriter, r *http.Request) {
+	snap, ok := p.built(w, r)
+	if !ok {
+		return
+	}
+	ad := p.alerts.get(r.Context())
+	v := HostAlerts(snap, ad.Silences, ad.Rules).withSources(ad)
+	p.d.Render.Page(w, r, http.StatusOK, "pages/alerts", web.View{Title: "Alerts", Path: r.URL.Path, Data: alertsView{AlertsView: v, Host: true, Down: downSources(snap, p.d.Readings.Read(r.Context()))}})
 }
 
 func (p *Pages) container(w http.ResponseWriter, r *http.Request) {
