@@ -406,29 +406,48 @@ func clampLimit(n int) int {
 
 // listSQL builds List's query: it reads limit+1 rows, so List can tell
 // whether another page follows. The (at, id) row value keeps the cursor on
-// the index.
+// the index. Several kinds without a stack are one SELECT per kind, merged:
+// each reads changes_kind_at in order, where one SELECT with kind IN (...)
+// would sort every row of those kinds.
 func listSQL(q ListQuery, limit int) (string, []any) {
+	const cols = "SELECT id, at, stack, kind, subject, detail FROM changes"
+	const order = " ORDER BY at DESC, id DESC LIMIT ?"
+	kinds := slices.Clone(q.Kinds)
+	slices.Sort(kinds)
+	kinds = slices.Compact(kinds)
 	var where []string
 	var args []any
-	if q.Stack != "" {
-		where = append(where, "stack = ?")
-		args = append(args, q.Stack)
-	}
-	if len(q.Kinds) > 0 {
-		where = append(where, "kind IN (?"+strings.Repeat(", ?", len(q.Kinds)-1)+")")
-		for _, k := range q.Kinds {
-			args = append(args, string(k))
-		}
-	}
 	if q.Before != nil {
 		where = append(where, "(at, id) < (?, ?)")
 		args = append(args, q.Before.At, q.Before.ID)
 	}
-	query := "SELECT id, at, stack, kind, subject, detail FROM changes"
-	if len(where) > 0 {
-		query += " WHERE " + strings.Join(where, " AND ")
+	if q.Stack == "" && len(kinds) > 1 {
+		arms := make([]string, len(kinds))
+		var all []any
+		for i, k := range kinds {
+			arms[i] = cols + " WHERE " + strings.Join(append([]string{"kind = ?"}, where...), " AND ")
+			all = append(append(all, string(k)), args...)
+		}
+		return strings.Join(arms, " UNION ALL ") + order, append(all, limit+1)
 	}
-	return query + " ORDER BY at DESC, id DESC LIMIT ?", append(args, limit+1)
+	var filter []string
+	var fargs []any
+	if q.Stack != "" {
+		filter = append(filter, "stack = ?")
+		fargs = append(fargs, q.Stack)
+	}
+	if len(kinds) > 0 {
+		filter = append(filter, "kind IN (?"+strings.Repeat(", ?", len(kinds)-1)+")")
+		for _, k := range kinds {
+			fargs = append(fargs, string(k))
+		}
+	}
+	filter, fargs = append(filter, where...), append(fargs, args...)
+	query := cols
+	if len(filter) > 0 {
+		query += " WHERE " + strings.Join(filter, " AND ")
+	}
+	return query + order, append(fargs, limit+1)
 }
 
 // List returns one page of changes, newest first, and the cursor for the
@@ -464,9 +483,21 @@ func (s *Store) List(ctx context.Context, q ListQuery) ([]Change, *Cursor, error
 	return out, &Cursor{At: ats[limit-1], ID: out[limit-1].ID}, nil
 }
 
-// LastChange returns the time of each stack's newest change.
-func (s *Store) LastChange(ctx context.Context) (map[string]time.Time, error) {
-	rows, err := s.d.R.QueryContext(ctx, `SELECT stack, max(at) FROM changes GROUP BY stack`)
+// lastChangeSQL is LastChange's query: one indexed max(at) per stack named,
+// so its cost follows the number of stacks, not of changes.
+func lastChangeSQL(stacks []string) (string, []any) {
+	if stacks == nil {
+		stacks = []string{}
+	}
+	names, _ := json.Marshal(stacks) // a []string always marshals
+	return `SELECT s.value, (SELECT max(at) FROM changes WHERE stack = s.value) FROM json_each(?) AS s`, []any{string(names)}
+}
+
+// LastChange returns the time of the newest change of each of stacks; a
+// stack without one is left out.
+func (s *Store) LastChange(ctx context.Context, stacks []string) (map[string]time.Time, error) {
+	query, args := lastChangeSQL(stacks)
+	rows, err := s.d.R.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("history: last change: %w", err)
 	}
@@ -474,11 +505,13 @@ func (s *Store) LastChange(ctx context.Context) (map[string]time.Time, error) {
 	out := map[string]time.Time{}
 	for rows.Next() {
 		var stack string
-		var at int64
+		var at sql.NullInt64
 		if err := rows.Scan(&stack, &at); err != nil {
 			return nil, fmt.Errorf("history: last change: %w", err)
 		}
-		out[stack] = db.Time(at)
+		if at.Valid {
+			out[stack] = db.Time(at.Int64)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("history: last change: %w", err)

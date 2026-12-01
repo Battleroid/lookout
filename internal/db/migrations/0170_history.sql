@@ -3,7 +3,8 @@
 -- fingerprint (JSON of names, image refs and IDs, states, health, restart
 -- counts, the OOM flag, route keys and volume names; never env, labels or
 -- command lines). changes holds the events found by diffing a new build
--- against it, kept for 180 days. Fingerprints are never pruned.
+-- against it, kept for 180 days. Fingerprints are never pruned. Each list
+-- filter (stack, kind) and the last-change lookup searches its own index.
 CREATE TABLE stack_fingerprints (
   stack      TEXT PRIMARY KEY,
   fp         TEXT NOT NULL,                     -- JSON history.StackFP
@@ -20,3 +21,4 @@ CREATE TABLE changes (
 ) STRICT;
 CREATE INDEX changes_stack_at ON changes (stack, at DESC, id DESC);
 CREATE INDEX changes_at ON changes (at DESC, id DESC);
+CREATE INDEX changes_kind_at ON changes (kind, at DESC, id DESC);

@@ -111,7 +111,7 @@ func (p *Pages) host(w http.ResponseWriter, r *http.Request) {
 				slog.Error("pages: last change lookup panicked; the column shows dashes")
 			}
 		}()
-		last = p.lastChanges(r.Context())
+		last = p.lastChanges(r.Context(), snap)
 	}()
 	hp := HostView(snap, p.d.Readings.Read(r.Context()))
 	<-lastDone

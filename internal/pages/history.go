@@ -269,15 +269,20 @@ func (p *Pages) changesPage(w http.ResponseWriter, r *http.Request) {
 	p.d.Render.Page(w, r, http.StatusOK, "pages/changes", web.View{Title: "Changes", Path: r.URL.Path, Data: cv})
 }
 
-// lastChanges looks up each stack's newest change time, nil when History is
-// off or the query fails or times out. Every cell then shows a dash.
-func (p *Pages) lastChanges(ctx context.Context) map[string]time.Time {
+// lastChanges looks up the newest change time of each of the snapshot's
+// stacks, nil when History is off or the query fails or times out. Every cell
+// then shows a dash.
+func (p *Pages) lastChanges(ctx context.Context, snap inventory.Snapshot) map[string]time.Time {
 	if p.d.History == nil {
 		return nil
 	}
+	names := make([]string, len(snap.Stacks))
+	for i, st := range snap.Stacks {
+		names[i] = st.Name
+	}
 	ctx, cancel := context.WithTimeout(ctx, lastChangeLimit)
 	defer cancel()
-	m, err := p.d.History.LastChange(ctx)
+	m, err := p.d.History.LastChange(ctx, names)
 	if err != nil {
 		slog.Warn("pages: last change lookup failed", "err", err)
 		return nil

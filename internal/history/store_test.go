@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -192,12 +193,20 @@ func TestApplyChanges(t *testing.T) {
 		t.Fatalf("kinds: %s", summary(got))
 	}
 
-	last, err := s.LastChange(context.Background())
+	// LastChange answers for the stacks asked about; one without changes is
+	// left out.
+	last, err := s.LastChange(context.Background(), []string{"shop", "blog", "wiki", "quiet"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(last) != 3 || last["shop"].UnixMilli() != at || last["blog"].UnixMilli() != at || last["wiki"].UnixMilli() != at {
 		t.Fatalf("last change %v", last)
+	}
+	if last, err := s.LastChange(context.Background(), []string{"wiki"}); err != nil || len(last) != 1 || last["wiki"].UnixMilli() != at {
+		t.Fatalf("last change of wiki %v, %v", last, err)
+	}
+	if last, err := s.LastChange(context.Background(), nil); err != nil || len(last) != 0 {
+		t.Fatalf("last change of no stacks %v, %v", last, err)
 	}
 }
 
@@ -517,30 +526,95 @@ func TestListCursor(t *testing.T) {
 	}
 }
 
-// Review Focus 4: with 50,000 rows both list queries answer from an index.
+// Several kinds without a stack are read as one merged query per kind: its
+// pages are the kinds' rows in the same order, with no row lost or repeated
+// at a page edge, and a repeated kind changes nothing.
+func TestListKindsPaging(t *testing.T) {
+	s, d, _ := newStore(t)
+	kinds := []string{"restarted", "oom_killed", "health_changed", "volume_added"}
+	err := d.Tx(context.Background(), func(tx *sql.Tx) error {
+		for i := range 90 {
+			// Runs of equal at, so pages break inside a group of one build.
+			if _, err := tx.Exec(`INSERT INTO changes (at, stack, kind, subject, detail) VALUES (?, ?, ?, 'c', '')`,
+				5000+i/7, []string{"shop", "blog"}[i%2], kinds[i%len(kinds)]); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	full, _, err := s.List(ctx, history.ListQuery{Limit: 1000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []history.Kind{history.Restarted, history.OOMKilled, history.HealthChanged}
+	var ids []int64
+	for _, c := range full {
+		if slices.Contains(want, c.Kind) {
+			ids = append(ids, c.ID)
+		}
+	}
+	q := history.ListQuery{Kinds: append(want, history.Restarted), Limit: 4}
+	var got []int64
+	for pages := 0; ; pages++ {
+		page, next, err := s.List(ctx, q)
+		if err != nil || pages > 30 {
+			t.Fatalf("page %d: %v", pages, err)
+		}
+		for _, c := range page {
+			got = append(got, c.ID)
+		}
+		if next == nil {
+			break
+		}
+		q.Before = next
+	}
+	if !slices.Equal(got, ids) {
+		t.Fatalf("paged %v\nwant  %v", got, ids)
+	}
+}
+
+// Review Focus 4: with 50,000 rows the list and last-change queries answer
+// from an index. A query with a filter must SEARCH an index: a SCAN, even of
+// an index, reads every row when the filter is rare. Only the unfiltered
+// list scans, and its LIMIT stops it.
 func TestListUsesIndex(t *testing.T) {
 	_, d, _ := newStore(t)
 	ctx := context.Background()
 	if _, err := d.W.ExecContext(ctx, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50000)
 		INSERT INTO changes (at, stack, kind, subject, detail)
-		SELECT 1000000 + i / 3, 'stack' || (i % 25), 'restarted', 'web', '' FROM n`); err != nil {
+		SELECT 1000000 + i / 3, 'stack' || (i % 25), CASE WHEN i % 100 = 0 THEN 'oom_killed' ELSE 'restarted' END, 'web', '' FROM n`); err != nil {
 		t.Fatal(err)
 	}
 	cur := &history.Cursor{At: 1010000, ID: 30000}
+	two := []history.Kind{history.Restarted, history.OOMKilled}
+	one := []history.Kind{history.OOMKilled}
+	list := func(q history.ListQuery) func() (string, []any) {
+		return func() (string, []any) { return history.ListSQL(q) }
+	}
 	for _, tc := range []struct {
-		name  string
-		q     history.ListQuery
-		index string
+		name   string
+		sql    func() (string, []any)
+		index  string // the index the plan must use; "" for any
+		search bool   // every step that reads changes is a SEARCH
 	}{
-		{"stack", history.ListQuery{Stack: "stack3"}, "changes_stack_at"},
-		{"stack cursor", history.ListQuery{Stack: "stack3", Before: cur}, "changes_stack_at"},
-		{"stack kinds cursor", history.ListQuery{Stack: "stack3", Before: cur, Kinds: []history.Kind{history.Restarted, history.OOMKilled}}, "changes_stack_at"},
-		{"all", history.ListQuery{}, "changes_at"},
-		{"all cursor", history.ListQuery{Before: cur}, "changes_at"},
-		{"all kinds cursor", history.ListQuery{Before: cur, Kinds: []history.Kind{history.Restarted}}, "changes_at"},
+		{"stack", list(history.ListQuery{Stack: "stack3"}), "changes_stack_at", true},
+		{"stack cursor", list(history.ListQuery{Stack: "stack3", Before: cur}), "changes_stack_at", true},
+		{"stack kinds", list(history.ListQuery{Stack: "stack3", Kinds: two}), "", true},
+		{"stack kinds cursor", list(history.ListQuery{Stack: "stack3", Before: cur, Kinds: two}), "", true},
+		{"all", list(history.ListQuery{}), "changes_at", false},
+		{"all cursor", list(history.ListQuery{Before: cur}), "changes_at", true},
+		{"kind", list(history.ListQuery{Kinds: one}), "changes_kind_at", true},
+		{"kind cursor", list(history.ListQuery{Before: cur, Kinds: one}), "changes_kind_at", true},
+		{"kinds", list(history.ListQuery{Kinds: two}), "changes_kind_at", true},
+		{"kinds cursor", list(history.ListQuery{Before: cur, Kinds: two}), "changes_kind_at", true},
+		{"last change", func() (string, []any) { return history.LastChangeSQL([]string{"stack1", "stack3", "none"}) }, "changes_stack_at", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			query, args := history.ListSQL(tc.q)
+			query, args := tc.sql()
 			rows, err := d.R.QueryContext(ctx, "EXPLAIN QUERY PLAN "+query, args...)
 			if err != nil {
 				t.Fatal(err)
@@ -563,8 +637,13 @@ func TestListUsesIndex(t *testing.T) {
 			if !strings.Contains(text, "INDEX "+tc.index) {
 				t.Errorf("plan does not use %s: %s", tc.index, text)
 			}
+			if !strings.Contains(text, "SEARCH changes") {
+				if tc.search {
+					t.Errorf("plan never searches changes: %s", text)
+				}
+			}
 			for _, line := range plan {
-				if line == "SCAN changes" || strings.Contains(line, "TEMP B-TREE") {
+				if line == "SCAN changes" || strings.Contains(line, "TEMP B-TREE") || (tc.search && strings.HasPrefix(line, "SCAN changes")) {
 					t.Errorf("plan has %q: %s", line, text)
 				}
 			}
