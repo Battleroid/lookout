@@ -211,6 +211,8 @@ func TestApplyAfterRestart(t *testing.T) {
 // Review Focus 1: a build whose Docker source isn't fully ok is never diffed.
 func TestApplyDockerDownSkips(t *testing.T) {
 	s, d, clk := newStore(t)
+	var logs bytes.Buffer
+	history.SetLog(s, slog.New(slog.NewTextHandler(&logs, nil)))
 	apply(t, s, snap(stk("shop", ctr("web", "c1", 0)), stk("blog", ctr("app", "c9", 0))))
 	before := fingerprints(t, d)
 
@@ -236,6 +238,92 @@ func TestApplyDockerDownSkips(t *testing.T) {
 	after := fingerprints(t, d)
 	if len(after) != len(before) || after["shop"] != before["shop"] || after["blog"] != before["blog"] {
 		t.Fatalf("fingerprints changed:\n%v\n%v", before, after)
+	}
+	// Only the partial build is logged: a host-wide pause is visible.
+	if n := strings.Count(logs.String(), "history: build skipped; some containers were not inspected"); n != 1 {
+		t.Fatalf("skip logged %d times: %s", n, logs.String())
+	}
+}
+
+// Once history has run, an empty fingerprint table is not a first run: the
+// last stack going and coming back is recorded both ways.
+func TestApplyLastStackReturns(t *testing.T) {
+	s, d, clk := newStore(t)
+	apply(t, s, snap(stk("shop", ctr("web", "c1", 0))))
+	clk.Advance(time.Minute)
+	if n := apply(t, s, snap()); n != 1 {
+		t.Fatalf("disappear wrote %d", n)
+	}
+	if fps := fingerprints(t, d); len(fps) != 0 {
+		t.Fatalf("fingerprints %v", fps)
+	}
+	clk.Advance(time.Minute)
+	if n := apply(t, s, snap(stk("shop", ctr("web", "c1", 0)))); n != 1 {
+		t.Fatalf("return wrote %d", n)
+	}
+	if got := summary(all(t, s, history.ListQuery{})); got != "shop/stack_appeared//,shop/stack_disappeared//" {
+		t.Fatalf("changes %s", got)
+	}
+}
+
+// Routes and volumes whose source is down are carried from the stored
+// fingerprint instead of read as removed; container events still record.
+func TestApplyCarriesRoutesAndVolumes(t *testing.T) {
+	s, d, clk := newStore(t)
+	full := func(restarts int, routes []inventory.Route, vols []inventory.Volume, states map[string]string) inventory.Snapshot {
+		st := stk("shop", ctr("web", "c1", restarts))
+		st.Routes, st.Volumes = routes, vols
+		sn := snap(st)
+		for _, name := range []string{inventory.NameManifests, inventory.NameCaddyfile} {
+			state := inventory.StateOK
+			if v, ok := states[name]; ok {
+				state = v
+			}
+			sn.Sources = append(sn.Sources, inventory.SourceStatus{Name: name, State: state})
+		}
+		return sn
+	}
+	routes := []inventory.Route{{FQDN: "shop.example.com", Path: "/"}}
+	vols := []inventory.Volume{{Name: "data"}}
+	apply(t, s, full(0, routes, vols, nil))
+	base := fingerprints(t, d)["shop"]
+
+	// Manifests down: no routes or volumes in the build, a restart.
+	clk.Advance(time.Minute)
+	if n := apply(t, s, full(1, nil, nil, map[string]string{inventory.NameManifests: inventory.StateDown})); n != 1 {
+		t.Fatalf("manifests down wrote %d", n)
+	}
+	if got := summary(all(t, s, history.ListQuery{})); got != "shop/restarted/web/1 restarts" {
+		t.Fatalf("changes %s", got)
+	}
+	if fp := fingerprints(t, d)["shop"]; !strings.Contains(fp, "shop.example.com /") || !strings.Contains(fp, `"data"`) || fp == base {
+		t.Fatalf("fingerprint %s", fp)
+	}
+
+	// Caddyfile down: routes are carried, a volume change still records.
+	clk.Advance(time.Minute)
+	if n := apply(t, s, full(1, nil, []inventory.Volume{{Name: "data"}, {Name: "logs"}}, map[string]string{inventory.NameCaddyfile: inventory.StateDown})); n != 1 {
+		t.Fatalf("caddyfile down wrote %d", n)
+	}
+	// Caddyfile disabled counts as fine: the route is really gone.
+	clk.Advance(time.Minute)
+	if n := apply(t, s, full(1, nil, []inventory.Volume{{Name: "data"}, {Name: "logs"}}, map[string]string{inventory.NameCaddyfile: inventory.StateDisabled})); n != 1 {
+		t.Fatalf("caddyfile disabled wrote %d", n)
+	}
+	if got := summary(all(t, s, history.ListQuery{Kinds: []history.Kind{history.VolumeAdded, history.RouteRemoved}})); got != "shop/route_removed/shop.example.com //,shop/volume_added/logs/" {
+		t.Fatalf("changes %s", got)
+	}
+	// A new stack seen while manifests are down starts with no routes or volumes.
+	clk.Advance(time.Minute)
+	sn := full(1, nil, []inventory.Volume{{Name: "data"}, {Name: "logs"}}, map[string]string{inventory.NameManifests: inventory.StateDown})
+	extra := stk("blog")
+	extra.Routes, extra.Volumes = routes, vols
+	sn.Stacks = append(sn.Stacks, extra)
+	if n := apply(t, s, sn); n != 1 {
+		t.Fatalf("new stack wrote %d", n)
+	}
+	if fp := fingerprints(t, d)["blog"]; !strings.Contains(fp, `"routes":[],"volumes":[]`) {
+		t.Fatalf("blog fingerprint %s", fp)
 	}
 }
 

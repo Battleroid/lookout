@@ -102,41 +102,63 @@ func NewStore(d *db.DB, now func() time.Time) *Store {
 	return &Store{d: d, now: now, log: slog.Default()}
 }
 
-// usable reports whether snap is a complete build worth diffing: it was
-// built, and Docker answered fully (ok, with every container inspected).
-// Anything less would read as stacks disappearing or containers changing.
-func usable(snap inventory.Snapshot) bool {
+// sourceOK reports whether the named source is ok or disabled; a source
+// missing from the build counts as disabled.
+func sourceOK(snap inventory.Snapshot, name string) bool {
+	for _, st := range snap.Sources {
+		if st.Name == name {
+			return st.State == inventory.StateOK || st.State == inventory.StateDisabled
+		}
+	}
+	return true
+}
+
+// gate reports whether snap is a complete build worth diffing: it was built,
+// and Docker answered fully (ok, with every container inspected). Anything
+// less would read as stacks disappearing or containers changing. A build
+// skipped only because some containers were not inspected is logged, so a
+// host-wide pause in history is visible.
+func (s *Store) gate(snap inventory.Snapshot) bool {
 	if snap.BuiltAt.IsZero() {
 		return false
 	}
-	for _, s := range snap.Sources {
-		if s.Name == inventory.NameDocker {
-			return s.State == inventory.StateOK && s.Detail == ""
+	for _, st := range snap.Sources {
+		if st.Name != inventory.NameDocker {
+			continue
 		}
+		if st.State != inventory.StateOK {
+			return false
+		}
+		if st.Detail != "" {
+			s.log.Warn("history: build skipped; some containers were not inspected")
+			return false
+		}
+		return true
 	}
 	return false
 }
 
 // Apply diffs snap's managed stacks against the stored fingerprints, then
 // writes the events and the new fingerprints in one transaction. It returns
-// the number of events written. A snapshot that is not usable records
-// nothing; the first one on an empty table is a silent baseline.
+// the number of events written. A snapshot that fails the gate records
+// nothing. The first build on a database with no fingerprints and no changes
+// (history has never run) is a silent baseline. Routes, and volumes, whose
+// source is down are carried from the stored fingerprint, not diffed.
 func (s *Store) Apply(ctx context.Context, snap inventory.Snapshot) (int, error) {
-	if !usable(snap) {
+	if !s.gate(snap) {
 		return 0, nil
 	}
+	// Routes come from the Caddyfile and are matched to stacks through the
+	// manifests; volumes come from the manifests.
+	carryRoutes := !sourceOK(snap, inventory.NameCaddyfile) || !sourceOK(snap, inventory.NameManifests)
+	carryVolumes := !sourceOK(snap, inventory.NameManifests)
 	cur := map[string]*StackFP{}
-	curJSON := map[string]string{}
 	for _, st := range snap.Stacks {
 		if st.Name == inventory.UnmanagedStack {
 			continue
 		}
 		fp := Fingerprint(st)
-		b, err := json.Marshal(fp)
-		if err != nil {
-			return 0, fmt.Errorf("history: fingerprint: %w", err)
-		}
-		cur[st.Name], curJSON[st.Name] = &fp, string(b)
+		cur[st.Name] = &fp
 	}
 	at := db.Millis(s.now())
 	written := 0
@@ -145,6 +167,14 @@ func (s *Store) Apply(ctx context.Context, snap inventory.Snapshot) (int, error)
 		stored, err := storedFingerprints(ctx, tx)
 		if err != nil {
 			return err
+		}
+		baseline := false
+		if len(stored) == 0 {
+			var seen bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM changes)`).Scan(&seen); err != nil {
+				return fmt.Errorf("history: check changes: %w", err)
+			}
+			baseline = !seen
 		}
 		names := make([]string, 0, len(stored)+len(cur))
 		for n := range stored {
@@ -156,32 +186,32 @@ func (s *Store) Apply(ctx context.Context, snap inventory.Snapshot) (int, error)
 			}
 		}
 		slices.Sort(names)
-		baseline := len(stored) == 0
 		for _, name := range names {
 			raw, had := stored[name]
-			if !baseline {
-				var old *StackFP
-				if had {
-					var fp StackFP
-					if err := json.Unmarshal([]byte(raw), &fp); err != nil {
-						s.log.Warn("history: stored fingerprint unreadable; treating the stack as new", "stack", name)
-					} else {
-						old = &fp
-					}
+			var old *StackFP
+			if had {
+				var fp StackFP
+				if err := json.Unmarshal([]byte(raw), &fp); err != nil {
+					s.log.Warn("history: stored fingerprint unreadable; treating the stack as new", "stack", name)
+				} else {
+					old = &fp
 				}
-				n, err := writeEvents(ctx, tx, name, at, Diff(name, old, cur[name]))
+			}
+			next := cur[name]
+			if next != nil {
+				carry(next, old, carryRoutes, carryVolumes)
+			}
+			if !baseline {
+				n, err := writeEvents(ctx, tx, name, at, Diff(name, old, next))
 				if err != nil {
 					return err
 				}
 				written += n
 			}
-			switch {
-			case cur[name] == nil:
+			if next == nil {
 				_, err = tx.ExecContext(ctx, `DELETE FROM stack_fingerprints WHERE stack = ?`, name)
-			case !had || raw != curJSON[name]:
-				_, err = tx.ExecContext(ctx, `INSERT INTO stack_fingerprints (stack, fp, updated_at) VALUES (?, ?, ?)
-					ON CONFLICT (stack) DO UPDATE SET fp = excluded.fp, updated_at = excluded.updated_at`,
-					name, curJSON[name], at)
+			} else {
+				err = upsertFingerprint(ctx, tx, name, next, raw, had, at)
 			}
 			if err != nil {
 				return fmt.Errorf("history: fingerprint %s: %w", name, err)
@@ -193,6 +223,37 @@ func (s *Store) Apply(ctx context.Context, snap inventory.Snapshot) (int, error)
 		return 0, err
 	}
 	return written, nil
+}
+
+// carry copies routes and/or volumes from old into cur (or empties them when
+// there is no old fingerprint), so a down source reads as "no change".
+func carry(cur, old *StackFP, routes, volumes bool) {
+	if routes {
+		cur.Routes = []string{}
+		if old != nil && old.Routes != nil {
+			cur.Routes = slices.Clone(old.Routes)
+		}
+	}
+	if volumes {
+		cur.Volumes = []string{}
+		if old != nil && old.Volumes != nil {
+			cur.Volumes = slices.Clone(old.Volumes)
+		}
+	}
+}
+
+// upsertFingerprint stores fp for stack unless it equals the stored JSON.
+func upsertFingerprint(ctx context.Context, tx *sql.Tx, stack string, fp *StackFP, raw string, had bool, at int64) error {
+	b, err := json.Marshal(fp)
+	if err != nil {
+		return err
+	}
+	if had && raw == string(b) {
+		return nil
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO stack_fingerprints (stack, fp, updated_at) VALUES (?, ?, ?)
+		ON CONFLICT (stack) DO UPDATE SET fp = excluded.fp, updated_at = excluded.updated_at`, stack, string(b), at)
+	return err
 }
 
 func storedFingerprints(ctx context.Context, tx *sql.Tx) (map[string]string, error) {
