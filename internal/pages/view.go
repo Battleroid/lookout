@@ -40,6 +40,10 @@ type stackView struct {
 	// _unmanaged. AlertsView is its content.
 	Alerts     bool
 	AlertsView AlertsView
+	// History is whether the page has a History tab, with HistoryView its
+	// content: every stack but _unmanaged.
+	History     bool
+	HistoryView HistoryView
 }
 
 // alertsView is the /alerts template's data. Host adds the Stack column.

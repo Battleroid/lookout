@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Battleroid/lookout/internal/grafana"
+	"github.com/Battleroid/lookout/internal/history"
 	"github.com/Battleroid/lookout/internal/inventory"
 	"github.com/Battleroid/lookout/internal/logs"
 	"github.com/Battleroid/lookout/internal/readings"
@@ -36,6 +37,9 @@ type Deps struct {
 	// nil, not a typed nil pointer, when the source is not configured.
 	Silences SilenceSource
 	Rules    RuleSource
+	// History is the change history; nil when it is not available, and the
+	// History tab and /changes then show a Notice.
+	History *history.Store
 	// Shutdown is done when the server starts shutting down; open log tails
 	// then end. nil: they end only with their request.
 	Shutdown context.Context
@@ -53,12 +57,14 @@ type Pages struct {
 	rates func(ctx context.Context, stack string, end time.Time) (map[string]logs.Rate, error)
 	// alerts looks up silences and rules, cached.
 	alerts *alertFetcher
+	// now is the clock the Timeline's day headings use.
+	now func() time.Time
 }
 
 // New builds the pages.
 func New(d Deps) *Pages {
 	return &Pages{d: d, tail: defaultTailOptions(), tails: newTailLimiter(), fetches: make(chan struct{}, maxFetches),
-		rates: d.Logs.ContainerRates, alerts: newAlertFetcher(d.Silences, d.Rules, time.Now)}
+		rates: d.Logs.ContainerRates, alerts: newAlertFetcher(d.Silences, d.Rules, time.Now), now: time.Now}
 }
 
 // loadingRefresh is how often the loading page reloads itself, in seconds.
@@ -72,6 +78,7 @@ func (p *Pages) Register(r *web.Router) {
 	r.Handle(web.Route{Pattern: "GET /api/stacks/{name}/c/{container}/metrics", Access: web.AccessReader, Handler: http.HandlerFunc(p.metricsContainerFetch)})
 	r.Handle(web.Route{Pattern: "GET /{$}", Access: web.AccessReader, Handler: http.HandlerFunc(p.host)})
 	r.Handle(web.Route{Pattern: "GET /alerts", Access: web.AccessReader, Handler: http.HandlerFunc(p.alertsPage)})
+	r.Handle(web.Route{Pattern: "GET /changes", Access: web.AccessReader, Handler: http.HandlerFunc(p.changesPage)})
 	r.Handle(web.Route{Pattern: "GET /stacks/{name}", Access: web.AccessReader, Handler: http.HandlerFunc(p.stack)})
 	r.Handle(web.Route{Pattern: "GET /stacks/{name}/c/{container}", Access: web.AccessReader, Handler: http.HandlerFunc(p.container)})
 }
@@ -92,7 +99,24 @@ func (p *Pages) host(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// The last change times are looked up alongside the readings, never after.
+	var last map[string]time.Time
+	lastDone := make(chan struct{})
+	go func() {
+		defer close(lastDone)
+		defer func() {
+			if recover() != nil {
+				last = nil
+				slog.Error("pages: last change lookup panicked; the column shows dashes")
+			}
+		}()
+		last = p.lastChanges(r.Context())
+	}()
 	hp := HostView(snap, p.d.Readings.Read(r.Context()))
+	<-lastDone
+	for i := range hp.Stacks {
+		hp.Stacks[i].LastChange = last[hp.Stacks[i].Name]
+	}
 	hp.NodeURL, hp.SmartURL = p.dash(grafana.DashNode, nil), p.dash(grafana.DashSmart, nil)
 	p.d.Render.Page(w, r, http.StatusOK, "pages/host", web.View{Path: r.URL.Path, Data: hp})
 }
@@ -161,13 +185,14 @@ func (p *Pages) stack(w http.ResponseWriter, r *http.Request) {
 		Logs: hasLogs, GrafanaBase: p.d.Grafana.Base(),
 		Metrics: hasLogs, Charts: stackChartSlots, Targets: p.targetRows(sp.Stack.Targets), TargetsDown: promDown(snap, rd),
 		MetricsOff: p.d.Readings == nil, LogsOff: p.d.Logs == nil,
-		Diagrams: hasLogs, Alerts: hasLogs,
+		Diagrams: hasLogs, Alerts: hasLogs, History: hasLogs,
 	}
 	if hasLogs {
 		sv.TrafficGraph = topology.Traffic(sp.Stack, rd)
 		sv.LoggingGraph = topology.Logging(sp.Stack, rates)
 		sv.StorageGraph = topology.Storage(sp.Stack, rd, now)
 		sv.AlertsView = StackAlerts(sp.Stack, ad.Silences, ad.Rules).withSources(ad)
+		sv.HistoryView = p.stackHistory(r.Context(), name)
 	}
 	p.d.Render.Page(w, r, http.StatusOK, "pages/stack", web.View{Title: name, Path: r.URL.Path, Data: sv})
 }

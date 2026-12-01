@@ -11,6 +11,7 @@ import (
 
 	"github.com/Battleroid/lookout/internal/auth"
 	"github.com/Battleroid/lookout/internal/grafana"
+	"github.com/Battleroid/lookout/internal/history"
 	"github.com/Battleroid/lookout/internal/inventory"
 	"github.com/Battleroid/lookout/internal/pages"
 	"github.com/Battleroid/lookout/internal/web"
@@ -48,7 +49,7 @@ func newRouterGrafana(t *testing.T, snap inventory.Snapshot, signedIn bool, link
 		p = &auth.Principal{Username: "ann", Role: auth.RoleReader, SessionID: "s1"}
 	}
 	rt.SetAuthenticator(authn{p: p})
-	pages.New(pages.Deps{Render: rd, Errors: errs, Inv: snapInv{snap}, Grafana: links}).Register(rt)
+	pages.New(pages.Deps{Render: rd, Errors: errs, Inv: snapInv{snap}, Grafana: links, History: history.NewStore(histDB(t), nil, nil)}).Register(rt)
 	return rt
 }
 

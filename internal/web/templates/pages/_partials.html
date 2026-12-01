@@ -214,3 +214,20 @@ scripts. Sparkline paths are plain strings in d="" (the "spark" func).
 
 {{/* alerts.stacks: a []string of stack names as links, or "host" when empty. */}}
 {{define "alerts.stacks"}}{{range $i, $s := .}}{{if $i}}, {{end}}<a class="pb-link" href="/stacks/{{$s}}">{{$s}}</a>{{else}}host{{end}}{{end}}
+
+{{/* history.body: a pages.HistoryView. The Timeline with its Older link, an EmptyState, or a Notice. Titles are fixed templates; names and details are only ever text. */}}
+{{define "history.body"}}{{if .Notice}}{{template "notice" .Notice}}
+{{else if .Days}}  <ol class="pb-timeline">
+{{range .Days}}    <li class="pb-timeline__day">{{.Label}}</li>
+{{range .Events}}    <li class="pb-event"{{if .Status}} data-status="{{.Status}}"{{end}}><span class="pb-event__mark"><span class="pb-icon pb-icon--{{.Icon}}"></span></span><p class="pb-event__title">{{.Lead}}<b>{{if .BoldHref}}<a class="pb-link" href="{{.BoldHref}}">{{.Bold}}</a>{{else}}{{.Bold}}{{end}}</b>{{.Rest}}{{if .InStack}} in <a class="pb-link" href="/stacks/{{.InStack}}">{{.InStack}}</a>{{end}}</p><time class="pb-event__time pb-reltime" datetime="{{iso .At}}">{{.Clock}}</time>{{if .Detail}}<p class="pb-event__body">{{.Detail}}</p>{{end}}</li>
+{{end}}{{end}}  </ol>
+{{if .OlderHref}}  <p><a class="pb-link" href="{{.OlderHref}}">Older changes</a></p>
+{{end}}{{else}}  <div class="pb-card">
+    <div class="pb-empty">
+      <span class="pb-empty__icon"><span class="pb-icon pb-icon--activity" aria-hidden="true"></span></span>
+      {{if .Filtered}}<h3 class="pb-empty__title">No changes</h3>
+      <p class="pb-empty__body">No recorded changes match these filters.</p>{{else}}<h3 class="pb-empty__title">No changes recorded yet</h3>
+      <p class="pb-empty__body">Changes appear here as stacks are deployed and restarted.</p>{{end}}
+    </div>
+  </div>
+{{end}}{{end}}

@@ -1,0 +1,14 @@
+{{define "content"}}<header class="pb-pagehead">
+  <h1 class="pb-pagehead__title">Changes</h1>
+{{if .Data.Stack}}  <p class="pb-pagehead__desc">Showing changes for <a class="pb-link" href="/stacks/{{.Data.Stack}}">{{.Data.Stack}}</a>. <a class="pb-link" href="/changes">All stacks</a></p>
+{{end}}</header>
+<div class="pb-stack">
+  <form class="pb-card pb-stack pb-stack--sm" method="get" action="/changes" aria-label="Filter changes">
+{{if .Data.Stack}}    <input type="hidden" name="stack" value="{{.Data.Stack}}">
+{{end}}    <div class="pb-choices">
+{{range .Data.Kinds}}      <label class="pb-choice"><input type="checkbox" class="pb-check" name="kind" value="{{.Value}}"{{if .Checked}} checked{{end}}><span>{{.Label}}</span></label>
+{{end}}    </div>
+    <div><button type="submit" class="pb-btn pb-btn--primary">Filter</button> <a class="pb-btn" href="/changes{{if .Data.Stack}}?stack={{.Data.Stack}}{{end}}">Clear</a></div>
+  </form>
+{{template "history.body" .Data.HistoryView}}</div>
+{{end}}

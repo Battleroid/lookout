@@ -67,6 +67,7 @@
         <th class="pb-num" aria-sort="none"><button type="button" class="pb-th-sort">Routes</button></th>
         <th aria-sort="none"><button type="button" class="pb-th-sort">CPU</button></th>
         <th>Memory</th>
+        <th>Last change</th>
       </tr></thead>
       <tbody>
 {{range .Data.Stacks}}        <tr>
@@ -77,6 +78,7 @@
           <td class="pb-num">{{.Routes}}</td>
           <td>{{template "spark.metric" (dict "Value" (cores .CPU) "Series" .CPU)}}</td>
           <td>{{template "spark.metric" (dict "Value" (bytes .Mem) "Series" .Mem)}}</td>
+          <td>{{template "reltime" .LastChange}}</td>
         </tr>
 {{end}}      </tbody>
     </table>

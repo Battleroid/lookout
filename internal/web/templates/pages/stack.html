@@ -14,6 +14,7 @@
 {{end}}{{if .Data.Metrics}}  <button type="button" class="pb-tab" role="tab" id="tab-metrics" aria-selected="false" aria-controls="panel-metrics" tabindex="-1">Metrics</button>
 {{end}}{{if .Data.Diagrams}}  <button type="button" class="pb-tab" role="tab" id="tab-diagrams" aria-selected="false" aria-controls="panel-diagrams" tabindex="-1">Diagrams</button>
 {{end}}{{if .Data.Alerts}}  <button type="button" class="pb-tab" role="tab" id="tab-alerts" aria-selected="false" aria-controls="panel-alerts" tabindex="-1">Alerts{{if .Data.AlertsView.Firing}} <span class="pb-count">{{len .Data.AlertsView.Firing}}</span>{{end}}</button>
+{{end}}{{if .Data.History}}  <button type="button" class="pb-tab" role="tab" id="tab-history" aria-selected="false" aria-controls="panel-history" tabindex="-1">History</button>
 {{end}}  <button type="button" class="pb-tab" role="tab" id="tab-networks" aria-selected="false" aria-controls="panel-networks" tabindex="-1">Networks</button>
   <button type="button" class="pb-tab" role="tab" id="tab-storage" aria-selected="false" aria-controls="panel-storage" tabindex="-1">Storage</button>
 </div>
@@ -174,6 +175,8 @@
 </div>
 {{end}}{{if .Data.Alerts}}<div class="pb-tabpanel pb-stack" role="tabpanel" id="panel-alerts" aria-labelledby="tab-alerts" hidden>
 {{template "alerts.body" (dict "V" .Data.AlertsView "Host" false)}}</div>
+{{end}}{{if .Data.History}}<div class="pb-tabpanel pb-stack" role="tabpanel" id="panel-history" aria-labelledby="tab-history" hidden>
+{{template "history.body" .Data.HistoryView}}</div>
 {{end}}<div class="pb-tabpanel pb-stack" role="tabpanel" id="panel-networks" aria-labelledby="tab-networks" hidden>
 {{range $n := .Data.Networks}}  <div class="pb-card pb-stack pb-stack--sm">
     <div class="pb-card__head">

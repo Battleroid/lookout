@@ -165,3 +165,9 @@ func setDiff(a, b []string) []string {
 	slices.Sort(out)
 	return slices.Compact(out)
 }
+
+// Kinds lists every Kind, in a fixed order.
+func Kinds() []Kind {
+	return []Kind{StackAppeared, StackDisappeared, ContainerCreated, ContainerRemoved, ContainerRecreated,
+		ImageChanged, Restarted, HealthChanged, OOMKilled, RouteAdded, RouteRemoved, VolumeAdded, VolumeRemoved, Suppressed}
+}

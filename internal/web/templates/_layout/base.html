@@ -49,6 +49,7 @@ styles, scripts or handlers anywhere (templates_test.go).
     <ul class="pb-nav">
       <li><a class="pb-nav__item" href="/"{{if eq .Path "/"}} aria-current="page"{{end}}><span class="pb-icon pb-icon--home" aria-hidden="true"></span>Stacks</a></li>
       {{if .P}}<li><a class="pb-nav__item" href="/alerts"{{if eq .Path "/alerts"}} aria-current="page"{{end}}><span class="pb-icon pb-icon--bell" aria-hidden="true"></span>Alerts{{if gt .Nav.Firing 0}}<span class="pb-count">{{.Nav.Firing}}</span>{{end}}</a></li>{{end}}
+      {{if .P}}<li><a class="pb-nav__item" href="/changes"{{if eq .Path "/changes"}} aria-current="page"{{end}}><span class="pb-icon pb-icon--activity" aria-hidden="true"></span>Changes</a></li>{{end}}
       {{if and .P .P.IsAdmin}}<li><a class="pb-nav__item" href="/admin/users"{{if eq .Path "/admin/users"}} aria-current="page"{{end}}><span class="pb-icon pb-icon--user" aria-hidden="true"></span>Users</a></li>
       <li><a class="pb-nav__item" href="/admin/audit"{{if eq .Path "/admin/audit"}} aria-current="page"{{end}}><span class="pb-icon pb-icon--list" aria-hidden="true"></span>Audit log</a></li>{{end}}
     </ul>

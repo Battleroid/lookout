@@ -59,6 +59,9 @@ type StackRow struct {
 	Exposures    []string
 	Routes       int
 	CPU, Mem     readings.Series
+	// LastChange is the time of the stack's newest recorded change; zero
+	// shows a dash.
+	LastChange time.Time
 }
 
 // Notice is a message above the page's content.

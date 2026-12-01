@@ -20,3 +20,6 @@ func (p *Pages) ActiveTails() int { return int(p.tails.total.Load()) }
 func (p *Pages) SetContainerRates(f func(ctx context.Context, stack string, end time.Time) (map[string]logs.Rate, error)) {
 	p.rates = f
 }
+
+// SetNow replaces the clock the Timeline's day headings use.
+func (p *Pages) SetNow(now func() time.Time) { p.now = now }
