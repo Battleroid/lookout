@@ -32,11 +32,12 @@ type Sources struct {
 	caddy     *caddyfile.Poller
 }
 
-// NewSources builds the clients and pollers cfg configures.
-func NewSources(cfg config.Config, log *slog.Logger) (*Sources, error) {
+// NewSources builds the clients and pollers cfg configures. onBuild, if not
+// nil, gets each inventory build (inventory.Deps.OnBuild); it must not block.
+func NewSources(cfg config.Config, log *slog.Logger, onBuild func(inventory.Snapshot)) (*Sources, error) {
 	sc := cfg.Sources
 	s := &Sources{}
-	d := inventory.Deps{Log: log, ZFSPrefix: sc.ZFSMetricsPrefix}
+	d := inventory.Deps{Log: log, ZFSPrefix: sc.ZFSMetricsPrefix, OnBuild: onBuild}
 	if sc.DockerHost != "" {
 		c, err := docker.New(sc.DockerHost, log)
 		if err != nil {

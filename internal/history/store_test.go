@@ -1,0 +1,496 @@
+package history_test
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log/slog"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Battleroid/lookout/internal/db"
+	"github.com/Battleroid/lookout/internal/history"
+	"github.com/Battleroid/lookout/internal/inventory"
+	"github.com/Battleroid/lookout/internal/testutil"
+)
+
+func openDB(t *testing.T) *db.DB {
+	t.Helper()
+	d, err := db.Open(filepath.Join(t.TempDir(), "lookout.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	if err := d.Migrate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+func newStore(t *testing.T) (*history.Store, *db.DB, *testutil.Clock) {
+	t.Helper()
+	d := openDB(t)
+	clk := testutil.NewClock()
+	return history.NewStore(d, clk.Now), d, clk
+}
+
+func ctr(name, id string, restarts int) inventory.Container {
+	return inventory.Container{Name: name, ID: id, Image: name + ":1", ImageID: "sha256:" + strings.Repeat("a", 64),
+		State: "running", RestartCount: restarts}
+}
+
+func stk(name string, cs ...inventory.Container) inventory.Stack {
+	return inventory.Stack{Name: name, Health: "ok", Containers: cs}
+}
+
+// snap is a complete build: Docker ok, BuiltAt set.
+func snap(stacks ...inventory.Stack) inventory.Snapshot {
+	return inventory.Snapshot{
+		BuiltAt: time.Unix(1_700_000_000, 0),
+		Stacks:  stacks,
+		Sources: []inventory.SourceStatus{
+			{Name: inventory.NameDocker, State: inventory.StateOK},
+			{Name: inventory.NamePrometheus, State: inventory.StateDown},
+		},
+	}
+}
+
+func apply(t *testing.T, s *history.Store, sn inventory.Snapshot) int {
+	t.Helper()
+	n, err := s.Apply(context.Background(), sn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func all(t *testing.T, s *history.Store, q history.ListQuery) []history.Change {
+	t.Helper()
+	var out []history.Change
+	for {
+		page, next, err := s.List(context.Background(), q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, page...)
+		if next == nil {
+			return out
+		}
+		q.Before = next
+	}
+}
+
+func fingerprints(t *testing.T, d *db.DB) map[string]string {
+	t.Helper()
+	rows, err := d.R.QueryContext(context.Background(), `SELECT stack, fp FROM stack_fingerprints`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := map[string]string{}
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			t.Fatal(err)
+		}
+		out[k] = v
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func count(t *testing.T, d *db.DB, where string, args ...any) int {
+	t.Helper()
+	var n int
+	if err := d.R.QueryRowContext(context.Background(), `SELECT count(*) FROM changes WHERE `+where, args...).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func summary(cs []history.Change) string {
+	var b []string
+	for _, c := range cs {
+		b = append(b, c.Stack+"/"+string(c.Kind)+"/"+c.Subject+"/"+c.Detail)
+	}
+	return strings.Join(b, ",")
+}
+
+// Review Focus 1: the first build on an empty table is a silent baseline.
+func TestApplyBaseline(t *testing.T) {
+	s, d, _ := newStore(t)
+	if n := apply(t, s, snap(stk("shop", ctr("web", "c1", 0)), stk("blog", ctr("app", "c9", 0)))); n != 0 {
+		t.Fatalf("baseline wrote %d events", n)
+	}
+	if fps := fingerprints(t, d); len(fps) != 2 || fps["shop"] == "" || fps["blog"] == "" {
+		t.Fatalf("fingerprints %v", fps)
+	}
+	if n := count(t, d, "1"); n != 0 {
+		t.Fatalf("%d changes after baseline", n)
+	}
+}
+
+func TestApplyChanges(t *testing.T) {
+	s, d, clk := newStore(t)
+	apply(t, s, snap(stk("shop", ctr("web", "c1", 0), ctr("db", "c2", 0)), stk("blog", ctr("app", "c9", 0))))
+	clk.Advance(time.Minute)
+	at := clk.Now().UnixMilli()
+
+	cur := snap(stk("shop", ctr("web", "c1", 2), ctr("db", "c3", 0)), stk("wiki"),
+		stk(inventory.UnmanagedStack, ctr("stray", "c7", 0)))
+	cur.Unmanaged = []inventory.Container{ctr("loose", "c8", 0)}
+	if n := apply(t, s, cur); n != 4 {
+		t.Fatalf("wrote %d events, want 4", n)
+	}
+	got := all(t, s, history.ListQuery{})
+	want := "wiki/stack_appeared//,shop/restarted/web/2 restarts,shop/container_recreated/db/,blog/stack_disappeared//"
+	if summary(got) != want {
+		t.Fatalf("changes\n got %s\nwant %s", summary(got), want)
+	}
+	for _, c := range got {
+		if c.At.UnixMilli() != at || c.ID == 0 {
+			t.Fatalf("change %+v: at %d want %d", c, c.At.UnixMilli(), at)
+		}
+	}
+	fps := fingerprints(t, d)
+	if _, ok := fps["blog"]; ok || fps["wiki"] == "" || len(fps) != 2 {
+		t.Fatalf("fingerprints %v", fps)
+	}
+	for k, v := range fps {
+		if strings.Contains(v, "stray") || strings.Contains(v, "loose") || k == inventory.UnmanagedStack {
+			t.Fatalf("unmanaged recorded: %s %s", k, v)
+		}
+	}
+
+	// The same build again changes nothing.
+	clk.Advance(time.Minute)
+	if n := apply(t, s, cur); n != 0 {
+		t.Fatalf("repeat wrote %d", n)
+	}
+
+	// Filters.
+	if got := all(t, s, history.ListQuery{Stack: "shop"}); len(got) != 2 {
+		t.Fatalf("shop: %s", summary(got))
+	}
+	if got := all(t, s, history.ListQuery{Kinds: []history.Kind{history.StackAppeared, history.StackDisappeared}}); summary(got) != "wiki/stack_appeared//,blog/stack_disappeared//" {
+		t.Fatalf("kinds: %s", summary(got))
+	}
+
+	last, err := s.LastChange(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(last) != 3 || last["shop"].UnixMilli() != at || last["blog"].UnixMilli() != at || last["wiki"].UnixMilli() != at {
+		t.Fatalf("last change %v", last)
+	}
+}
+
+// Review Focus 1: a restart after downtime records only real differences.
+func TestApplyAfterRestart(t *testing.T) {
+	d := openDB(t)
+	clk := testutil.NewClock()
+	s1 := history.NewStore(d, clk.Now)
+	apply(t, s1, snap(stk("shop", ctr("web", "c1", 0), ctr("db", "c2", 0)), stk("blog", ctr("app", "c9", 0))))
+	clk.Advance(6 * time.Hour)
+	s2 := history.NewStore(d, clk.Now)
+	if n := apply(t, s2, snap(stk("shop", ctr("web", "c1", 0), ctr("db", "c2", 1)), stk("blog", ctr("app", "c9", 0)))); n != 1 {
+		t.Fatalf("wrote %d", n)
+	}
+	if got := summary(all(t, s2, history.ListQuery{})); got != "shop/restarted/db/1 restarts" {
+		t.Fatalf("changes %s", got)
+	}
+}
+
+// Review Focus 1: a build whose Docker source isn't fully ok is never diffed.
+func TestApplyDockerDownSkips(t *testing.T) {
+	s, d, clk := newStore(t)
+	apply(t, s, snap(stk("shop", ctr("web", "c1", 0)), stk("blog", ctr("app", "c9", 0))))
+	before := fingerprints(t, d)
+
+	down := snap()
+	down.Sources[0].State = inventory.StateDown
+	down.Sources[0].Error = "unreachable"
+	disabled := snap()
+	disabled.Sources = disabled.Sources[1:]
+	unbuilt := snap()
+	unbuilt.BuiltAt = time.Time{}
+	partial := snap(stk("shop", inventory.Container{Name: "web", ID: "c1", State: "running"}))
+	partial.Sources[0].Detail = "1 container not inspected"
+
+	for name, sn := range map[string]inventory.Snapshot{"down": down, "disabled": disabled, "unbuilt": unbuilt, "partial": partial} {
+		clk.Advance(time.Minute)
+		if n := apply(t, s, sn); n != 0 {
+			t.Fatalf("%s: wrote %d", name, n)
+		}
+	}
+	if n := count(t, d, "1"); n != 0 {
+		t.Fatalf("%d changes", n)
+	}
+	after := fingerprints(t, d)
+	if len(after) != len(before) || after["shop"] != before["shop"] || after["blog"] != before["blog"] {
+		t.Fatalf("fingerprints changed:\n%v\n%v", before, after)
+	}
+}
+
+func TestApplyBadFingerprint(t *testing.T) {
+	s, d, clk := newStore(t)
+	var logs bytes.Buffer
+	history.SetLog(s, slog.New(slog.NewTextHandler(&logs, nil)))
+	apply(t, s, snap(stk("shop", ctr("web", "c1", 0)), stk("blog", ctr("app", "c9", 0))))
+	if _, err := d.W.Exec(`UPDATE stack_fingerprints SET fp = '{not json' WHERE stack = 'shop'`); err != nil {
+		t.Fatal(err)
+	}
+	clk.Advance(time.Minute)
+	if n := apply(t, s, snap(stk("shop", ctr("web", "c1", 0)), stk("blog", ctr("app", "c9", 0)))); n != 1 {
+		t.Fatalf("wrote %d", n)
+	}
+	if got := summary(all(t, s, history.ListQuery{})); got != "shop/stack_appeared//" {
+		t.Fatalf("changes %s", got)
+	}
+	if !strings.Contains(logs.String(), "history: stored fingerprint unreadable") || strings.Contains(logs.String(), "not json") {
+		t.Fatalf("log %q", logs.String())
+	}
+	if fp := fingerprints(t, d)["shop"]; !strings.HasPrefix(fp, "{\"health\"") {
+		t.Fatalf("fingerprint not repaired: %s", fp)
+	}
+}
+
+// Review Focus 2: a restart loop is capped per build and per rolling hour.
+func TestApplyCaps(t *testing.T) {
+	t.Run("per apply", func(t *testing.T) {
+		s, d, clk := newStore(t)
+		apply(t, s, snap(stk("shop", ctr("web", "c1", 0)), stk("blog")))
+		clk.Advance(time.Minute)
+		cs := []inventory.Container{ctr("web", "c1", 0)}
+		for i := range 80 {
+			cs = append(cs, ctr(fmt.Sprintf("w%02d", i), fmt.Sprintf("n%02d", i), 0))
+		}
+		if n := apply(t, s, snap(stk("shop", cs...), stk("blog", ctr("x", "x1", 0)))); n != 52 {
+			t.Fatalf("wrote %d, want 50 + suppressed + blog", n)
+		}
+		if n := count(t, d, "stack = 'shop' AND kind = 'container_created'"); n != 50 {
+			t.Fatalf("%d created", n)
+		}
+		sup := all(t, s, history.ListQuery{Kinds: []history.Kind{history.Suppressed}})
+		if summary(sup) != "shop/suppressed//30 more changes suppressed" {
+			t.Fatalf("suppressed %s", summary(sup))
+		}
+		// The fingerprint moved on, so the dropped events don't replay.
+		clk.Advance(time.Minute)
+		if n := apply(t, s, snap(stk("shop", cs...), stk("blog", ctr("x", "x1", 0)))); n != 0 {
+			t.Fatalf("replayed %d", n)
+		}
+	})
+	t.Run("per hour", func(t *testing.T) {
+		s, d, clk := newStore(t)
+		apply(t, s, snap(stk("shop", ctr("web", "c1", 0)), stk("blog", ctr("app", "c9", 0))))
+		for i := 1; i <= 300; i++ {
+			clk.Advance(10 * time.Second)
+			apply(t, s, snap(stk("shop", ctr("web", "c1", i)), stk("blog", ctr("app", "c9", i))))
+		}
+		for _, st := range []string{"shop", "blog"} {
+			if n := count(t, d, "stack = ? AND kind = 'restarted'", st); n != 200 {
+				t.Fatalf("%s: %d restarts recorded", st, n)
+			}
+			sup := all(t, s, history.ListQuery{Stack: st, Kinds: []history.Kind{history.Suppressed}})
+			if summary(sup) != st+"/suppressed//1 more changes suppressed" {
+				t.Fatalf("%s suppressed %s", st, summary(sup))
+			}
+		}
+		// Once the hour has rolled past, changes are recorded again.
+		clk.Advance(time.Hour)
+		if n := apply(t, s, snap(stk("shop", ctr("web", "c1", 301)), stk("blog", ctr("app", "c9", 300)))); n != 1 {
+			t.Fatalf("after the window: wrote %d", n)
+		}
+	})
+}
+
+// seed inserts n rows for stack, all at at (ties on at).
+func seed(t *testing.T, d *db.DB, n int, stack string, at int64) {
+	t.Helper()
+	err := d.Tx(context.Background(), func(tx *sql.Tx) error {
+		for i := range n {
+			if _, err := tx.Exec(`INSERT INTO changes (at, stack, kind, subject, detail) VALUES (?, ?, 'restarted', ?, '')`,
+				at, stack, fmt.Sprintf("c%d", i)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Review Focus 4: a cursor on (at, id), stable across ties, strictly parsed.
+func TestListCursor(t *testing.T) {
+	s, d, _ := newStore(t)
+	seed(t, d, 30, "shop", 5000)
+	seed(t, d, 15, "blog", 5000)
+	seed(t, d, 20, "shop", 4000)
+
+	full, next, err := s.List(context.Background(), history.ListQuery{})
+	if err != nil || next != nil || len(full) != 65 {
+		t.Fatalf("full %d next %v err %v", len(full), next, err)
+	}
+	var paged []history.Change
+	q := history.ListQuery{Limit: 7}
+	for pages := 0; ; pages++ {
+		page, next, err := s.List(context.Background(), q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(page) > 7 || pages > 20 {
+			t.Fatalf("page of %d, %d pages", len(page), pages)
+		}
+		paged = append(paged, page...)
+		if next == nil {
+			break
+		}
+		// The cursor survives its text form.
+		c, err := history.ParseCursor(next.String())
+		if err != nil || *c != *next {
+			t.Fatalf("cursor %v round trip %v %v", next, c, err)
+		}
+		q.Before = c
+	}
+	if len(paged) != len(full) {
+		t.Fatalf("paged %d of %d", len(paged), len(full))
+	}
+	for i := range full {
+		if paged[i].ID != full[i].ID {
+			t.Fatalf("row %d: paged id %d, full id %d", i, paged[i].ID, full[i].ID)
+		}
+		if i > 0 {
+			p, c := full[i-1], full[i]
+			if c.At.After(p.At) || (c.At.Equal(p.At) && c.ID >= p.ID) {
+				t.Fatalf("order at %d: %+v then %+v", i, p, c)
+			}
+		}
+	}
+
+	for _, bad := range []string{"", "1", "1-", "-1", "1-2-3", "+1-2", "1-+2", "01-2", "1-02", " 1-2", "1-2 ", "a-b",
+		"1_2", "99999999999999999999-1", "1-99999999999999999999", "１-2"} {
+		if c, err := history.ParseCursor(bad); !errors.Is(err, history.ErrBadCursor) || c != nil {
+			t.Errorf("ParseCursor(%q) = %v, %v", bad, c, err)
+		}
+	}
+	if c, err := history.ParseCursor("1700000000000-42"); err != nil || *c != (history.Cursor{At: 1700000000000, ID: 42}) {
+		t.Errorf("good cursor: %v %v", c, err)
+	}
+	if c, err := history.ParseCursor("0-0"); err != nil || *c != (history.Cursor{}) {
+		t.Errorf("zero cursor: %v %v", c, err)
+	}
+
+	seed(t, d, 100, "wiki", 3000)
+	for _, tc := range []struct{ limit, want int }{{0, 100}, {1000, 100}, {-5, 1}, {1, 1}, {100, 100}, {37, 37}} {
+		page, next, err := s.List(context.Background(), history.ListQuery{Limit: tc.limit})
+		if err != nil || len(page) != tc.want || next == nil {
+			t.Errorf("limit %d: %d rows, next %v, err %v", tc.limit, len(page), next, err)
+		}
+	}
+}
+
+// Review Focus 4: with 50,000 rows both list queries answer from an index.
+func TestListUsesIndex(t *testing.T) {
+	_, d, _ := newStore(t)
+	ctx := context.Background()
+	if _, err := d.W.ExecContext(ctx, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50000)
+		INSERT INTO changes (at, stack, kind, subject, detail)
+		SELECT 1000000 + i / 3, 'stack' || (i % 25), 'restarted', 'web', '' FROM n`); err != nil {
+		t.Fatal(err)
+	}
+	cur := &history.Cursor{At: 1010000, ID: 30000}
+	for _, tc := range []struct {
+		name  string
+		q     history.ListQuery
+		index string
+	}{
+		{"stack", history.ListQuery{Stack: "stack3"}, "changes_stack_at"},
+		{"stack cursor", history.ListQuery{Stack: "stack3", Before: cur}, "changes_stack_at"},
+		{"stack kinds cursor", history.ListQuery{Stack: "stack3", Before: cur, Kinds: []history.Kind{history.Restarted, history.OOMKilled}}, "changes_stack_at"},
+		{"all", history.ListQuery{}, "changes_at"},
+		{"all cursor", history.ListQuery{Before: cur}, "changes_at"},
+		{"all kinds cursor", history.ListQuery{Before: cur, Kinds: []history.Kind{history.Restarted}}, "changes_at"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			query, args := history.ListSQL(tc.q)
+			rows, err := d.R.QueryContext(ctx, "EXPLAIN QUERY PLAN "+query, args...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = rows.Close() }()
+			var plan []string
+			for rows.Next() {
+				var id, parent, notused int
+				var detail string
+				if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+					t.Fatal(err)
+				}
+				plan = append(plan, detail)
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatal(err)
+			}
+			text := strings.Join(plan, "; ")
+			t.Log(text)
+			if !strings.Contains(text, "INDEX "+tc.index) {
+				t.Errorf("plan does not use %s: %s", tc.index, text)
+			}
+			for _, line := range plan {
+				if line == "SCAN changes" || strings.Contains(line, "TEMP B-TREE") {
+					t.Errorf("plan has %q: %s", line, text)
+				}
+			}
+		})
+	}
+}
+
+func TestPrune(t *testing.T) {
+	s, d, clk := newStore(t)
+	now := clk.Now()
+	day := 24 * time.Hour
+	seed(t, d, 2, "old", now.Add(-181*day).UnixMilli())
+	seed(t, d, 3, "kept", now.Add(-179*day).UnixMilli())
+	if _, err := d.W.Exec(`INSERT INTO stack_fingerprints (stack, fp, updated_at) VALUES ('old', '{}', ?)`, now.Add(-400*day).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	n, err := s.Prune(context.Background())
+	if err != nil || n != 2 {
+		t.Fatalf("pruned %d, %v", n, err)
+	}
+	if c := count(t, d, "stack = 'old'"); c != 0 {
+		t.Fatalf("%d old rows left", c)
+	}
+	if c := count(t, d, "stack = 'kept'"); c != 3 {
+		t.Fatalf("%d kept rows", c)
+	}
+	if fps := fingerprints(t, d); fps["old"] != "{}" {
+		t.Fatalf("fingerprint pruned: %v", fps)
+	}
+}
+
+// syncBuf is a goroutine-safe log sink.
+type syncBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuf) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuf) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}

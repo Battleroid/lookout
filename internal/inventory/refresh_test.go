@@ -578,3 +578,32 @@ func TestSlowDockerDoesNotStallOthers(t *testing.T) {
 		t.Fatalf("last good docker data not kept: %+v", c)
 	}
 }
+
+// OnBuild gets each published build, as a deep copy with the source states;
+// a cancelled build publishes nothing and calls nothing.
+func TestOnBuildAfterPublish(t *testing.T) {
+	r := newRig(t)
+	d := r.deps()
+	var got []Snapshot
+	d.OnBuild = func(s Snapshot) { got = append(got, s) }
+	i := New(d)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	i.BuildOnce(ctx)
+	if len(got) != 0 {
+		t.Fatalf("cancelled build called OnBuild %d times", len(got))
+	}
+	i.BuildOnce(context.Background())
+	if len(got) != 1 {
+		t.Fatalf("OnBuild called %d times", len(got))
+	}
+	s := got[0]
+	if s.BuiltAt.IsZero() || !s.BuiltAt.Equal(i.Snapshot().BuiltAt) || sourceOf(s, NameDocker).State != StateOK {
+		t.Fatalf("snapshot %v docker %+v", s.BuiltAt, sourceOf(s, NameDocker))
+	}
+	shop := stackOf(t, s, "shop")
+	shop.Containers[0].Name = "scribbled"
+	if c := stackOf(t, i.Snapshot(), "shop").Containers[0].Name; c == "scribbled" {
+		t.Fatal("OnBuild got a shared copy")
+	}
+}

@@ -81,6 +81,10 @@ type Deps struct {
 	DockerTimeout time.Duration
 	PromTimeout   time.Duration
 	AlertTimeout  time.Duration
+	// OnBuild, if set, gets each published build as a deep copy, as
+	// Snapshot returns it. It runs on the refresh goroutine, so it must
+	// return at once (hand the snapshot off; never do I/O in it).
+	OnBuild func(Snapshot)
 }
 
 // Fixed source error reasons. Raw error text never reaches status or logs.
@@ -371,8 +375,14 @@ func (i *Inventory) refresh(parent context.Context) {
 	if i.d.Caddy != nil {
 		i.in.routes, i.in.caddyStats, reasons[iCaddy] = i.d.Caddy.Snapshot()
 	}
-	snap := build(i.in, now)
+	i.publish(build(i.in, now), reasons, notInspected)
+	if i.d.OnBuild != nil {
+		i.d.OnBuild(i.Snapshot())
+	}
+}
 
+// publish makes snap the current build and records each source's reason.
+func (i *Inventory) publish(snap Snapshot, reasons [nSources]string, notInspected int) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.snap = snap
