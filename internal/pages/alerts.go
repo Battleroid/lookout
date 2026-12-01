@@ -173,9 +173,13 @@ func (v AlertsView) withSources(d alertsData) AlertsView {
 // FiringCount is how many alerts are firing on the host and every stack.
 func FiringCount(s inventory.Snapshot) int { return len(firing(s)) }
 
+// FiringCounter counts the firing alerts without copying the snapshot;
+// *inventory.Inventory is one.
+type FiringCounter interface{ FiringCount() int }
+
 // NavFunc is the navigation's numbers from the inventory, for web.Renderer.SetNav.
-func NavFunc(inv InventoryReader) func() web.Nav {
-	return func() web.Nav { return web.Nav{Firing: FiringCount(inv.Snapshot())} }
+func NavFunc(inv FiringCounter) func() web.Nav {
+	return func() web.Nav { return web.Nav{Firing: inv.FiringCount()} }
 }
 
 // silencedOf lists the alerts among as that are silenced or inhibited,

@@ -217,6 +217,28 @@ func (i *Inventory) Snapshot() Snapshot {
 	return s
 }
 
+// FiringCount is how many alerts are firing on the host and every stack in
+// the latest build. It reads under the lock and copies nothing, for the
+// navigation on every page.
+func (i *Inventory) FiringCount() int {
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	n := 0
+	for _, a := range i.snap.HostAlerts {
+		if a.Firing() {
+			n++
+		}
+	}
+	for _, st := range i.snap.Stacks {
+		for _, a := range st.Alerts {
+			if a.Firing() {
+				n++
+			}
+		}
+	}
+	return n
+}
+
 // Run builds once, subscribes to Docker events, and rebuilds after each
 // relevant event (debounced and coalesced), after the events stream
 // reconnects, and on every resync tick, until ctx is cancelled. It returns

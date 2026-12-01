@@ -6,13 +6,17 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"regexp"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Battleroid/lookout/internal/auth"
 	"github.com/Battleroid/lookout/internal/inventory"
 	"github.com/Battleroid/lookout/internal/pages"
+	"github.com/Battleroid/lookout/internal/readings"
 	"github.com/Battleroid/lookout/internal/sources/alertmanager"
 	"github.com/Battleroid/lookout/internal/sources/prom"
 	"github.com/Battleroid/lookout/internal/web"
@@ -232,10 +236,40 @@ func TestAlertsDegraded(t *testing.T) {
 	if !strings.Contains(body, "Prometheus has no rules.") || !strings.Contains(body, "Alertmanager is unavailable") || strings.Contains(body, "No active silences.") {
 		t.Errorf("am down: rules EmptyState or silences notice missing")
 	}
-	// Unconfigured sources say so and give no notice.
+	// Unconfigured sources say so and give no notice. The section's h2 is
+	// the heading: the state is body text, with no heading of its own.
 	body = get(alertsRouter(t, snap, nil, nil), "/alerts").Body.String()
 	if strings.Contains(body, "Source unavailable") || !strings.Contains(body, "Alertmanager isn&#39;t configured.") || !strings.Contains(body, "Prometheus isn&#39;t configured.") {
 		t.Errorf("unconfigured sources not reported")
+	}
+	if strings.Contains(body, "Not configured") {
+		t.Errorf("a Not configured heading inside a section")
+	}
+}
+
+// Review M10: each empty section's heading says what is empty, so a list of
+// headings reads as more than "None" twice.
+func TestAlertsEmptyHeadings(t *testing.T) {
+	quiet := inventory.Snapshot{BuiltAt: time.Now(), Stacks: []inventory.Stack{stackOf("shop")}}
+	rt := alertsRouter(t, quiet, fakeAM{}, fakeRules{})
+	for _, path := range []string{"/alerts", "/stacks/shop"} {
+		body := get(rt, path).Body.String()
+		if _, panel, ok := strings.Cut(body, `id="panel-alerts"`); ok {
+			body, _, _ = strings.Cut(panel, `id="panel-history"`)
+		}
+		heads := regexp.MustCompile(`<h3 class="pb-empty__title">([^<]*)</h3>`).FindAllStringSubmatch(body, -1)
+		seen := map[string]bool{}
+		for _, h := range heads {
+			if h[1] == "None" || seen[h[1]] {
+				t.Errorf("%s: empty-state heading %q", path, h[1])
+			}
+			seen[h[1]] = true
+		}
+		for _, want := range []string{"Nothing firing", "Nothing silenced or inhibited"} {
+			if !seen[want] {
+				t.Errorf("%s: no %q heading in %v", path, want, heads)
+			}
+		}
 	}
 }
 
@@ -259,13 +293,76 @@ func TestAlertsPages(t *testing.T) {
 func TestAlertsNav(t *testing.T) {
 	rt := alertsRouter(t, alertSnap(), nil, nil)
 	// shop's Down and the host's DiskFull fire; the silenced and inhibited do not.
-	if body := get(rt, "/"); !strings.Contains(body.Body.String(), `Alerts<span class="pb-count">2</span>`) {
+	// Its accessible name reads "Alerts 2 firing".
+	if body := get(rt, "/"); !strings.Contains(body.Body.String(), `Alerts <span class="pb-count">2</span><span class="pb-sr"> firing</span></a>`) {
 		t.Errorf("nav lacks the count of 2")
 	}
 	quiet := inventory.Snapshot{BuiltAt: time.Now(), Stacks: []inventory.Stack{stackOf("shop")}}
 	body := get(alertsRouter(t, quiet, nil, nil), "/").Body.String()
-	if !strings.Contains(body, `href="/alerts"`) || strings.Contains(body, `Alerts<span class="pb-count">`) {
+	if !strings.Contains(body, `href="/alerts"`) || strings.Contains(body, `<span class="pb-sr"> firing</span>`) || strings.Contains(body, `class="pb-count"`) {
 		t.Errorf("nav shows a count for zero firing")
+	}
+}
+
+// meet is two lookups that each wait, up to a deadline, for the other to
+// start. Run one after the other, the first waits out its deadline; run
+// together, neither waits long.
+type meet struct {
+	sil, prom         chan struct{}
+	silOnce, promOnce sync.Once
+	missed            atomic.Bool
+}
+
+func (m *meet) arrive(mine, other chan struct{}, once *sync.Once) {
+	once.Do(func() { close(mine) })
+	select {
+	case <-other:
+	case <-time.After(2 * time.Second):
+		m.missed.Store(true)
+	}
+}
+
+func (m *meet) Silences(context.Context) ([]alertmanager.Silence, error) {
+	m.arrive(m.sil, m.prom, &m.silOnce)
+	return nil, nil
+}
+
+func (m *meet) Query(context.Context, string, time.Time) (prom.Vector, error) {
+	m.arrive(m.prom, m.sil, &m.promOnce)
+	return prom.Vector{}, nil
+}
+
+func (m *meet) QueryRange(context.Context, string, time.Time, time.Time, time.Duration) (prom.Matrix, error) {
+	return prom.Matrix{}, nil
+}
+
+// Review M8: /alerts looks up silences and rules alongside the readings,
+// never after them, so the page waits for one lookup timeout, not two.
+func TestAlertsPageLookupsRunTogether(t *testing.T) {
+	m := &meet{sil: make(chan struct{}), prom: make(chan struct{})}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	assets, err := web.NewAssets()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rd, err := web.NewRenderer(assets, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rdr, err := readings.New(m, "", time.Now, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	errs := &web.ErrorPages{R: rd}
+	rt := web.NewRouter(log, "", false, web.RouterOptions{CSRF: web.NewCSRF([]byte(strings.Repeat("k", 32)))})
+	rt.SetErrorPages(errs)
+	rt.SetAuthenticator(authn{p: &auth.Principal{Username: "ann", Role: auth.RoleReader, SessionID: "s1"}})
+	pages.New(pages.Deps{Render: rd, Errors: errs, Inv: snapInv{alertSnap()}, Readings: rdr, Silences: m}).Register(rt)
+	if rec := get(rt, "/alerts"); rec.Code != 200 {
+		t.Fatalf("status %d", rec.Code)
+	}
+	if m.missed.Load() {
+		t.Fatal("the silences and the readings were looked up one after the other")
 	}
 }
 

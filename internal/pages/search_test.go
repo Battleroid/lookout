@@ -246,8 +246,5 @@ func TestPaletteInLayout(t *testing.T) {
 			t.Errorf("signed-in page lacks %s", want)
 		}
 	}
-	out := get(newRouter(t, builtSnap(), false), "/").Body.String()
-	if strings.Contains(out, "data-cmd-src") {
-		t.Errorf("palette on a signed-out response")
-	}
+	// Gated sessions and auth pages: web.TestNavAndPaletteNeedFullPrincipal.
 }

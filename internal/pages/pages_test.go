@@ -20,6 +20,7 @@ import (
 type snapInv struct{ s inventory.Snapshot }
 
 func (i snapInv) Snapshot() inventory.Snapshot { return i.s }
+func (i snapInv) FiringCount() int             { return pages.FiringCount(i.s) }
 
 type authn struct{ p *auth.Principal }
 

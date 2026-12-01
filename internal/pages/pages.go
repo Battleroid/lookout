@@ -230,9 +230,24 @@ func (p *Pages) alertsPage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ad := p.alerts.get(r.Context())
+	// Silences and rules are looked up alongside the readings, never after
+	// them, so the page waits for one lookup timeout, not two.
+	var ad alertsData
+	alertsDone := make(chan struct{})
+	go func() {
+		defer close(alertsDone)
+		defer func() {
+			if recover() != nil {
+				ad = alertsData{}
+				slog.Error("pages: alerts lookup panicked; /alerts has no silences or rules")
+			}
+		}()
+		ad = p.alerts.get(r.Context())
+	}()
+	rd := p.d.Readings.Read(r.Context())
+	<-alertsDone
 	v := HostAlerts(snap, ad.Silences, ad.Rules).withSources(ad)
-	p.d.Render.Page(w, r, http.StatusOK, "pages/alerts", web.View{Title: "Alerts", Path: r.URL.Path, Data: alertsView{AlertsView: v, Host: true, Down: downSources(snap, p.d.Readings.Read(r.Context()))}})
+	p.d.Render.Page(w, r, http.StatusOK, "pages/alerts", web.View{Title: "Alerts", Path: r.URL.Path, Data: alertsView{AlertsView: v, Host: true, Down: downSources(snap, rd)}})
 }
 
 func (p *Pages) container(w http.ResponseWriter, r *http.Request) {

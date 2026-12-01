@@ -39,8 +39,12 @@ type pageData struct {
 	CSRF string
 	Site string
 	Auth bool
-	// Nav is the navigation's live numbers; the zero Nav for auth pages and
-	// requests without a principal.
+	// Full says the page is an AppShell page for a full principal: signed
+	// in, with no password change or two-factor setup still owed. Only then
+	// does it show the firing count and the command palette; the gate would
+	// refuse a gated session's /api/search anyway.
+	Full bool
+	// Nav is the navigation's live numbers; the zero Nav unless Full.
 	Nav Nav
 }
 
@@ -113,7 +117,8 @@ func (rd *Renderer) Page(w http.ResponseWriter, r *http.Request, status int, pag
 		Site: "Lookout",
 		Auth: strings.HasPrefix(page, "auth/") || strings.HasPrefix(page, "core/"),
 	}
-	if rd.nav != nil && d.P != nil && !d.Auth {
+	d.Full = d.P != nil && !d.Auth && !d.P.MustEnrollMFA && !d.P.MustChangePassword
+	if rd.nav != nil && d.Full {
 		d.Nav = rd.nav()
 	}
 	if err := t.ExecuteTemplate(&buf, "base", d); err != nil {

@@ -33,9 +33,11 @@ type EventRow struct {
 	Rest       string
 	BoldHref   string
 	InStack    string // the stack to name after the title ("" for none)
-	Detail     string
-	At         time.Time
-	Clock      string // "15:04 UTC", the fallback text
+	// InStackHref links InStack to its page; "" for a stack that is gone.
+	InStackHref string
+	Detail      string
+	At          time.Time
+	Clock       string // "15:04 UTC", the fallback text
 }
 
 // DayGroup is the events of one UTC day under a heading.
@@ -144,8 +146,9 @@ func stackLevel(c history.Change) bool {
 }
 
 // historyDays groups changes (newest first) by UTC date. now sets "Today"
-// and "Yesterday".
-func historyDays(cs []history.Change, now time.Time, host bool) []DayGroup {
+// and "Yesterday". host names each event's stack (on /changes), linked to
+// its page only when live holds it: a stack that is gone has no page.
+func historyDays(cs []history.Change, now time.Time, host bool, live map[string]bool) []DayGroup {
 	var out []DayGroup
 	var cur string
 	today := now.UTC().Truncate(24 * time.Hour)
@@ -167,11 +170,15 @@ func historyDays(cs []history.Change, now time.Time, host bool) []DayGroup {
 		lead, bold, rest := eventTitle(c)
 		row := EventRow{Status: st, Icon: eventIcon(st), Lead: lead, Bold: bold, Rest: rest,
 			Detail: c.Detail, At: at, Clock: at.Format("15:04 UTC")}
-		if host {
-			if stackLevel(c) && inventory.ValidStackName(c.Stack) {
-				row.BoldHref = "/stacks/" + url.PathEscape(c.Stack)
-			} else if !stackLevel(c) && inventory.ValidStackName(c.Stack) {
-				row.InStack = c.Stack
+		if host && inventory.ValidStackName(c.Stack) {
+			href := ""
+			if live[c.Stack] {
+				href = "/stacks/" + url.PathEscape(c.Stack)
+			}
+			if stackLevel(c) {
+				row.BoldHref = href
+			} else {
+				row.InStack, row.InStackHref = c.Stack, href
 			}
 		}
 		g := &out[len(out)-1]
@@ -197,8 +204,8 @@ func olderHref(stack string, kinds []history.Kind, next *history.Cursor) string 
 }
 
 // historyList reads one page and builds its view; a nil store or a failed
-// read gives a Notice view and no 500.
-func (p *Pages) historyList(ctx context.Context, q history.ListQuery, host bool) HistoryView {
+// read gives a Notice view and no 500. host and live are historyDays'.
+func (p *Pages) historyList(ctx context.Context, q history.ListQuery, host bool, live map[string]bool) HistoryView {
 	v := HistoryView{Host: host, Filtered: len(q.Kinds) > 0 || q.Before != nil || (host && q.Stack != "")}
 	if p.d.History == nil {
 		v.Notice = &Notice{Title: noticeHistoryTitle, Body: noticeHistoryOff}
@@ -212,14 +219,14 @@ func (p *Pages) historyList(ctx context.Context, q history.ListQuery, host bool)
 		v.Notice = &Notice{Title: noticeHistoryTitle, Body: noticeHistoryDown}
 		return v
 	}
-	v.Days = historyDays(cs, p.now(), host)
+	v.Days = historyDays(cs, p.now(), host, live)
 	v.OlderHref = olderHref(q.Stack, q.Kinds, next)
 	return v
 }
 
 // stackHistory is the History tab of one stack: its newest changes.
 func (p *Pages) stackHistory(ctx context.Context, stack string) HistoryView {
-	return p.historyList(ctx, history.ListQuery{Stack: stack}, false)
+	return p.historyList(ctx, history.ListQuery{Stack: stack}, false, nil)
 }
 
 // parseChangesQuery reads ?stack=, ?kind= (repeatable) and ?before=. Any
@@ -262,7 +269,11 @@ func (p *Pages) changesPage(w http.ResponseWriter, r *http.Request) {
 		p.d.Errors.BadRequest(w, r, msgBadFilter)
 		return
 	}
-	cv := changesView{HistoryView: p.historyList(r.Context(), q, true), Stack: q.Stack}
+	live := map[string]bool{}
+	for _, st := range p.d.Inv.Snapshot().Stacks {
+		live[st.Name] = true
+	}
+	cv := changesView{HistoryView: p.historyList(r.Context(), q, true, live), Stack: q.Stack}
 	for _, k := range history.Kinds() {
 		cv.Kinds = append(cv.Kinds, kindChoice{Value: string(k), Label: strings.ReplaceAll(string(k), "_", " "), Checked: slices.Contains(q.Kinds, k)})
 	}

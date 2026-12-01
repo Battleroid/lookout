@@ -61,6 +61,11 @@ scripts. Sparkline paths are plain strings in d="" (the "spark" func).
       <p class="pb-empty__body">{{.}}</p>
     </div>{{end}}
 
+{{/* not.configured inside a section whose own heading names it: the body text alone, no second heading. */}}
+{{define "not.configured.body"}}<div class="pb-empty pb-empty--compact">
+      <p class="pb-empty__body">{{.}}</p>
+    </div>{{end}}
+
 {{/* The time range, the auto-refresh group, a Notice slot and one card per chart, for js/metrics.js. Prefix keeps the field ids unique. */}}
 {{define "metrics.body"}}  <div class="pb-toolbar">
     <div class="pb-trange" data-trange data-from="now-1h" data-to="now">
@@ -130,14 +135,14 @@ scripts. Sparkline paths are plain strings in d="" (the "spark" func).
 {{/* alerts.body: (dict "V" pages.AlertsView "Host" bool). The notices and the four sections; Host adds the Stack column. Operator text is only ever text; cut text keeps its whole in title. */}}
 {{define "alerts.body"}}  <section class="pb-card pb-stack pb-stack--sm" aria-labelledby="alerts-firing-title">
     <div class="pb-card__head"><h2 class="pb-card__title" id="alerts-firing-title">Firing</h2></div>
-{{template "alerts.table" (dict "Rows" .V.Firing "Host" .Host "Empty" "Nothing is firing." "Why" false)}}  </section>
+{{template "alerts.table" (dict "Rows" .V.Firing "Host" .Host "Title" "Nothing firing" "Empty" "Nothing is firing." "Why" false)}}  </section>
   <section class="pb-card pb-stack pb-stack--sm" aria-labelledby="alerts-silenced-title">
     <div class="pb-card__head"><h2 class="pb-card__title" id="alerts-silenced-title">Silenced and inhibited</h2></div>
-{{template "alerts.table" (dict "Rows" .V.Silenced "Host" .Host "Empty" "No alerts are silenced or inhibited." "Why" true)}}  </section>
+{{template "alerts.table" (dict "Rows" .V.Silenced "Host" .Host "Title" "Nothing silenced or inhibited" "Empty" "No alerts are silenced or inhibited." "Why" true)}}  </section>
   <section class="pb-card pb-stack pb-stack--sm" aria-labelledby="alerts-silences-title">
     <div class="pb-card__head"><h2 class="pb-card__title" id="alerts-silences-title">Silences</h2></div>
 {{if .V.SilencesErr}}    {{template "notice" (dict "Title" "Source unavailable" "Body" "Alertmanager is unavailable, so silences are not shown.")}}
-{{else if .V.AMOff}}    {{template "not.configured" "Alertmanager isn't configured."}}
+{{else if .V.AMOff}}    {{template "not.configured.body" "Alertmanager isn't configured."}}
 {{else if .V.Silences}}    <div class="pb-tablewrap">
       <div class="pb-tablescroll" data-stack>
         <table class="pb-table pb-table--compact">
@@ -162,7 +167,7 @@ scripts. Sparkline paths are plain strings in d="" (the "spark" func).
   <section class="pb-card pb-stack pb-stack--sm" aria-labelledby="alerts-rules-title">
     <div class="pb-card__head"><h2 class="pb-card__title" id="alerts-rules-title">Rules</h2></div>
 {{if .V.RulesErr}}    {{template "notice" (dict "Title" "Source unavailable" "Body" "Prometheus is unavailable, so rules are not shown.")}}
-{{else if .V.PromOff}}    {{template "not.configured" "Prometheus isn't configured."}}
+{{else if .V.PromOff}}    {{template "not.configured.body" "Prometheus isn't configured."}}
 {{else if .V.Rules}}    <div class="pb-tablewrap">
       <div class="pb-tablescroll" data-stack>
         <table class="pb-table pb-table--compact">
@@ -188,7 +193,7 @@ scripts. Sparkline paths are plain strings in d="" (the "spark" func).
 {{end}}  </section>
 {{end}}
 
-{{/* alerts.table: (dict "Rows" []pages.AlertRow "Host" bool "Empty" "text" "Why" bool). */}}
+{{/* alerts.table: (dict "Rows" []pages.AlertRow "Host" bool "Title" "empty-state heading" "Empty" "text" "Why" bool). */}}
 {{define "alerts.table"}}{{if .Rows}}    <div class="pb-tablewrap">
       <div class="pb-tablescroll" data-stack>
         <table class="pb-table pb-table--compact">
@@ -207,7 +212,7 @@ scripts. Sparkline paths are plain strings in d="" (the "spark" func).
       </div>
     </div>
 {{else}}    <div class="pb-empty pb-empty--compact">
-      <h3 class="pb-empty__title">None</h3>
+      <h3 class="pb-empty__title">{{.Title}}</h3>
       <p class="pb-empty__body">{{.Empty}}</p>
     </div>
 {{end}}{{end}}
@@ -219,7 +224,7 @@ scripts. Sparkline paths are plain strings in d="" (the "spark" func).
 {{define "history.body"}}{{if .Notice}}{{template "notice" .Notice}}
 {{else if .Days}}  <ol class="pb-timeline">
 {{range .Days}}    <li class="pb-timeline__day">{{.Label}}</li>
-{{range .Events}}    <li class="pb-event"{{if .Status}} data-status="{{.Status}}"{{end}}><span class="pb-event__mark"><span class="pb-icon pb-icon--{{.Icon}}"></span></span><p class="pb-event__title">{{.Lead}}<b>{{if .BoldHref}}<a class="pb-link" href="{{.BoldHref}}">{{.Bold}}</a>{{else}}{{.Bold}}{{end}}</b>{{.Rest}}{{if .InStack}} in <a class="pb-link" href="/stacks/{{.InStack}}">{{.InStack}}</a>{{end}}</p><time class="pb-event__time pb-reltime" datetime="{{iso .At}}">{{.Clock}}</time>{{if .Detail}}<p class="pb-event__body">{{.Detail}}</p>{{end}}</li>
+{{range .Events}}    <li class="pb-event"{{if .Status}} data-status="{{.Status}}"{{end}}><span class="pb-event__mark"><span class="pb-icon pb-icon--{{.Icon}}"></span></span><p class="pb-event__title">{{.Lead}}<b>{{if .BoldHref}}<a class="pb-link" href="{{.BoldHref}}">{{.Bold}}</a>{{else}}{{.Bold}}{{end}}</b>{{.Rest}}{{if .InStack}} in {{if .InStackHref}}<a class="pb-link" href="{{.InStackHref}}">{{.InStack}}</a>{{else}}{{.InStack}}{{end}}{{end}}</p><time class="pb-event__time pb-reltime" datetime="{{iso .At}}">{{.Clock}}</time>{{if .Detail}}<p class="pb-event__body">{{.Detail}}</p>{{end}}</li>
 {{end}}{{end}}  </ol>
 {{if .OlderHref}}  <p><a class="pb-link" href="{{.OlderHref}}">Older changes</a></p>
 {{end}}{{else}}  <div class="pb-card">

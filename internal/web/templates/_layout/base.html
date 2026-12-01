@@ -43,13 +43,13 @@ styles, scripts or handlers anywhere (templates_test.go).
   <header class="pb-shell__head">
     <button type="button" class="pb-shell__navbtn" data-nav-toggle aria-expanded="false" aria-controls="nav" aria-label="Menu"><span class="pb-icon pb-icon--menu" aria-hidden="true"></span></button>
     <a class="pb-brand" href="/"><span class="pb-brand__mark" aria-hidden="true">L</span>{{.Site}}</a>
-    {{if .P}}<button type="button" class="pb-btn pb-shell__search" data-pb-open="#cmd"><span class="pb-icon pb-icon--search" aria-hidden="true"></span>Search or jump to…<span class="pb-kbd" data-kbd="mod+K">Ctrl+K</span></button>{{end}}
+    {{if .Full}}<button type="button" class="pb-btn pb-shell__search" data-pb-open="#cmd"><span class="pb-icon pb-icon--search" aria-hidden="true"></span>Search or jump to…<span class="pb-kbd" data-kbd="mod+K">Ctrl+K</span></button>{{end}}
     <div class="pb-shell__tools">{{template "theme.switch"}}{{if .P}}{{template "user.menu" .}}{{end}}</div>
   </header>
   <nav class="pb-shell__nav" id="nav" aria-label="Main">
     <ul class="pb-nav">
       <li><a class="pb-nav__item" href="/"{{if eq .Path "/"}} aria-current="page"{{end}}><span class="pb-icon pb-icon--home" aria-hidden="true"></span>Stacks</a></li>
-      {{if .P}}<li><a class="pb-nav__item" href="/alerts"{{if eq .Path "/alerts"}} aria-current="page"{{end}}><span class="pb-icon pb-icon--bell" aria-hidden="true"></span>Alerts{{if gt .Nav.Firing 0}}<span class="pb-count">{{.Nav.Firing}}</span>{{end}}</a></li>{{end}}
+      {{if .P}}<li><a class="pb-nav__item" href="/alerts"{{if eq .Path "/alerts"}} aria-current="page"{{end}}><span class="pb-icon pb-icon--bell" aria-hidden="true"></span>Alerts{{if gt .Nav.Firing 0}} <span class="pb-count">{{.Nav.Firing}}</span><span class="pb-sr"> firing</span>{{end}}</a></li>{{end}}
       {{if .P}}<li><a class="pb-nav__item" href="/changes"{{if eq .Path "/changes"}} aria-current="page"{{end}}><span class="pb-icon pb-icon--activity" aria-hidden="true"></span>Changes</a></li>{{end}}
       {{if and .P .P.IsAdmin}}<li><a class="pb-nav__item" href="/admin/users"{{if eq .Path "/admin/users"}} aria-current="page"{{end}}><span class="pb-icon pb-icon--user" aria-hidden="true"></span>Users</a></li>
       <li><a class="pb-nav__item" href="/admin/audit"{{if eq .Path "/admin/audit"}} aria-current="page"{{end}}><span class="pb-icon pb-icon--list" aria-hidden="true"></span>Audit log</a></li>{{end}}
@@ -60,7 +60,7 @@ styles, scripts or handlers anywhere (templates_test.go).
 {{template "content" .}}
     </div>
   </main>
-  {{if .P}}<dialog class="pb-dialog pb-cmd" id="cmd" aria-label="Command palette" data-cmd-src="/api/search">
+  {{if .Full}}<dialog class="pb-dialog pb-cmd" id="cmd" aria-label="Command palette" data-cmd-src="/api/search">
     <div class="pb-cmd__search"><span class="pb-icon pb-icon--search" aria-hidden="true"></span><input placeholder="Search stacks, containers, hostnames…" aria-label="Search" role="combobox" aria-controls="cmd-list" aria-expanded="true" autocomplete="off"><span class="pb-kbd">esc</span></div>
     <ul class="pb-cmd__list" id="cmd-list" role="listbox"></ul>
     <p class="pb-cmd__empty" hidden>No results. Try a stack, container or hostname.</p>

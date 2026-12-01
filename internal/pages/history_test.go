@@ -293,6 +293,30 @@ func TestChangesPage(t *testing.T) {
 	}
 }
 
+// Review M5: on /changes a stack name links to its page only while the stack
+// is in the snapshot; a gone stack's name is plain bold text, not a 404 link.
+func TestChangesLinksOnlyCurrentStacks(t *testing.T) {
+	rt, _ := historyEnv(t,
+		seedRow{histNow.Add(-time.Hour), "blog", "stack_disappeared", "", ""},
+		seedRow{histNow.Add(-2 * time.Hour), "blog", "restarted", "blog-web", "2 restarts"},
+		seedRow{histNow.Add(-3 * time.Hour), "shop", "stack_appeared", "", ""},
+		seedRow{histNow.Add(-4 * time.Hour), "wiki", "restarted", "wiki-web", "1 restarts"},
+	)
+	body := get(rt, "/changes").Body.String()
+	for _, want := range []string{
+		`Stack <b>blog</b> disappeared`, `<b>blog-web</b> restarted in blog</p>`,
+		`Stack <b><a class="pb-link" href="/stacks/shop">shop</a></b> appeared`,
+		`<b>wiki-web</b> restarted in <a class="pb-link" href="/stacks/wiki">wiki</a>`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+	if strings.Contains(body, `href="/stacks/blog"`) {
+		t.Error("a link to the gone stack blog")
+	}
+}
+
 func TestChangesBadParams(t *testing.T) {
 	rt, _ := historyEnv(t)
 	for _, q := range []string{

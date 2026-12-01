@@ -321,6 +321,39 @@ func TestOOMEventMarksNextBuild(t *testing.T) {
 	}
 }
 
+// Review M9: FiringCount counts the firing alerts (active, neither silenced
+// nor inhibited) of the host and every stack, without copying the snapshot.
+func TestFiringCount(t *testing.T) {
+	r := newRig(t)
+	i := New(r.deps())
+	if n := i.FiringCount(); n != 0 {
+		t.Fatalf("before the first build: %d", n)
+	}
+	i.refresh(context.Background())
+	s := i.Snapshot()
+	want, quiet := 0, 0
+	for _, as := range append([][]Alert{s.HostAlerts}, func() (out [][]Alert) {
+		for _, st := range s.Stacks {
+			out = append(out, st.Alerts)
+		}
+		return out
+	}()...) {
+		for _, a := range as {
+			if a.State == "active" && len(a.SilencedBy) == 0 && len(a.InhibitedBy) == 0 {
+				want++
+			} else {
+				quiet++
+			}
+		}
+	}
+	if want == 0 || quiet == 0 {
+		t.Fatalf("the fake world needs firing and quiet alerts: %d, %d", want, quiet)
+	}
+	if n := i.FiringCount(); n != want {
+		t.Fatalf("FiringCount %d, want %d", n, want)
+	}
+}
+
 func TestRunStops(t *testing.T) {
 	r := newRig(t)
 	cd := &countingDocker{DockerSource: r.dc, connected: make(chan struct{})}

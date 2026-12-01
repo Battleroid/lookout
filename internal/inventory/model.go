@@ -378,6 +378,11 @@ type Alert struct {
 	MatchedBy   string            `json:"matched_by,omitempty"`
 }
 
+// Firing says the alert is active and neither silenced nor inhibited.
+func (a Alert) Firing() bool {
+	return a.State == "active" && len(a.SilencedBy) == 0 && len(a.InhibitedBy) == 0
+}
+
 // Alert match rules, in the order they are tried.
 const (
 	MatchProject   = "compose_project"

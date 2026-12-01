@@ -187,7 +187,7 @@ func firing(s inventory.Snapshot) []AlertRow {
 func firingOf(stack string, as []inventory.Alert) []AlertRow {
 	var out []AlertRow
 	for _, a := range as {
-		if a.State != "active" || len(a.SilencedBy) > 0 || len(a.InhibitedBy) > 0 {
+		if !a.Firing() {
 			continue
 		}
 		out = append(out, AlertRow{Name: a.Name, Severity: a.Severity, Stack: stack, Summary: a.Annotations["summary"], StartsAt: a.StartsAt})

@@ -2,12 +2,14 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"log/slog"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Battleroid/lookout/internal/auth"
 	"github.com/Battleroid/lookout/internal/inventory"
 	"github.com/Battleroid/lookout/internal/readings"
 )
@@ -91,5 +93,50 @@ func TestPartials(t *testing.T) {
 	}
 	if got := run("state.badge", ct("<b>x", "", 0)); strings.Contains(got, "<b>") {
 		t.Errorf("state not escaped: %s", got)
+	}
+}
+
+// Review M7: the firing count and the command palette are for a full
+// principal only. A session that must still set up two-factor or change its
+// password sees neither (its /api/search would answer 403), and no auth page
+// has them.
+func TestNavAndPaletteNeedFullPrincipal(t *testing.T) {
+	a, err := NewAssets()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rd, err := NewRenderer(a, discard())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rd.SetNav(func() Nav { return Nav{Firing: 3} })
+	render := func(page string, p *auth.Principal) string {
+		t.Helper()
+		r := httptest.NewRequest("GET", "/", nil)
+		r = r.WithContext(auth.WithPrincipal(context.Background(), p))
+		rec := httptest.NewRecorder()
+		rd.Page(rec, r, 200, page, View{Path: "/"})
+		if rec.Code != 200 {
+			t.Fatalf("%s: status %d", page, rec.Code)
+		}
+		return rec.Body.String()
+	}
+	palette := []string{`data-cmd-src="/api/search"`, `data-pb-open="#cmd"`, `id="cmd"`, `class="pb-count"`}
+	full := render("pages/loading", &auth.Principal{Username: "ann", Role: auth.RoleReader, SessionID: "s1"})
+	for _, want := range palette {
+		if !strings.Contains(full, want) {
+			t.Errorf("full principal: no %s", want)
+		}
+	}
+	for name, body := range map[string]string{
+		"mfa pending":     render("pages/loading", &auth.Principal{Username: "ann", Role: auth.RoleReader, SessionID: "s1", MustEnrollMFA: true}),
+		"password change": render("pages/loading", &auth.Principal{Username: "ann", Role: auth.RoleReader, SessionID: "s1", MustChangePassword: true}),
+		"auth page":       render("core/notfound", &auth.Principal{Username: "ann", Role: auth.RoleReader, SessionID: "s1"}),
+	} {
+		for _, bad := range palette {
+			if strings.Contains(body, bad) {
+				t.Errorf("%s: has %s", name, bad)
+			}
+		}
 	}
 }
