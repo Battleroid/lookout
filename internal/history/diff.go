@@ -1,0 +1,160 @@
+package history
+
+import (
+	"cmp"
+	"fmt"
+	"slices"
+	"strings"
+)
+
+// Kind is the type of a change event.
+type Kind string
+
+// Change kinds.
+const (
+	StackAppeared      Kind = "stack_appeared"
+	StackDisappeared   Kind = "stack_disappeared"
+	ContainerCreated   Kind = "container_created"
+	ContainerRemoved   Kind = "container_removed"
+	ContainerRecreated Kind = "container_recreated"
+	ImageChanged       Kind = "image_changed"  // tag or digest (Image ref or ImageID)
+	Restarted          Kind = "restarted"      // RestartCount increased; Detail "N restarts"
+	HealthChanged      Kind = "health_changed" // container health or stack health; Detail "old → new"
+	OOMKilled          Kind = "oom_killed"     // false → true
+	RouteAdded         Kind = "route_added"
+	RouteRemoved       Kind = "route_removed"
+	VolumeAdded        Kind = "volume_added"
+	VolumeRemoved      Kind = "volume_removed"
+	Suppressed         Kind = "suppressed" // written by the Store, never by Diff
+)
+
+// Event is one change. Detail is fixed-format text built from fingerprint
+// fields only.
+type Event struct {
+	Stack   string
+	Kind    Kind
+	Subject string // container name, route key or volume name; "" for stack-level
+	Detail  string
+}
+
+// Diff lists what changed from old to cur, in a fixed order: stack-level
+// events, then container events by name and Kind, then routes, then volumes.
+// A nil old means the stack appeared; a nil cur means it disappeared.
+func Diff(stack string, old, cur *StackFP) []Event {
+	switch {
+	case old == nil && cur == nil:
+		return nil
+	case old == nil:
+		return []Event{{Stack: stack, Kind: StackAppeared}}
+	case cur == nil:
+		return []Event{{Stack: stack, Kind: StackDisappeared}}
+	}
+	var out []Event
+	add := func(k Kind, subject, detail string) {
+		out = append(out, Event{Stack: stack, Kind: k, Subject: subject, Detail: detail})
+	}
+	if old.Health != cur.Health {
+		add(HealthChanged, "", transition(old.Health, cur.Health))
+	}
+
+	names := make([]string, 0, len(old.Containers)+len(cur.Containers))
+	for n := range old.Containers {
+		names = append(names, n)
+	}
+	for n := range cur.Containers {
+		if _, ok := old.Containers[n]; !ok {
+			names = append(names, n)
+		}
+	}
+	slices.Sort(names)
+	for _, n := range names {
+		o, inOld := old.Containers[n]
+		c, inCur := cur.Containers[n]
+		switch {
+		case !inOld:
+			add(ContainerCreated, n, "")
+			continue
+		case !inCur:
+			add(ContainerRemoved, n, "")
+			continue
+		case o.ID != c.ID:
+			// A new ID is a new container; its other fields say nothing.
+			add(ContainerRecreated, n, "")
+			continue
+		}
+		var evs []Event
+		ev := func(k Kind, detail string) {
+			evs = append(evs, Event{Stack: stack, Kind: k, Subject: n, Detail: detail})
+		}
+		if o.Image != c.Image {
+			ev(ImageChanged, o.Image+" → "+c.Image)
+		} else if o.ImageID != c.ImageID {
+			ev(ImageChanged, shortID(o.ImageID)+" → "+shortID(c.ImageID))
+		}
+		if c.RestartCount > o.RestartCount {
+			ev(Restarted, fmt.Sprintf("%d restarts", c.RestartCount))
+		}
+		if o.Health != c.Health || o.State != c.State {
+			ev(HealthChanged, transition(healthOrState(o), healthOrState(c)))
+		}
+		if !o.OOMKilled && c.OOMKilled {
+			ev(OOMKilled, "")
+		}
+		slices.SortStableFunc(evs, func(a, b Event) int { return cmp.Compare(a.Kind, b.Kind) })
+		out = append(out, evs...)
+	}
+
+	for _, k := range setDiff(cur.Routes, old.Routes) {
+		add(RouteAdded, k, "")
+	}
+	for _, k := range setDiff(old.Routes, cur.Routes) {
+		add(RouteRemoved, k, "")
+	}
+	for _, k := range setDiff(cur.Volumes, old.Volumes) {
+		add(VolumeAdded, k, "")
+	}
+	for _, k := range setDiff(old.Volumes, cur.Volumes) {
+		add(VolumeRemoved, k, "")
+	}
+	return out
+}
+
+// healthOrState is the container's health, or its state when it has none.
+func healthOrState(c ContainerFP) string {
+	if c.Health != "" {
+		return c.Health
+	}
+	return c.State
+}
+
+func transition(from, to string) string {
+	return orNone(from) + " → " + orNone(to)
+}
+
+func orNone(s string) string {
+	if s == "" {
+		return "none"
+	}
+	return s
+}
+
+// shortID is the first 12 hex digits of an image ID, without any "sha256:".
+func shortID(id string) string {
+	id = strings.TrimPrefix(id, "sha256:")
+	if len(id) > 12 {
+		id = id[:12]
+	}
+	return id
+}
+
+// setDiff returns the sorted members of a that are not in b.
+func setDiff(a, b []string) []string {
+	var out []string
+	for _, s := range a {
+		if !slices.Contains(b, s) {
+			out = append(out, s)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
