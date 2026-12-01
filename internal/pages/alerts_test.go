@@ -2,6 +2,7 @@ package pages_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -222,8 +223,17 @@ func TestAlertsDegraded(t *testing.T) {
 			}
 		}
 	}
+	// Each section answers for its own source: the healthy, empty one keeps its EmptyState.
+	body := get(alertsRouter(t, snap, fakeAM{}, fakeRules{err: errors.New("boom")}), "/alerts").Body.String()
+	if !strings.Contains(body, "No active silences.") || !strings.Contains(body, "Prometheus is unavailable") || strings.Contains(body, "Prometheus has no rules.") {
+		t.Errorf("prom down: silences EmptyState or rules notice missing")
+	}
+	body = get(alertsRouter(t, snap, fakeAM{err: errors.New("boom")}, fakeRules{}), "/alerts").Body.String()
+	if !strings.Contains(body, "Prometheus has no rules.") || !strings.Contains(body, "Alertmanager is unavailable") || strings.Contains(body, "No active silences.") {
+		t.Errorf("am down: rules EmptyState or silences notice missing")
+	}
 	// Unconfigured sources say so and give no notice.
-	body := get(alertsRouter(t, snap, nil, nil), "/alerts").Body.String()
+	body = get(alertsRouter(t, snap, nil, nil), "/alerts").Body.String()
 	if strings.Contains(body, "Source unavailable") || !strings.Contains(body, "Alertmanager isn&#39;t configured.") || !strings.Contains(body, "Prometheus isn&#39;t configured.") {
 		t.Errorf("unconfigured sources not reported")
 	}
@@ -256,5 +266,16 @@ func TestAlertsNav(t *testing.T) {
 	body := get(alertsRouter(t, quiet, nil, nil), "/").Body.String()
 	if !strings.Contains(body, `href="/alerts"`) || strings.Contains(body, `Alerts<span class="pb-count">`) {
 		t.Errorf("nav shows a count for zero firing")
+	}
+}
+
+func TestSilenceWithoutIsEqualMatches(t *testing.T) {
+	var m alertmanager.Matcher
+	if err := json.Unmarshal([]byte(`{"name":"compose_project","value":"shop","isRegex":false}`), &m); err != nil || !m.IsEqual {
+		t.Fatalf("decoded %+v, %v", m, err)
+	}
+	v := pages.StackAlerts(stackOf("shop"), []alertmanager.Silence{silence("old", m)}, nil)
+	if len(v.Silences) != 1 || v.Silences[0].Matchers != `compose_project="shop"` {
+		t.Errorf("silences = %+v", v.Silences)
 	}
 }

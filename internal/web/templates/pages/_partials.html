@@ -128,8 +128,7 @@ scripts. Sparkline paths are plain strings in d="" (the "spark" func).
 {{end}}
 
 {{/* alerts.body: (dict "V" pages.AlertsView "Host" bool). The notices and the four sections; Host adds the Stack column. Operator text is only ever text; cut text keeps its whole in title. */}}
-{{define "alerts.body"}}{{range .V.Notices}}{{template "notice" (dict "Title" "Source unavailable" "Body" .)}}
-{{end}}  <section class="pb-card pb-stack pb-stack--sm" aria-labelledby="alerts-firing-title">
+{{define "alerts.body"}}  <section class="pb-card pb-stack pb-stack--sm" aria-labelledby="alerts-firing-title">
     <div class="pb-card__head"><h2 class="pb-card__title" id="alerts-firing-title">Firing</h2></div>
 {{template "alerts.table" (dict "Rows" .V.Firing "Host" .Host "Empty" "Nothing is firing." "Why" false)}}  </section>
   <section class="pb-card pb-stack pb-stack--sm" aria-labelledby="alerts-silenced-title">
@@ -137,7 +136,8 @@ scripts. Sparkline paths are plain strings in d="" (the "spark" func).
 {{template "alerts.table" (dict "Rows" .V.Silenced "Host" .Host "Empty" "No alerts are silenced or inhibited." "Why" true)}}  </section>
   <section class="pb-card pb-stack pb-stack--sm" aria-labelledby="alerts-silences-title">
     <div class="pb-card__head"><h2 class="pb-card__title" id="alerts-silences-title">Silences</h2></div>
-{{if .V.AMOff}}    {{template "not.configured" "Alertmanager isn't configured."}}
+{{if .V.SilencesErr}}    {{template "notice" (dict "Title" "Source unavailable" "Body" "Alertmanager is unavailable, so silences are not shown.")}}
+{{else if .V.AMOff}}    {{template "not.configured" "Alertmanager isn't configured."}}
 {{else if .V.Silences}}    <div class="pb-tablewrap">
       <div class="pb-tablescroll" data-stack>
         <table class="pb-table pb-table--compact">
@@ -145,8 +145,8 @@ scripts. Sparkline paths are plain strings in d="" (the "spark" func).
           <tbody>
 {{range .V.Silences}}            <tr>
               {{if $.Host}}<td>{{template "alerts.stacks" .Stacks}}</td>{{end}}
-              <td class="pb-mono">{{.Matchers}}</td>
-              <td>{{if .CreatedBy}}{{.CreatedBy}}{{else}}—{{end}}</td>
+              <td class="pb-mono"><span{{if ne .Matchers .MatchersFull}} title="{{.MatchersFull}}"{{end}}>{{.Matchers}}</span></td>
+              <td>{{if .CreatedBy}}<span{{if ne .CreatedBy .CreatedByFull}} title="{{.CreatedByFull}}"{{end}}>{{.CreatedBy}}</span>{{else}}—{{end}}</td>
               <td>{{if .Comment}}<span title="{{.CommentFull}}">{{.Comment}}</span>{{else}}—{{end}}</td>
               <td>{{template "reltime" .EndsAt}}</td>
             </tr>
@@ -154,14 +154,15 @@ scripts. Sparkline paths are plain strings in d="" (the "spark" func).
         </table>
       </div>
     </div>
-{{else if not .V.Notices}}    <div class="pb-empty pb-empty--compact">
+{{else}}    <div class="pb-empty pb-empty--compact">
       <h3 class="pb-empty__title">No silences</h3>
       <p class="pb-empty__body">{{if .Host}}No active silences.{{else}}No active silence matches this stack.{{end}}</p>
     </div>
 {{end}}  </section>
   <section class="pb-card pb-stack pb-stack--sm" aria-labelledby="alerts-rules-title">
     <div class="pb-card__head"><h2 class="pb-card__title" id="alerts-rules-title">Rules</h2></div>
-{{if .V.PromOff}}    {{template "not.configured" "Prometheus isn't configured."}}
+{{if .V.RulesErr}}    {{template "notice" (dict "Title" "Source unavailable" "Body" "Prometheus is unavailable, so rules are not shown.")}}
+{{else if .V.PromOff}}    {{template "not.configured" "Prometheus isn't configured."}}
 {{else if .V.Rules}}    <div class="pb-tablewrap">
       <div class="pb-tablescroll" data-stack>
         <table class="pb-table pb-table--compact">
@@ -180,7 +181,7 @@ scripts. Sparkline paths are plain strings in d="" (the "spark" func).
       </div>
     </div>
 {{if .V.RulesMore}}    <p class="pb-note">{{.V.RulesMore}} more rules are not shown.</p>
-{{end}}{{else if not .V.Notices}}    <div class="pb-empty pb-empty--compact">
+{{end}}{{else}}    <div class="pb-empty pb-empty--compact">
       <h3 class="pb-empty__title">No rules</h3>
       <p class="pb-empty__body">{{if .Host}}Prometheus has no rules.{{else}}No Prometheus rule references this stack.{{end}}</p>
     </div>

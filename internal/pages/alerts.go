@@ -53,8 +53,10 @@ type RuleSource interface {
 type SilenceRow struct {
 	ID, Matchers, CreatedBy string
 	Comment, CommentFull    string
-	EndsAt                  time.Time
-	Stacks                  []string
+	// MatchersFull and CreatedByFull are the whole text, for a title.
+	MatchersFull, CreatedByFull string
+	EndsAt                      time.Time
+	Stacks                      []string
 }
 
 // RuleRow is one Prometheus rule. ExprShort is Expr cut to 400 runes.
@@ -72,6 +74,9 @@ type AlertsView struct {
 	Rules            []RuleRow
 	RulesMore        int      // rules left out of Rules, on /alerts
 	Notices          []string // fixed text per failed source
+	// SilencesErr and RulesErr say that source failed; its section then
+	// shows a Notice instead of its list or EmptyState.
+	SilencesErr, RulesErr bool
 	// AMOff and PromOff say Alertmanager or Prometheus is not configured:
 	// the section then says so instead of "none".
 	AMOff, PromOff bool
@@ -155,6 +160,7 @@ func HostAlerts(snap inventory.Snapshot, sil []alertmanager.Silence, rules []pro
 // withSources adds the notices and Off flags for the lookup d.
 func (v AlertsView) withSources(d alertsData) AlertsView {
 	v.AMOff, v.PromOff = d.SilencesOff, d.RulesOff
+	v.SilencesErr, v.RulesErr = d.SilencesErr != nil, d.RulesErr != nil
 	if d.SilencesErr != nil {
 		v.Notices = append(v.Notices, noticeSilencesDown)
 	}
@@ -217,7 +223,8 @@ func silenceRow(s alertmanager.Silence, stacks []string) SilenceRow {
 		b.WriteString(m.Name + op + strconv.Quote(m.Value))
 	}
 	return SilenceRow{
-		ID: s.ID, Matchers: cutRunes(b.String(), maxMatchersRunes), CreatedBy: cutRunes(s.CreatedBy, 100),
+		ID: s.ID, Matchers: cutRunes(b.String(), maxMatchersRunes), MatchersFull: b.String(),
+		CreatedBy: cutRunes(s.CreatedBy, 100), CreatedByFull: s.CreatedBy,
 		Comment: cutRunes(s.Comment, maxCommentRunes), CommentFull: s.Comment, EndsAt: s.EndsAt, Stacks: stacks,
 	}
 }
@@ -283,23 +290,27 @@ func ruleRefs(r prom.Rule, st inventory.Stack) bool {
 }
 
 // badRegexLogged holds the silence IDs whose bad regex was already logged,
-// so each is logged once. It is cleared when it grows large.
-var badRegexLogged sync.Map
-var badRegexCount int64
-var badRegexMu sync.Mutex
+// so each is logged once. It is cleared when it reaches maxBadRegexLogged.
+var badRegexLogged = struct {
+	sync.Mutex
+	ids map[string]struct{}
+}{ids: map[string]struct{}{}}
 
-func logBadRegex(id string, why string) {
-	if _, dup := badRegexLogged.LoadOrStore(id, struct{}{}); dup {
-		return
+const maxBadRegexLogged = 1000
+
+func logBadRegex(id, why string) {
+	badRegexLogged.Lock()
+	_, dup := badRegexLogged.ids[id]
+	if !dup {
+		if len(badRegexLogged.ids) >= maxBadRegexLogged {
+			clear(badRegexLogged.ids)
+		}
+		badRegexLogged.ids[id] = struct{}{}
 	}
-	badRegexMu.Lock()
-	badRegexCount++
-	if badRegexCount > 1000 {
-		badRegexLogged.Clear()
-		badRegexCount = 0
+	badRegexLogged.Unlock()
+	if !dup {
+		slog.Debug("pages: silence regex ignored", "silence", id, "reason", why)
 	}
-	badRegexMu.Unlock()
-	slog.Debug("pages: silence regex ignored", "silence", id, "reason", why)
 }
 
 // silenceMatcher matches silences to stacks, compiling each regex once.
