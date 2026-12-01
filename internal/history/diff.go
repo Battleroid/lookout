@@ -78,18 +78,21 @@ func Diff(stack string, old, cur *StackFP) []Event {
 			add(ContainerRemoved, n, "")
 			continue
 		case o.ID != c.ID:
-			// A new ID is a new container; its other fields say nothing.
+			// A new ID is a new container: its restart count, health and OOM
+			// flag start over and say nothing. A daemon changes a container's
+			// image only by recreating it, so the image is still compared.
 			add(ContainerRecreated, n, "")
+			if d, ok := imageChange(o, c); ok {
+				add(ImageChanged, n, d)
+			}
 			continue
 		}
 		var evs []Event
 		ev := func(k Kind, detail string) {
 			evs = append(evs, Event{Stack: stack, Kind: k, Subject: n, Detail: detail})
 		}
-		if o.Image != c.Image {
-			ev(ImageChanged, o.Image+" → "+c.Image)
-		} else if o.ImageID != c.ImageID {
-			ev(ImageChanged, shortID(o.ImageID)+" → "+shortID(c.ImageID))
+		if d, ok := imageChange(o, c); ok {
+			ev(ImageChanged, d)
 		}
 		if c.RestartCount > o.RestartCount {
 			ev(Restarted, fmt.Sprintf("%d restarts", c.RestartCount))
@@ -122,6 +125,18 @@ func Diff(stack string, old, cur *StackFP) []Event {
 		}
 	}
 	return out
+}
+
+// imageChange is an ImageChanged event's Detail when the image ref, or else
+// the image ID, differs.
+func imageChange(o, c ContainerFP) (string, bool) {
+	switch {
+	case o.Image != c.Image:
+		return o.Image + " → " + c.Image, true
+	case o.ImageID != c.ImageID:
+		return shortID(o.ImageID) + " → " + shortID(c.ImageID), true
+	}
+	return "", false
 }
 
 // healthView is the container's health while it is running and has one;

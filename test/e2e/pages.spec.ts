@@ -377,10 +377,12 @@ async function promOutage(down: boolean) {
   const res = await fetch(`${promURL()}/-/fake/outage?down=${down ? 1 : 0}`, { method: 'POST' });
   expect(res.status, 'the fake Prometheus takes the outage switch').toBe(204);
 }
-// fakeDocker changes the fake Docker world (restart, recreate, stop, start, oom or image on one container). The fake
-// Docker listens on a unix socket only, so its switch is also served on the fake Prometheus's port. Each change emits
-// Docker events, and Lookout rebuilds its inventory after a 2s debounce.
-async function fakeDocker(op: 'restart' | 'recreate' | 'stop' | 'start' | 'oom' | 'image', name: string) {
+// fakeDocker changes the fake Docker world (restart, recreate, stop, start, oom, oom_restart or image on one
+// container). Each op is a transition a real daemon makes: image recreates the container under a new ID, and
+// oom_restart is an OOM kill under a restart policy, which leaves the container running with State.OOMKilled clear.
+// The fake Docker listens on a unix socket only, so its switch is also served on the fake Prometheus's port. Each
+// change emits Docker events, and Lookout rebuilds its inventory after a 2s debounce.
+async function fakeDocker(op: 'restart' | 'recreate' | 'stop' | 'start' | 'oom' | 'oom_restart' | 'image', name: string) {
   const res = await fetch(`${promURL()}/-/fake/docker`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ op, name }) });
   expect(res.status, `the fake Docker takes ${op} ${name}`).toBe(204);
 }
@@ -1461,23 +1463,24 @@ test('a route whose probe is down draws a failing edge to a node marked down', a
   expect(spoken.filter((l) => l.includes(' to admin.example.com,') && l.endsWith(', down')), 'the spoken list says the link is down').toHaveLength(1);
 });
 
-test('a restart, a recreate and an OOM kill of shop-api show on shop\'s History tab and on /changes, newest first', async () => {
+test('a restart, a recreate, an image change and an OOM kill of shop-api show on shop\'s History tab and on /changes, newest first', async () => {
   // This changes the fake world, so it runs after every case that needs shop-api as it was, and starts shop-api
   // again at the end. The pages after it (spacing, axe, secrets) then see a History tab with events.
   test.setTimeout(150_000);
   const RESTARTED = 'shop-api restarted';
   const RECREATED = 'shop-api was recreated';
+  const IMAGE = 'shop-api image changed';
   const OOM = 'shop-api was killed for running out of memory';
   const titles = (scope: Locator) => scope.locator('.pb-event__title').allTextContents();
   const times = (scope: Locator) => scope.locator('.pb-event__time').evaluateAll((ts) => ts.map((t) => Date.parse(t.getAttribute('datetime') || '')));
   const history = page.locator('#panel-history');
-  // recorded reloads shop's History tab until the change shows: the 2s debounce, the inventory build and the
-  // history run. Each change is waited for before the next, so no two land in one build.
-  async function recorded(title: string) {
+  // recorded reloads shop's History tab until the change shows n times: the 2s debounce, the inventory build and
+  // the history run. Each change is waited for before the next, so no two land in one build.
+  async function recorded(title: string, n = 1) {
     await expect.poll(async () => {
       await fresh('/stacks/shop#panel-history');
-      return titles(history);
-    }, { message: `shop's History shows "${title}"`, timeout: 20_000, intervals: [1_000] }).toContain(title);
+      return (await titles(history)).filter((t) => t === title).length;
+    }, { message: `shop's History shows "${title}" ${n} times`, timeout: 20_000, intervals: [1_000] }).toBe(n);
   }
 
   await visit('/');
@@ -1487,11 +1490,20 @@ test('a restart, a recreate and an OOM kill of shop-api show on shop\'s History 
     await recorded(RESTARTED);
     await fakeDocker('recreate', 'shop-api');
     await recorded(RECREATED);
-    await fakeDocker('oom', 'shop-api');
+    // A new image arrives as a recreate, under a new container ID, as a compose deploy makes it.
+    await fakeDocker('image', 'shop-api');
+    await recorded(IMAGE);
+    await recorded(RECREATED, 2);
+    // Under a restart policy the daemon restarts the container at once and clears its OOM flag; the oom event
+    // still records the kill, next to the restart the policy made.
+    await fakeDocker('oom_restart', 'shop-api');
     await recorded(OOM);
+    await recorded(RESTARTED, 2);
 
     const tab = await titles(history);
-    const at = [OOM, RECREATED, RESTARTED].map((t) => tab.indexOf(t));
+    // Each change by its newest event; the first restart and recreate are the oldest.
+    const at = [tab.indexOf(OOM), tab.indexOf(IMAGE), tab.lastIndexOf(RECREATED), tab.lastIndexOf(RESTARTED)];
+    expect(at.every((i) => i >= 0), `the History tab lists every change: ${tab.join(' | ')}`).toBe(true);
     expect(at, `the History tab lists them newest first: ${tab.join(' | ')}`).toEqual([...at].sort((a, b) => a - b));
     const tabTimes = await times(history);
     expect(tabTimes.every((t) => !Number.isNaN(t)), 'every event has a time').toBe(true);
@@ -1502,18 +1514,21 @@ test('a restart, a recreate and an OOM kill of shop-api show on shop\'s History 
     await visit('/changes');
     const main = page.locator('main');
     const all = await titles(main);
-    const onAll = [OOM, RECREATED, RESTARTED].map((t) => all.indexOf(`${t} in shop`));
-    expect(onAll.every((i) => i >= 0), `/changes lists all three: ${all.join(' | ')}`).toBe(true);
+    const onAll = [all.indexOf(`${OOM} in shop`), all.indexOf(`${IMAGE} in shop`), all.lastIndexOf(`${RECREATED} in shop`), all.lastIndexOf(`${RESTARTED} in shop`)];
+    expect(onAll.every((i) => i >= 0), `/changes lists all four: ${all.join(' | ')}`).toBe(true);
     expect(onAll, '/changes lists them newest first').toEqual([...onAll].sort((a, b) => a - b));
     const allTimes = await times(main);
     expect(allTimes, 'every event is newest first').toEqual([...allTimes].sort((a, b) => b - a));
-    // Each is recorded as its kind.
-    for (const [kind, title] of [['restarted', RESTARTED], ['container_recreated', RECREATED], ['oom_killed', OOM]]) {
+    // Each is recorded as its kind: the OOM kill's restart is a second restart, the image change's recreate a
+    // second recreate.
+    for (const [kind, title, n] of [['restarted', RESTARTED, 2], ['container_recreated', RECREATED, 2], ['image_changed', IMAGE, 1], ['oom_killed', OOM, 1]] as const) {
       await visit(`/changes?stack=shop&kind=${kind}`);
       const ts = await titles(main);
-      expect(ts.length, `${kind}: one change`).toBe(1);
-      expect([title, `${title} in shop`], `${kind}: ${ts[0]}`).toContain(ts[0]);
+      expect(ts.length, `${kind}: ${n} changes`).toBe(n);
+      for (const t of ts) expect([title, `${title} in shop`], `${kind}: ${t}`).toContain(t);
     }
+    await visit('/changes?stack=shop&kind=image_changed');
+    expect(await main.locator('.pb-event__body').allTextContents(), 'the image change names the old and new image').toEqual([expect.stringMatching(/^\S+ → \S+$/)]);
 
     await visit('/');
     expect(await stackCell('shop', 'Last change'), 'shop has a last change').not.toBe('—');

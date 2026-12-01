@@ -65,7 +65,7 @@ type container struct {
 	restarts                      int
 	oneShot                       bool // exits 0 when done, instead of being killed (137)
 	n                             int  // creation order, for stable addresses
-	gen                           int  // recreations (mutate "recreate"), part of the ID
+	gen                           int  // recreations (mutate "recreate" and "image"), part of the ID
 	oomKilled                     bool // State.OOMKilled
 	baseImage, baseHealth         string
 	imageN                        int // image changes (mutate "image"), the tag suffix

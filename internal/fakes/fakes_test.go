@@ -891,10 +891,45 @@ func TestFakeDockerMutations(t *testing.T) {
 	if re.ID == before.ID || len(re.ID) != 64 || re.RestartCount != 0 || re.Name != "shop-api" {
 		t.Fatalf("recreate: %+v", re)
 	}
+	// actions waits for the next n events and lists their actions.
+	actions := func(n int) []string {
+		t.Helper()
+		var got []string
+		for len(got) < n {
+			select {
+			case a := <-events:
+				got = append(got, a)
+			case <-time.After(5 * time.Second):
+				t.Fatalf("events: got %v, want %d", got, n)
+			}
+		}
+		return got
+	}
+	for len(events) > 0 { // the restart's and recreate's
+		<-events
+	}
+	time.Sleep(100 * time.Millisecond)
+	for len(events) > 0 {
+		<-events
+	}
+	// A new image is a new container, as a compose deploy makes one.
 	mutate("image")
 	img := inspect()
-	if img.ImageID == re.ImageID || img.Image == re.Image || img.ID != re.ID {
+	if img.ImageID == re.ImageID || img.Image == re.Image || img.ID == re.ID || len(img.ID) != 64 || img.State != "running" || img.RestartCount != 0 {
 		t.Fatalf("image: %+v -> %+v", re, img)
+	}
+	if got := strings.Join(actions(3), ","); got != "destroy,create,start" {
+		t.Fatalf("image events %s", got)
+	}
+	// An OOM kill under a restart policy: the daemon restarts the container,
+	// which clears State.OOMKilled before anyone inspects it.
+	mutate("oom_restart")
+	oomr := inspect()
+	if oomr.OOMKilled || oomr.State != "running" || oomr.ID != img.ID || oomr.RestartCount != img.RestartCount+1 || oomr.ExitCode != 0 {
+		t.Fatalf("oom_restart: %+v -> %+v", img, oomr)
+	}
+	if got := strings.Join(actions(3), ","); got != "oom,die,start" {
+		t.Fatalf("oom_restart events %s", got)
 	}
 	mutate("oom")
 	oom := inspect()

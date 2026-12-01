@@ -258,6 +258,69 @@ func TestExecEventsIgnored(t *testing.T) {
 	}
 }
 
+// Review I2: under a restart policy the daemon restarts an OOM-killed
+// container before the debounced build inspects it, so State.OOMKilled is
+// already false. The oom event marks the container OOM-killed in the next
+// build, and only that one.
+func TestOOMEventMarksNextBuild(t *testing.T) {
+	r := newRig(t)
+	i := New(r.deps())
+	ctx := context.Background()
+	i.refresh(ctx)
+	api := func() Container {
+		t.Helper()
+		c, ok := containerOf(stackOf(t, i.Snapshot(), "shop"), "shop-api")
+		if !ok {
+			t.Fatal("no shop-api")
+		}
+		return c
+	}
+	id := api().ID
+	at := time.Now()
+	oom := docker.Event{Type: "container", Action: "oom", ID: id, Time: at}
+	if !r.w.Mutate("oom_restart", "shop-api") { // the daemon's side: running again, flag clear
+		t.Fatal("mutate")
+	}
+	i.onEvent(oom)
+	i.refresh(ctx)
+	if c := api(); !c.OOMKilled || c.State != "running" {
+		t.Fatalf("build after the oom event: %+v", c)
+	}
+	i.refresh(ctx)
+	if c := api(); c.OOMKilled {
+		t.Fatalf("the oom stuck to a later build: %+v", c)
+	}
+
+	// A resumed events stream repeats its last event: that oom is not new.
+	i.onEvent(oom)
+	i.refresh(ctx)
+	if c := api(); c.OOMKilled {
+		t.Fatalf("a replayed oom event marked the container again: %+v", c)
+	}
+
+	// An oom seen while Docker can't be read waits for a build that reads it.
+	r.docker.down.Store(true)
+	i.onEvent(docker.Event{Type: "container", Action: "oom", ID: id, Time: at.Add(time.Second)})
+	i.refresh(ctx)
+	r.docker.down.Store(false)
+	i.refresh(ctx)
+	if c := api(); !c.OOMKilled {
+		t.Fatalf("the oom seen while Docker was down was lost: %+v", c)
+	}
+
+	// Other containers, and other actions and types, mark nothing.
+	i.onEvent(docker.Event{Type: "container", Action: "die", ID: id, Time: at.Add(2 * time.Second)})
+	i.onEvent(docker.Event{Type: "network", Action: "oom", ID: id, Time: at.Add(2 * time.Second)})
+	i.refresh(ctx)
+	for _, st := range i.Snapshot().Stacks {
+		for _, c := range st.Containers {
+			if c.OOMKilled {
+				t.Fatalf("%s marked OOM-killed: %+v", c.Name, c)
+			}
+		}
+	}
+}
+
 func TestRunStops(t *testing.T) {
 	r := newRig(t)
 	cd := &countingDocker{DockerSource: r.dc, connected: make(chan struct{})}

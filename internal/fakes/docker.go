@@ -73,9 +73,10 @@ func (w *World) dockerHandler() http.Handler {
 
 // dockerSwitchPath is the fake's test-only switch for changing the Docker
 // world: POST {"op": ..., "name": <container>} where op is restart, recreate,
-// stop, start, oom or image. Each op also emits the daemon's events. It is
-// served on the Docker socket and on the Prometheus fake's TCP port, which the
-// e2e suite can reach. No real Docker has this path and Lookout never calls it.
+// stop, start, oom, oom_restart or image. Each op also emits the daemon's
+// events. It is served on the Docker socket and on the Prometheus fake's TCP
+// port, which the e2e suite can reach. No real Docker has this path and
+// Lookout never calls it.
 const dockerSwitchPath = "/-/fake/docker"
 
 func (w *World) serveDockerSwitch(rw http.ResponseWriter, r *http.Request) {
@@ -94,6 +95,18 @@ func (w *World) serveDockerSwitch(rw http.ResponseWriter, r *http.Request) {
 
 // Mutate applies a dockerSwitchPath op to the named container and emits its
 // events. It reports false, changing nothing, for an unknown op or name.
+//
+// Each op is a transition a real daemon makes (moby daemon/monitor.go,
+// daemon/start.go, daemon/container/state.go):
+//   - restart: a restart-policy restart, the only kind that bumps
+//     RestartCount (a manual docker restart does not).
+//   - recreate, image: a new container with a new ID and RestartCount 0;
+//     a container's image is fixed at create, so a new image is a recreate.
+//   - oom: an OOM kill with no restart policy; the container stays exited
+//     with State.OOMKilled set.
+//   - oom_restart: an OOM kill under a restart policy; the daemon restarts
+//     the container, and setRunning clears State.OOMKilled before any
+//     inspect can see it. Only the oom event tells.
 func (w *World) Mutate(op, name string) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -108,6 +121,16 @@ func (w *World) Mutate(op, name string) bool {
 		c.state, c.oomKilled, c.health = "running", false, c.baseHealth
 		w.emit("start", c)
 	}
+	// recreate removes the container and creates its successor, changed by
+	// f, under a new ID.
+	recreate := func(f func()) {
+		w.emit("destroy", c)
+		f()
+		c.gen++
+		c.restarts = 0
+		w.emit("create", c)
+		start()
+	}
 	switch op {
 	case "restart":
 		c.restarts++
@@ -117,11 +140,7 @@ func (w *World) Mutate(op, name string) bool {
 		start()
 		w.emit("restart", c)
 	case "recreate":
-		w.emit("destroy", c)
-		c.gen++
-		c.restarts = 0
-		w.emit("create", c)
-		start()
+		recreate(func() {})
 	case "stop":
 		c.state, c.health = "exited", ""
 		w.emit("kill", c)
@@ -133,10 +152,16 @@ func (w *World) Mutate(op, name string) bool {
 		c.state, c.health, c.oomKilled = "exited", "", true
 		w.emit("oom", c)
 		w.emit("die", c)
+	case "oom_restart":
+		c.restarts++
+		w.emit("oom", c)
+		w.emit("die", c)
+		start()
 	case "image":
-		c.imageN++
-		c.image = c.baseImage + "-" + strconv.Itoa(c.imageN+1)
-		w.emit("update", c)
+		recreate(func() {
+			c.imageN++
+			c.image = c.baseImage + "-" + strconv.Itoa(c.imageN+1)
+		})
 	default:
 		return false
 	}

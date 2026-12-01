@@ -140,14 +140,40 @@ func TestDiffDeterministic(t *testing.T) {
 	}
 }
 
+// A real daemon changes a container's image only by recreating it, so a new
+// ID with a new image is a recreate and an image change; it is never a
+// restart, whatever the new container's RestartCount.
 func TestDiffRecreatedNotRestarted(t *testing.T) {
-	cur := clone(base())
-	c := cur.Containers["web"]
-	c.ID, c.RestartCount, c.Image = "new", 5, "web:2"
-	cur.Containers["web"] = c
-	got := history.Diff("shop", base(), cur)
-	if len(got) != 1 || got[0].Kind != history.ContainerRecreated {
-		t.Fatalf("got %+v", got)
+	old := base()
+	recreated := func(f func(c *history.ContainerFP)) *history.StackFP {
+		cur := clone(old)
+		c := cur.Containers["web"]
+		c.ID, c.RestartCount = "new", 5
+		f(&c)
+		cur.Containers["web"] = c
+		return cur
+	}
+	oldWeb := old.Containers["web"]
+	for _, tc := range []struct {
+		name string
+		cur  *history.StackFP
+		want []history.Event
+	}{
+		{"same image", recreated(func(*history.ContainerFP) {}), []history.Event{
+			{Stack: "shop", Kind: history.ContainerRecreated, Subject: "web"}}},
+		{"new tag", recreated(func(c *history.ContainerFP) { c.Image, c.ImageID = "web:2", "sha256:2222222222222222" }), []history.Event{
+			{Stack: "shop", Kind: history.ContainerRecreated, Subject: "web"},
+			{Stack: "shop", Kind: history.ImageChanged, Subject: "web", Detail: oldWeb.Image + " → web:2"}}},
+		{"new digest", recreated(func(c *history.ContainerFP) { c.ImageID = "sha256:2222222222222222" }), []history.Event{
+			{Stack: "shop", Kind: history.ContainerRecreated, Subject: "web"},
+			{Stack: "shop", Kind: history.ImageChanged, Subject: "web", Detail: "aaaaaaaaaaaa → 222222222222"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := history.Diff("shop", old, tc.cur)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("got %+v\nwant %+v", got, tc.want)
+			}
+		})
 	}
 }
 
