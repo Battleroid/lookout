@@ -19,8 +19,9 @@ func base() *history.StackFP {
 			"web": {ID: "c1", Image: "web:1", ImageID: "sha256:aaaaaaaaaaaaaaaa", State: "running", Health: "healthy"},
 			"db":  {ID: "c2", Image: "db:1", ImageID: "sha256:bbbbbbbbbbbbbbbb", State: "running"},
 		},
-		Routes:  []string{"a.example.com /"},
-		Volumes: []string{"data"},
+		Routes:      []string{"a.example.com /"},
+		Volumes:     []string{"data"},
+		RoutesKnown: true, VolumesKnown: true,
 	}
 }
 
@@ -90,6 +91,10 @@ func TestDiffKinds(t *testing.T) {
 			[]history.Event{ev(history.VolumeAdded, "logs", "")}},
 		{"volume removed", base(), mut(func(s *history.StackFP) { s.Volumes = nil }),
 			[]history.Event{ev(history.VolumeRemoved, "data", "")}},
+		{"routes unknown before", mut(func(s *history.StackFP) { s.Routes, s.RoutesKnown = nil, false }), base(), nil},
+		{"routes unknown now", base(), mut(func(s *history.StackFP) { s.Routes, s.RoutesKnown = nil, false }), nil},
+		{"volumes unknown before", mut(func(s *history.StackFP) { s.Volumes, s.VolumesKnown = nil, false }), base(), nil},
+		{"volumes unknown now", base(), mut(func(s *history.StackFP) { s.Volumes, s.VolumesKnown = nil, false }), nil},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -163,16 +168,17 @@ func TestFingerprintFields(t *testing.T) {
 		Volumes:    []inventory.Volume{{Name: "z"}, {Name: "a"}},
 	}
 	want := history.StackFP{
-		Health:     "ok",
-		Containers: map[string]history.ContainerFP{"web": {ID: "c1", Image: "i:1", ImageID: "sha256:x", State: "running", Health: "healthy", RestartCount: 2, OOMKilled: true}},
-		Routes:     []string{"a.example.com /x", "b.example.com /"},
-		Volumes:    []string{"a", "z"},
+		Health:      "ok",
+		Containers:  map[string]history.ContainerFP{"web": {ID: "c1", Image: "i:1", ImageID: "sha256:x", State: "running", Health: "healthy", RestartCount: 2, OOMKilled: true}},
+		Routes:      []string{"a.example.com /x", "b.example.com /"},
+		Volumes:     []string{"a", "z"},
+		RoutesKnown: true, VolumesKnown: true,
 	}
 	if got := history.Fingerprint(st); !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v", got)
 	}
 	b, _ := json.Marshal(history.Fingerprint(inventory.Stack{}))
-	if string(b) != `{"health":"","containers":{},"routes":[],"volumes":[]}` {
+	if string(b) != `{"health":"","containers":{},"routes":[],"routes_known":true,"volumes":[],"volumes_known":true}` {
 		t.Fatalf("empty json %s", b)
 	}
 }

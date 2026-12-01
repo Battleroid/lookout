@@ -36,7 +36,16 @@ func newStore(t *testing.T) (*history.Store, *db.DB, *testutil.Clock) {
 	t.Helper()
 	d := openDB(t)
 	clk := testutil.NewClock()
-	return history.NewStore(d, clk.Now), d, clk
+	return history.NewStore(d, clk.Now, discard()), d, clk
+}
+
+// logStore is newStore with its log kept.
+func logStore(t *testing.T) (*history.Store, *db.DB, *testutil.Clock, *syncBuf) {
+	t.Helper()
+	d := openDB(t)
+	clk := testutil.NewClock()
+	logs := &syncBuf{}
+	return history.NewStore(d, clk.Now, slog.New(slog.NewTextHandler(logs, nil))), d, clk, logs
 }
 
 func ctr(name, id string, restarts int) inventory.Container {
@@ -55,7 +64,7 @@ func snap(stacks ...inventory.Stack) inventory.Snapshot {
 		Stacks:  stacks,
 		Sources: []inventory.SourceStatus{
 			{Name: inventory.NameDocker, State: inventory.StateOK},
-			{Name: inventory.NamePrometheus, State: inventory.StateDown},
+			{Name: inventory.NamePrometheus, State: inventory.StateOK},
 		},
 	}
 }
@@ -196,10 +205,10 @@ func TestApplyChanges(t *testing.T) {
 func TestApplyAfterRestart(t *testing.T) {
 	d := openDB(t)
 	clk := testutil.NewClock()
-	s1 := history.NewStore(d, clk.Now)
+	s1 := history.NewStore(d, clk.Now, discard())
 	apply(t, s1, snap(stk("shop", ctr("web", "c1", 0), ctr("db", "c2", 0)), stk("blog", ctr("app", "c9", 0))))
 	clk.Advance(6 * time.Hour)
-	s2 := history.NewStore(d, clk.Now)
+	s2 := history.NewStore(d, clk.Now, discard())
 	if n := apply(t, s2, snap(stk("shop", ctr("web", "c1", 0), ctr("db", "c2", 1)), stk("blog", ctr("app", "c9", 0)))); n != 1 {
 		t.Fatalf("wrote %d", n)
 	}
@@ -210,9 +219,7 @@ func TestApplyAfterRestart(t *testing.T) {
 
 // Review Focus 1: a build whose Docker source isn't fully ok is never diffed.
 func TestApplyDockerDownSkips(t *testing.T) {
-	s, d, clk := newStore(t)
-	var logs bytes.Buffer
-	history.SetLog(s, slog.New(slog.NewTextHandler(&logs, nil)))
+	s, d, clk, logs := logStore(t)
 	apply(t, s, snap(stk("shop", ctr("web", "c1", 0)), stk("blog", ctr("app", "c9", 0))))
 	before := fingerprints(t, d)
 
@@ -239,9 +246,23 @@ func TestApplyDockerDownSkips(t *testing.T) {
 	if len(after) != len(before) || after["shop"] != before["shop"] || after["blog"] != before["blog"] {
 		t.Fatalf("fingerprints changed:\n%v\n%v", before, after)
 	}
-	// Only the partial build is logged: a host-wide pause is visible.
+	// The pause is logged once when it starts and once when it ends.
+	clk.Advance(time.Minute)
+	apply(t, s, partial)
 	if n := strings.Count(logs.String(), "history: build skipped; some containers were not inspected"); n != 1 {
 		t.Fatalf("skip logged %d times: %s", n, logs.String())
+	}
+	if strings.Contains(logs.String(), "history resumed") {
+		t.Fatalf("resumed while paused: %s", logs.String())
+	}
+	for range 2 {
+		clk.Advance(time.Minute)
+		if n := apply(t, s, snap(stk("shop", ctr("web", "c1", 0)), stk("blog", ctr("app", "c9", 0)))); n != 0 {
+			t.Fatalf("resumed build wrote %d", n)
+		}
+	}
+	if n := strings.Count(logs.String(), "history resumed"); n != 1 {
+		t.Fatalf("resume logged %d times: %s", n, logs.String())
 	}
 }
 
@@ -322,15 +343,13 @@ func TestApplyCarriesRoutesAndVolumes(t *testing.T) {
 	if n := apply(t, s, sn); n != 1 {
 		t.Fatalf("new stack wrote %d", n)
 	}
-	if fp := fingerprints(t, d)["blog"]; !strings.Contains(fp, `"routes":[],"volumes":[]`) {
+	if fp := fingerprints(t, d)["blog"]; !strings.Contains(fp, `"routes":[],"routes_known":false,"volumes":[],"volumes_known":false`) {
 		t.Fatalf("blog fingerprint %s", fp)
 	}
 }
 
 func TestApplyBadFingerprint(t *testing.T) {
-	s, d, clk := newStore(t)
-	var logs bytes.Buffer
-	history.SetLog(s, slog.New(slog.NewTextHandler(&logs, nil)))
+	s, d, clk, logs := logStore(t)
 	apply(t, s, snap(stk("shop", ctr("web", "c1", 0)), stk("blog", ctr("app", "c9", 0))))
 	if _, err := d.W.Exec(`UPDATE stack_fingerprints SET fp = '{not json' WHERE stack = 'shop'`); err != nil {
 		t.Fatal(err)
@@ -375,6 +394,18 @@ func TestApplyCaps(t *testing.T) {
 		if n := apply(t, s, snap(stk("shop", cs...), stk("blog", ctr("x", "x1", 0)))); n != 0 {
 			t.Fatalf("replayed %d", n)
 		}
+		// More drops in the same hour add to the one Suppressed event.
+		clk.Advance(time.Minute)
+		for i := range 80 {
+			cs = append(cs, ctr(fmt.Sprintf("v%02d", i), fmt.Sprintf("m%02d", i), 0))
+		}
+		if n := apply(t, s, snap(stk("shop", cs...), stk("blog", ctr("x", "x1", 0)))); n != 50 {
+			t.Fatalf("second burst wrote %d", n)
+		}
+		sup = all(t, s, history.ListQuery{Kinds: []history.Kind{history.Suppressed}})
+		if summary(sup) != "shop/suppressed//60 more changes suppressed" {
+			t.Fatalf("suppressed %s", summary(sup))
+		}
 	})
 	t.Run("per hour", func(t *testing.T) {
 		s, d, clk := newStore(t)
@@ -388,7 +419,7 @@ func TestApplyCaps(t *testing.T) {
 				t.Fatalf("%s: %d restarts recorded", st, n)
 			}
 			sup := all(t, s, history.ListQuery{Stack: st, Kinds: []history.Kind{history.Suppressed}})
-			if summary(sup) != st+"/suppressed//1 more changes suppressed" {
+			if summary(sup) != st+"/suppressed//100 more changes suppressed" {
 				t.Fatalf("%s suppressed %s", st, summary(sup))
 			}
 		}
@@ -581,4 +612,139 @@ func (s *syncBuf) String() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.b.String()
+}
+
+// with sets source states on a snapshot (adding the source if missing).
+func with(sn inventory.Snapshot, states map[string]string) inventory.Snapshot {
+	for name, state := range states {
+		found := false
+		for i := range sn.Sources {
+			if sn.Sources[i].Name == name {
+				sn.Sources[i].State, found = state, true
+			}
+		}
+		if !found {
+			sn.Sources = append(sn.Sources, inventory.SourceStatus{Name: name, State: state})
+		}
+	}
+	return sn
+}
+
+// Review I1: a stack known only from its manifest is not "gone" while the
+// manifests are down; a stack that had containers still is.
+func TestApplyManifestOnlyStackKept(t *testing.T) {
+	s, d, clk := newStore(t)
+	ok := map[string]string{inventory.NameManifests: inventory.StateOK}
+	apply(t, s, with(snap(stk("shop", ctr("web", "c1", 0)), stk("notes"), stk("gone", ctr("x", "x1", 0))), ok))
+	notes := fingerprints(t, d)["notes"]
+
+	clk.Advance(time.Minute)
+	if n := apply(t, s, with(snap(stk("shop", ctr("web", "c1", 0))), map[string]string{inventory.NameManifests: inventory.StateDown})); n != 1 {
+		t.Fatalf("wrote %d", n)
+	}
+	if got := summary(all(t, s, history.ListQuery{})); got != "gone/stack_disappeared//" {
+		t.Fatalf("changes %s", got)
+	}
+	fps := fingerprints(t, d)
+	if _, ok := fps["gone"]; ok || fps["notes"] != notes {
+		t.Fatalf("fingerprints %v", fps)
+	}
+	clk.Advance(time.Minute)
+	if n := apply(t, s, with(snap(stk("shop", ctr("web", "c1", 0)), stk("notes")), ok)); n != 0 {
+		t.Fatalf("manifests back wrote %d", n)
+	}
+}
+
+// Review I2: a baseline taken while the Caddyfile or manifests are down marks
+// routes or volumes unknown; when the source recovers the real lists are
+// adopted without a flood of additions, and later changes record.
+func TestApplyUnknownListsAdopted(t *testing.T) {
+	s, d, clk := newStore(t)
+	routes := []inventory.Route{{FQDN: "a.example.com", Path: "/"}, {FQDN: "b.example.com", Path: "/"}}
+	vols := []inventory.Volume{{Name: "data"}, {Name: "logs"}}
+	build := func(rs []inventory.Route, vs []inventory.Volume, states map[string]string) inventory.Snapshot {
+		st := stk("shop", ctr("web", "c1", 0))
+		st.Routes, st.Volumes = rs, vs
+		return with(snap(st), states)
+	}
+	apply(t, s, build(nil, vols, map[string]string{inventory.NameCaddyfile: inventory.StateDown, inventory.NameManifests: inventory.StateOK}))
+	if fp := fingerprints(t, d)["shop"]; !strings.Contains(fp, `"routes":[],"routes_known":false`) || !strings.Contains(fp, `"volumes_known":true`) {
+		t.Fatalf("baseline fingerprint %s", fp)
+	}
+	clk.Advance(time.Minute)
+	if n := apply(t, s, build(routes, vols, map[string]string{inventory.NameCaddyfile: inventory.StateOK, inventory.NameManifests: inventory.StateOK})); n != 0 {
+		t.Fatalf("recovery wrote %d: %s", n, summary(all(t, s, history.ListQuery{})))
+	}
+	if fp := fingerprints(t, d)["shop"]; !strings.Contains(fp, `"routes":["a.example.com /","b.example.com /"],"routes_known":true`) {
+		t.Fatalf("adopted fingerprint %s", fp)
+	}
+	clk.Advance(time.Minute)
+	if n := apply(t, s, build(routes[:1], vols, map[string]string{inventory.NameCaddyfile: inventory.StateOK, inventory.NameManifests: inventory.StateOK})); n != 1 {
+		t.Fatalf("real change wrote %d", n)
+	}
+	if got := summary(all(t, s, history.ListQuery{})); got != "shop/route_removed/b.example.com //" {
+		t.Fatalf("changes %s", got)
+	}
+}
+
+// Stack health includes Prometheus targets, so it is carried while
+// Prometheus is down; container events still record.
+func TestApplyHealthCarried(t *testing.T) {
+	s, d, clk := newStore(t)
+	apply(t, s, snap(stk("shop", ctr("web", "c1", 0))))
+	degraded := stk("shop", ctr("web", "c1", 1))
+	degraded.Health = "degraded"
+	clk.Advance(time.Minute)
+	if n := apply(t, s, with(snap(degraded), map[string]string{inventory.NamePrometheus: inventory.StateDown})); n != 1 {
+		t.Fatalf("wrote %d", n)
+	}
+	if fp := fingerprints(t, d)["shop"]; !strings.HasPrefix(fp, `{"health":"ok"`) {
+		t.Fatalf("fingerprint %s", fp)
+	}
+	clk.Advance(time.Minute)
+	apply(t, s, snap(degraded))
+	if got := summary(all(t, s, history.ListQuery{})); got != "shop/health_changed//ok → degraded,shop/restarted/web/1 restarts" {
+		t.Fatalf("changes %s", got)
+	}
+}
+
+// The cap window is (at-1h, at]: a row at exactly at-1h is outside it, one
+// at at-1h+1ms inside.
+func TestApplyCapWindowBoundary(t *testing.T) {
+	s, d, clk := newStore(t)
+	apply(t, s, snap(stk("edge", ctr("web", "c1", 0)), stk("inside", ctr("web", "c2", 0))))
+	at := clk.Now().UnixMilli()
+	seed(t, d, 200, "edge", at-time.Hour.Milliseconds())
+	seed(t, d, 200, "inside", at-time.Hour.Milliseconds()+1)
+	if n := apply(t, s, snap(stk("edge", ctr("web", "c1", 1)), stk("inside", ctr("web", "c2", 1)))); n != 2 {
+		t.Fatalf("wrote %d", n)
+	}
+	if n := count(t, d, "stack = 'edge' AND at = ?", at); n != 1 {
+		t.Fatalf("edge: %d rows at %d", n, at)
+	}
+	if n := count(t, d, "stack = 'inside' AND at = ? AND kind = 'restarted'", at); n != 0 {
+		t.Fatalf("inside: %d restarts recorded over the cap", n)
+	}
+	if n := count(t, d, "stack = 'inside' AND at = ? AND kind = 'suppressed' AND detail = '1 more changes suppressed'", at); n != 1 {
+		t.Fatalf("inside: no suppressed row")
+	}
+}
+
+// Stack appeared and disappeared are always written, whatever the caps.
+func TestApplyStackEventsExempt(t *testing.T) {
+	s, d, clk := newStore(t)
+	apply(t, s, snap(stk("shop", ctr("web", "c1", 0))))
+	at := clk.Now().UnixMilli()
+	seed(t, d, 200, "shop", at)
+	seed(t, d, 200, "blog", at)
+	clk.Advance(time.Minute)
+	if n := apply(t, s, snap(stk("blog"))); n != 2 {
+		t.Fatalf("wrote %d", n)
+	}
+	if n := count(t, d, "kind IN ('stack_appeared', 'stack_disappeared')"); n != 2 {
+		t.Fatalf("%d stack events", n)
+	}
+	if n := count(t, d, "kind = 'suppressed'"); n != 0 {
+		t.Fatalf("%d suppressed", n)
+	}
 }

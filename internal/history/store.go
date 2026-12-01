@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Battleroid/lookout/internal/db"
@@ -88,18 +89,22 @@ type ListQuery struct {
 
 // Store keeps stack fingerprints and the changes found between builds.
 type Store struct {
-	d   *db.DB
-	now func() time.Time
-	log *slog.Logger
+	d      *db.DB
+	now    func() time.Time
+	log    *slog.Logger
+	paused atomic.Bool // the last gated build was skipped for uninspected containers
 }
 
-// NewStore returns a Store on d that timestamps changes with now. It logs to
-// slog.Default() until NewRunner gives it the runner's logger.
-func NewStore(d *db.DB, now func() time.Time) *Store {
+// NewStore returns a Store on d that timestamps changes with now (nil:
+// time.Now) and logs to log (nil: slog.Default()).
+func NewStore(d *db.DB, now func() time.Time, log *slog.Logger) *Store {
 	if now == nil {
 		now = time.Now
 	}
-	return &Store{d: d, now: now, log: slog.Default()}
+	if log == nil {
+		log = slog.Default()
+	}
+	return &Store{d: d, now: now, log: log}
 }
 
 // sourceOK reports whether the named source is ok or disabled; a source
@@ -115,9 +120,9 @@ func sourceOK(snap inventory.Snapshot, name string) bool {
 
 // gate reports whether snap is a complete build worth diffing: it was built,
 // and Docker answered fully (ok, with every container inspected). Anything
-// less would read as stacks disappearing or containers changing. A build
-// skipped only because some containers were not inspected is logged, so a
-// host-wide pause in history is visible.
+// less would read as stacks disappearing or containers changing. Skipping
+// because some containers were not inspected pauses history for the whole
+// host, so the start and the end of such a pause are logged, once each.
 func (s *Store) gate(snap inventory.Snapshot) bool {
 	if snap.BuiltAt.IsZero() {
 		return false
@@ -130,8 +135,13 @@ func (s *Store) gate(snap inventory.Snapshot) bool {
 			return false
 		}
 		if st.Detail != "" {
-			s.log.Warn("history: build skipped; some containers were not inspected")
+			if !s.paused.Swap(true) {
+				s.log.Warn("history: build skipped; some containers were not inspected")
+			}
 			return false
+		}
+		if s.paused.Swap(false) {
+			s.log.Info("history resumed")
 		}
 		return true
 	}
@@ -142,16 +152,23 @@ func (s *Store) gate(snap inventory.Snapshot) bool {
 // writes the events and the new fingerprints in one transaction. It returns
 // the number of events written. A snapshot that fails the gate records
 // nothing. The first build on a database with no fingerprints and no changes
-// (history has never run) is a silent baseline. Routes, and volumes, whose
-// source is down are carried from the stored fingerprint, not diffed.
+// (history has never run) is a silent baseline. What a down source feeds is
+// carried from the stored fingerprint, not diffed: routes (Caddyfile and
+// manifests), volumes (manifests) and stack health (Prometheus). A stored
+// stack with no containers that is missing while the manifests are down is
+// left as it is, since only its manifest made it a stack.
 func (s *Store) Apply(ctx context.Context, snap inventory.Snapshot) (int, error) {
 	if !s.gate(snap) {
 		return 0, nil
 	}
 	// Routes come from the Caddyfile and are matched to stacks through the
 	// manifests; volumes come from the manifests.
-	carryRoutes := !sourceOK(snap, inventory.NameCaddyfile) || !sourceOK(snap, inventory.NameManifests)
-	carryVolumes := !sourceOK(snap, inventory.NameManifests)
+	manifestsOK := sourceOK(snap, inventory.NameManifests)
+	src := carried{
+		routes:  !sourceOK(snap, inventory.NameCaddyfile) || !manifestsOK,
+		volumes: !manifestsOK,
+		health:  !sourceOK(snap, inventory.NamePrometheus),
+	}
 	cur := map[string]*StackFP{}
 	for _, st := range snap.Stacks {
 		if st.Name == inventory.UnmanagedStack {
@@ -198,8 +215,11 @@ func (s *Store) Apply(ctx context.Context, snap inventory.Snapshot) (int, error)
 				}
 			}
 			next := cur[name]
+			if next == nil && !manifestsOK && old != nil && len(old.Containers) == 0 {
+				continue // a manifest-only stack, hidden by the manifests being down
+			}
 			if next != nil {
-				carry(next, old, carryRoutes, carryVolumes)
+				src.apply(next, old)
 			}
 			if !baseline {
 				n, err := writeEvents(ctx, tx, name, at, Diff(name, old, next))
@@ -225,20 +245,34 @@ func (s *Store) Apply(ctx context.Context, snap inventory.Snapshot) (int, error)
 	return written, nil
 }
 
-// carry copies routes and/or volumes from old into cur (or empties them when
-// there is no old fingerprint), so a down source reads as "no change".
-func carry(cur, old *StackFP, routes, volumes bool) {
-	if routes {
-		cur.Routes = []string{}
-		if old != nil && old.Routes != nil {
-			cur.Routes = slices.Clone(old.Routes)
+// carried names the parts of a fingerprint whose source is down.
+type carried struct{ routes, volumes, health bool }
+
+// apply copies those parts from old into cur, so a down source reads as "no
+// change". Routes and volumes keep old's Known flag; with no old fingerprint
+// they are empty and unknown, and the first known lists are adopted later
+// without events. Health stays as built when there is no old fingerprint.
+func (c carried) apply(cur, old *StackFP) {
+	if c.routes {
+		cur.Routes, cur.RoutesKnown = []string{}, false
+		if old != nil {
+			cur.RoutesKnown = old.RoutesKnown
+			if old.Routes != nil {
+				cur.Routes = slices.Clone(old.Routes)
+			}
 		}
 	}
-	if volumes {
-		cur.Volumes = []string{}
-		if old != nil && old.Volumes != nil {
-			cur.Volumes = slices.Clone(old.Volumes)
+	if c.volumes {
+		cur.Volumes, cur.VolumesKnown = []string{}, false
+		if old != nil {
+			cur.VolumesKnown = old.VolumesKnown
+			if old.Volumes != nil {
+				cur.Volumes = slices.Clone(old.Volumes)
+			}
 		}
+	}
+	if c.health && old != nil {
+		cur.Health = old.Health
 	}
 }
 
@@ -276,21 +310,32 @@ func storedFingerprints(ctx context.Context, tx *sql.Tx) (map[string]string, err
 	return out, nil
 }
 
+// capExempt kinds are always written and never counted against the caps.
+func capExempt(k Kind) bool { return k == StackAppeared || k == StackDisappeared }
+
 // writeEvents writes evs for one stack, in order, within the caps: at most
-// perApplyCap now, and at most perHourCap over the rolling hour, not counting
-// Suppressed events. What is dropped becomes one Suppressed event, unless the
-// stack already has one in the last hour. It returns the rows written.
+// perApplyCap now, and at most perHourCap over the rolling hour (at-1h, at],
+// not counting Suppressed or stack appeared/disappeared events. What is
+// dropped is counted in the stack's Suppressed event for the hour: a new one,
+// or the one already in the window, whose count grows. It returns the rows
+// inserted.
 func writeEvents(ctx context.Context, tx *sql.Tx, stack string, at int64, evs []Event) (int, error) {
-	if len(evs) == 0 {
-		return 0, nil
+	capped := 0
+	for _, e := range evs {
+		if !capExempt(e.Kind) {
+			capped++
+		}
 	}
 	since := at - capWindow.Milliseconds()
-	var recent int
-	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM changes WHERE stack = ? AND at > ? AND kind != ?`,
-		stack, since, string(Suppressed)).Scan(&recent); err != nil {
-		return 0, fmt.Errorf("history: count recent: %w", err)
+	allowed := 0
+	if capped > 0 {
+		var recent int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM changes WHERE stack = ? AND at > ? AND kind NOT IN (?, ?, ?)`,
+			stack, since, string(Suppressed), string(StackAppeared), string(StackDisappeared)).Scan(&recent); err != nil {
+			return 0, fmt.Errorf("history: count recent: %w", err)
+		}
+		allowed = max(0, min(perApplyCap, perHourCap-recent))
 	}
-	allowed := max(0, min(perApplyCap, perHourCap-recent, len(evs)))
 	insert := func(k Kind, subject, detail string) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO changes (at, stack, kind, subject, detail) VALUES (?, ?, ?, ?, ?)`,
 			at, stack, string(k), subject, detail)
@@ -299,27 +344,54 @@ func writeEvents(ctx context.Context, tx *sql.Tx, stack string, at int64, evs []
 		}
 		return nil
 	}
-	for _, e := range evs[:allowed] {
+	written, used, dropped := 0, 0, 0
+	for _, e := range evs {
+		if !capExempt(e.Kind) {
+			if used == allowed {
+				dropped++
+				continue
+			}
+			used++
+		}
 		if err := insert(e.Kind, e.Subject, e.Detail); err != nil {
 			return 0, err
 		}
+		written++
 	}
-	dropped := len(evs) - allowed
 	if dropped == 0 {
-		return allowed, nil
+		return written, nil
 	}
-	var already bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM changes WHERE stack = ? AND at > ? AND kind = ?)`,
-		stack, since, string(Suppressed)).Scan(&already); err != nil {
-		return 0, fmt.Errorf("history: check suppressed: %w", err)
+	var id int64
+	var detail string
+	err := tx.QueryRowContext(ctx, `SELECT id, detail FROM changes WHERE stack = ? AND at > ? AND kind = ?
+		ORDER BY at DESC, id DESC LIMIT 1`, stack, since, string(Suppressed)).Scan(&id, &detail)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		if err := insert(Suppressed, "", suppressedDetail(dropped)); err != nil {
+			return 0, err
+		}
+		return written + 1, nil
+	case err != nil:
+		return 0, fmt.Errorf("history: find suppressed: %w", err)
 	}
-	if already {
-		return allowed, nil
+	if _, err := tx.ExecContext(ctx, `UPDATE changes SET detail = ? WHERE id = ?`,
+		suppressedDetail(suppressedCount(detail)+dropped), id); err != nil {
+		return 0, fmt.Errorf("history: update suppressed: %w", err)
 	}
-	if err := insert(Suppressed, "", fmt.Sprintf("%d more changes suppressed", dropped)); err != nil {
-		return 0, err
+	return written, nil
+}
+
+func suppressedDetail(n int) string { return fmt.Sprintf("%d more changes suppressed", n) }
+
+// suppressedCount reads the N back from suppressedDetail's text; 0 if it
+// can't.
+func suppressedCount(detail string) int {
+	num, _, _ := strings.Cut(detail, " ")
+	n, err := strconv.Atoi(num)
+	if err != nil || n < 0 {
+		return 0
 	}
-	return allowed + 1, nil
+	return n
 }
 
 func clampLimit(n int) int {

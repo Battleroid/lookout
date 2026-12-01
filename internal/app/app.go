@@ -36,6 +36,7 @@ type App struct {
 	queue    *mail.Queue // nil without SMTP
 	sources  *Sources
 	history  *history.Runner
+	changes  *history.Store
 	// streams is done once the server starts shutting down; open log tails
 	// end with it.
 	streams     context.Context
@@ -124,7 +125,8 @@ func New(cfg config.Config, log *slog.Logger, opts ...Option) (a *App, err error
 	}
 	// Change history: each inventory build is offered to the runner, which
 	// diffs and stores it off the refresh goroutine.
-	hist := history.NewRunner(history.NewStore(d, clock), log)
+	changes := history.NewStore(d, clock, log)
+	hist := history.NewRunner(changes, log)
 	// Building the sources makes no network calls; Run starts them.
 	src, err := NewSources(cfg, log, hist.Offer)
 	if err != nil {
@@ -144,7 +146,7 @@ func New(cfg config.Config, log *slog.Logger, opts ...Option) (a *App, err error
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("ok\n"))
 	})
-	return &App{router: rt, internal: mux, db: d, accounts: acc, invites: inv, queue: q, sources: src, history: hist, streams: streams, stopStreams: stopStreams}, nil
+	return &App{router: rt, internal: mux, db: d, accounts: acc, invites: inv, queue: q, sources: src, history: hist, changes: changes, streams: streams, stopStreams: stopStreams}, nil
 }
 
 // Run does the app's background work until ctx ends: the accounts service
@@ -191,6 +193,9 @@ func (a *App) Invites() *invites.Service { return a.invites }
 
 // DB is the app's database.
 func (a *App) DB() *db.DB { return a.db }
+
+// History is the change history store the runner writes; pages read it.
+func (a *App) History() *history.Store { return a.changes }
 
 // Inventory is the inventory the pages read (tests walk its snapshot).
 func (a *App) Inventory() *inventory.Inventory { return a.sources.Inv }

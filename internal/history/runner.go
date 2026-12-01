@@ -19,13 +19,11 @@ type Runner struct {
 	ch  chan inventory.Snapshot
 }
 
-// NewRunner returns a Runner for s. It logs to log (nil: slog.Default()),
-// and so does s from then on.
+// NewRunner returns a Runner for s that logs to log (nil: slog.Default()).
 func NewRunner(s *Store, log *slog.Logger) *Runner {
 	if log == nil {
 		log = slog.Default()
 	}
-	s.log = log
 	return &Runner{s: s, log: log, ch: make(chan inventory.Snapshot, 1)}
 }
 

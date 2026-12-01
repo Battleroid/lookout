@@ -104,17 +104,22 @@ func Diff(stack string, old, cur *StackFP) []Event {
 		out = append(out, evs...)
 	}
 
-	for _, k := range setDiff(cur.Routes, old.Routes) {
-		add(RouteAdded, k, "")
+	// A list one side doesn't know (its source was down) is not compared.
+	if old.RoutesKnown && cur.RoutesKnown {
+		for _, k := range setDiff(cur.Routes, old.Routes) {
+			add(RouteAdded, k, "")
+		}
+		for _, k := range setDiff(old.Routes, cur.Routes) {
+			add(RouteRemoved, k, "")
+		}
 	}
-	for _, k := range setDiff(old.Routes, cur.Routes) {
-		add(RouteRemoved, k, "")
-	}
-	for _, k := range setDiff(cur.Volumes, old.Volumes) {
-		add(VolumeAdded, k, "")
-	}
-	for _, k := range setDiff(old.Volumes, cur.Volumes) {
-		add(VolumeRemoved, k, "")
+	if old.VolumesKnown && cur.VolumesKnown {
+		for _, k := range setDiff(cur.Volumes, old.Volumes) {
+			add(VolumeAdded, k, "")
+		}
+		for _, k := range setDiff(old.Volumes, cur.Volumes) {
+			add(VolumeRemoved, k, "")
+		}
 	}
 	return out
 }

@@ -147,7 +147,8 @@ func (stubDocker) Subscribe(ctx context.Context, _ time.Time, _ func(docker.Even
 	<-ctx.Done()
 }
 
-// While the runner is stuck in a slow Apply, the inventory keeps building:
+// While the runner is parked waiting for the database (in its startup
+// prune; an Apply would wait the same way), the inventory keeps building:
 // OnBuild only offers the snapshot and returns.
 func TestOnBuildNonBlocking(t *testing.T) {
 	s, d, _ := newStore(t)

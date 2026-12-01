@@ -21,22 +21,28 @@ type ContainerFP struct {
 	OOMKilled    bool   `json:"oom_killed"`
 }
 
-// StackFP is the part of a stack that change history tracks.
+// StackFP is the part of a stack that change history tracks. RoutesKnown and
+// VolumesKnown say whether those lists came from a working source; Diff
+// compares a list only when both sides know it.
 type StackFP struct {
-	Health     string                 `json:"health"`
-	Containers map[string]ContainerFP `json:"containers"` // by container name
-	Routes     []string               `json:"routes"`     // sorted "fqdn path" keys
-	Volumes    []string               `json:"volumes"`    // sorted manifest volume names
+	Health       string                 `json:"health"`
+	Containers   map[string]ContainerFP `json:"containers"` // by container name
+	Routes       []string               `json:"routes"`     // sorted "fqdn path" keys
+	RoutesKnown  bool                   `json:"routes_known"`
+	Volumes      []string               `json:"volumes"` // sorted manifest volume names
+	VolumesKnown bool                   `json:"volumes_known"`
 }
 
 // Fingerprint reduces st to its tracked fields. Lists are never nil, so the
-// JSON form is stable.
+// JSON form is stable. Routes and volumes are marked known; the Store clears
+// that when their source is down.
 func Fingerprint(st inventory.Stack) StackFP {
 	fp := StackFP{
-		Health:     st.Health,
-		Containers: make(map[string]ContainerFP, len(st.Containers)),
-		Routes:     make([]string, 0, len(st.Routes)),
-		Volumes:    make([]string, 0, len(st.Volumes)),
+		Health:      st.Health,
+		Containers:  make(map[string]ContainerFP, len(st.Containers)),
+		Routes:      make([]string, 0, len(st.Routes)),
+		Volumes:     make([]string, 0, len(st.Volumes)),
+		RoutesKnown: true, VolumesKnown: true,
 	}
 	for _, c := range st.Containers {
 		fp.Containers[c.Name] = ContainerFP{
