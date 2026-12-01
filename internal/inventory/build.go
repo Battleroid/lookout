@@ -29,7 +29,8 @@ type inputs struct {
 	problems     []manifest.Problem
 	routes       []caddyfile.Route
 	caddyStats   caddyfile.Stats
-	caddyEnabled bool // whether manifest routes can be checked against the Caddyfile
+	caddyEnabled bool                 // whether manifest routes can be checked against the Caddyfile
+	oomAt        map[string]time.Time // newest oom event time by container ID
 }
 
 // targetRec is every target, placed or not, kept for the alert job rule.
@@ -115,6 +116,7 @@ func (b *builder) stack(name string) *Stack {
 func (b *builder) addContainers() {
 	for _, c := range b.in.containers {
 		out := toContainer(c)
+		out.LastOOMAt = b.in.oomAt[c.ID]
 		if c.Project == "" {
 			b.snap.Unmanaged = append(b.snap.Unmanaged, out)
 			continue

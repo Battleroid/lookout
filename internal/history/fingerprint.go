@@ -19,6 +19,8 @@ type ContainerFP struct {
 	Health       string `json:"health"`
 	RestartCount int    `json:"restart_count"`
 	OOMKilled    bool   `json:"oom_killed"`
+	// LastOOMAt is the container's newest oom event, unix ms; 0 for none.
+	LastOOMAt int64 `json:"last_oom_at,omitempty"`
 }
 
 // StackFP is the part of a stack that change history tracks. RoutesKnown and
@@ -45,10 +47,14 @@ func Fingerprint(st inventory.Stack) StackFP {
 		RoutesKnown: true, VolumesKnown: true,
 	}
 	for _, c := range st.Containers {
-		fp.Containers[c.Name] = ContainerFP{
+		cf := ContainerFP{
 			ID: c.ID, Image: c.Image, ImageID: c.ImageID, State: c.State,
 			Health: c.Health, RestartCount: c.RestartCount, OOMKilled: c.OOMKilled,
 		}
+		if !c.LastOOMAt.IsZero() {
+			cf.LastOOMAt = c.LastOOMAt.UnixMilli()
+		}
+		fp.Containers[c.Name] = cf
 	}
 	for _, r := range st.Routes {
 		fp.Routes = append(fp.Routes, r.FQDN+" "+r.Path)

@@ -227,6 +227,54 @@ func TestApplyAfterRestart(t *testing.T) {
 }
 
 // Review Focus 1: a build whose Docker source isn't fully ok is never diffed.
+// oomed is c after an OOM kill under a restart policy, as the inventory
+// builds it: restarted, State.OOMKilled already clear, and the oom event's
+// time in LastOOMAt.
+func oomed(c inventory.Container, at time.Time) inventory.Container {
+	c.RestartCount++
+	c.LastOOMAt = at
+	return c
+}
+
+func oomKills(t *testing.T, s *history.Store) int {
+	t.Helper()
+	return len(all(t, s, history.ListQuery{Kinds: []history.Kind{history.OOMKilled}}))
+}
+
+// Review concern 2: an OOM survives a build history never applies. With
+// Docker down that build is skipped; the next good build still carries the
+// oom event's time, so it records the kill.
+func TestApplyOOMAfterSkippedBuild(t *testing.T) {
+	s, _, _ := newStore(t)
+	web := ctr("web", "c1", 0)
+	apply(t, s, snap(stk("shop", web)))
+	at := time.Unix(1_700_000_100, 0)
+	down := snap(stk("shop", oomed(web, at)))
+	down.Sources[0].State, down.Sources[0].Error = inventory.StateDown, "unreachable"
+	if n := apply(t, s, down); n != 0 {
+		t.Fatalf("a Docker-down build wrote %d", n)
+	}
+	apply(t, s, snap(stk("shop", oomed(web, at))))
+	if n := oomKills(t, s); n != 1 {
+		t.Fatalf("%d oom_killed after the skipped build", n)
+	}
+}
+
+// Two OOM kills of one container are two events; a build that sees the
+// same oom event again adds none.
+func TestApplyTwoOOMs(t *testing.T) {
+	s, _, _ := newStore(t)
+	web := ctr("web", "c1", 0)
+	apply(t, s, snap(stk("shop", web)))
+	first := oomed(web, time.Unix(1_700_000_100, 0))
+	apply(t, s, snap(stk("shop", first)))
+	apply(t, s, snap(stk("shop", first)))
+	apply(t, s, snap(stk("shop", oomed(first, time.Unix(1_700_000_200, 0)))))
+	if n := oomKills(t, s); n != 2 {
+		t.Fatalf("%d oom_killed, want 2", n)
+	}
+}
+
 func TestApplyDockerDownSkips(t *testing.T) {
 	s, d, clk, logs := logStore(t)
 	apply(t, s, snap(stk("shop", ctr("web", "c1", 0)), stk("blog", ctr("app", "c9", 0))))

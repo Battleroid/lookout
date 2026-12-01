@@ -83,6 +83,18 @@ func TestDiffKinds(t *testing.T) {
 		{"oom", base(), mut(setC("db", func(c *history.ContainerFP) { c.OOMKilled = true })),
 			[]history.Event{ev(history.OOMKilled, "db", "")}},
 		{"oom cleared", mut(setC("db", func(c *history.ContainerFP) { c.OOMKilled = true })), base(), nil},
+		// LastOOMAt is the newest oom event's time: it outlives the build
+		// that saw the event, so a skipped or coalesced build loses nothing.
+		{"oom event", base(), mut(setC("db", func(c *history.ContainerFP) { c.LastOOMAt = 1000 })),
+			[]history.Event{ev(history.OOMKilled, "db", "")}},
+		{"later oom event", mut(setC("db", func(c *history.ContainerFP) { c.LastOOMAt = 1000 })), mut(setC("db", func(c *history.ContainerFP) { c.LastOOMAt = 2000 })),
+			[]history.Event{ev(history.OOMKilled, "db", "")}},
+		{"same oom event", mut(setC("db", func(c *history.ContainerFP) { c.LastOOMAt = 1000 })), mut(setC("db", func(c *history.ContainerFP) { c.LastOOMAt = 1000 })), nil},
+		{"oom event and flag", base(), mut(setC("db", func(c *history.ContainerFP) { c.LastOOMAt, c.OOMKilled = 1000, true })),
+			[]history.Event{ev(history.OOMKilled, "db", "")}},
+		{"oom flag, event missed", mut(setC("db", func(c *history.ContainerFP) { c.LastOOMAt = 1000 })), mut(setC("db", func(c *history.ContainerFP) { c.LastOOMAt, c.OOMKilled = 1000, true })),
+			[]history.Event{ev(history.OOMKilled, "db", "")}},
+		{"oom event gone", mut(setC("db", func(c *history.ContainerFP) { c.LastOOMAt = 1000 })), base(), nil},
 		{"route added", base(), mut(func(s *history.StackFP) { s.Routes = []string{"a.example.com /", "b.example.com /x"} }),
 			[]history.Event{ev(history.RouteAdded, "b.example.com /x", "")}},
 		{"route removed", base(), mut(func(s *history.StackFP) { s.Routes = nil }),
@@ -189,13 +201,13 @@ func TestDiffNoChange(t *testing.T) {
 func TestFingerprintFields(t *testing.T) {
 	st := inventory.Stack{
 		Name: "shop", Health: "ok",
-		Containers: []inventory.Container{{ID: "c1", Name: "web", Image: "i:1", ImageID: "sha256:x", State: "running", Health: "healthy", RestartCount: 2, OOMKilled: true}},
+		Containers: []inventory.Container{{ID: "c1", Name: "web", Image: "i:1", ImageID: "sha256:x", State: "running", Health: "healthy", RestartCount: 2, OOMKilled: true, LastOOMAt: time.UnixMilli(1_700_000_000_123)}},
 		Routes:     []inventory.Route{{FQDN: "b.example.com", Path: "/"}, {FQDN: "a.example.com", Path: "/x"}},
 		Volumes:    []inventory.Volume{{Name: "z"}, {Name: "a"}},
 	}
 	want := history.StackFP{
 		Health:      "ok",
-		Containers:  map[string]history.ContainerFP{"web": {ID: "c1", Image: "i:1", ImageID: "sha256:x", State: "running", Health: "healthy", RestartCount: 2, OOMKilled: true}},
+		Containers:  map[string]history.ContainerFP{"web": {ID: "c1", Image: "i:1", ImageID: "sha256:x", State: "running", Health: "healthy", RestartCount: 2, OOMKilled: true, LastOOMAt: 1_700_000_000_123}},
 		Routes:      []string{"a.example.com /x", "b.example.com /"},
 		Volumes:     []string{"a", "z"},
 		RoutesKnown: true, VolumesKnown: true,

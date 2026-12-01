@@ -90,6 +90,33 @@ func TestRunnerLatestWins(t *testing.T) {
 	}
 }
 
+// Review concern 2: the Runner keeps only the newest pending build. The
+// build that saw the oom event (State.OOMKilled still set) is dropped for
+// the next one, where the flag is already clear; the kill is still recorded
+// from the oom event's time.
+func TestRunnerCoalescedOOM(t *testing.T) {
+	s, d, _ := newStore(t)
+	web := ctr("web", "c1", 0)
+	apply(t, s, snap(stk("shop", web)))
+	r := history.NewRunner(s, discard())
+	release := holdWrites(t, d)
+	runRunner(t, r)
+	waitFor(t, "the runner to wait on the database", waiting(d, 1))
+
+	at := time.Unix(1_700_000_100, 0)
+	seen := oomed(web, at)
+	seen.OOMKilled, seen.State = true, "restarting"
+	r.Offer(snap(stk("shop", seen)))
+	r.Offer(snap(stk("shop", oomed(web, at))))
+	release()
+
+	waitFor(t, "the newest build applied", func() bool { return len(all(t, s, history.ListQuery{})) > 0 })
+	time.Sleep(50 * time.Millisecond) // nothing else is pending
+	if got := summary(all(t, s, history.ListQuery{})); got != "shop/oom_killed/web/,shop/restarted/web/1 restarts" && got != "shop/restarted/web/1 restarts,shop/oom_killed/web/" {
+		t.Fatalf("changes %s", got)
+	}
+}
+
 func TestRunnerStops(t *testing.T) {
 	t.Run("idle", func(t *testing.T) {
 		s, _, _ := newStore(t)

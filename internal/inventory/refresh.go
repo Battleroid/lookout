@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -129,14 +130,13 @@ type Inventory struct {
 	dockerErr    string // last Docker API reason, "" when the last fetch worked
 	dockerDetail string // the last working fetch's detail, "" if none
 	streamDown   bool
-	// oomPending holds the IDs of containers with an oom event since the
-	// last build that read Docker; that build marks them OOM-killed. Under a
+	// oomAt is each container's newest oom event time, by ID. Under a
 	// restart policy the daemon clears State.OOMKilled on the restart, long
 	// before the debounced build can inspect it, so the event is the only
-	// sign. oomSeen is each container's newest oom event time, so a resumed
-	// stream's repeat of an oom event is not counted again.
-	oomPending map[string]bool
-	oomSeen    map[string]time.Time
+	// sign. The time is kept while the container exists and is in every
+	// build as Container.LastOOMAt, so history still sees it after a build
+	// it skipped or coalesced.
+	oomAt map[string]time.Time
 }
 
 // New returns an Inventory. Nothing is fetched until Run.
@@ -177,7 +177,7 @@ func New(d Deps) *Inventory {
 		}
 	}
 	i := &Inventory{d: d, kick: make(chan struct{}, 1), reconnected: make(chan struct{}, 1),
-		oomPending: map[string]bool{}, oomSeen: map[string]time.Time{}}
+		oomAt: map[string]time.Time{}}
 	q, err := datasetUsedQuery(d.ZFSPrefix)
 	if err != nil && d.Prom != nil {
 		d.Log.Warn("inventory: ZFS metrics prefix is invalid; dataset usage is off")
@@ -286,48 +286,47 @@ func (i *Inventory) Run(ctx context.Context) {
 // start, without subscribing to events or looping. check-sources uses it.
 func (i *Inventory) BuildOnce(ctx context.Context) { i.refresh(ctx) }
 
-// onEvent schedules a rebuild, and notes a container's oom event for the
-// next build. A resumed stream can repeat an event; a rebuild only
-// coalesces, and a repeated oom event is recognised by its time. exec_*
-// events are skipped: healthchecks emit them on every probe and they change
-// nothing the inventory shows.
+// onEvent schedules a rebuild, and keeps a container's oom event time. A
+// resumed stream can repeat an event; a rebuild only coalesces, and an oom
+// event no newer than the one kept changes nothing. exec_* events are
+// skipped: healthchecks emit them on every probe and they change nothing
+// the inventory shows.
 func (i *Inventory) onEvent(e docker.Event) {
 	if strings.HasPrefix(e.Action, "exec_") {
 		return
 	}
 	if e.Type == "container" && e.Action == "oom" {
+		at := e.Time
+		if at.IsZero() { // the daemon sent no time
+			at = i.d.Clock()
+		}
 		i.mu.Lock()
-		if last, ok := i.oomSeen[e.ID]; !ok || e.Time.IsZero() || e.Time.After(last) {
-			i.oomPending[e.ID] = true
-			if !e.Time.IsZero() {
-				i.oomSeen[e.ID] = e.Time
-			}
+		if at.After(i.oomAt[e.ID]) {
+			i.oomAt[e.ID] = at
 		}
 		i.mu.Unlock()
 	}
 	signal(i.kick)
 }
 
-// markOOM sets OOMKilled on the containers with an oom event since the last
-// build that read Docker, then forgets those events. It runs only on a build
-// whose Docker fetch worked, so an event is never spent on a build that
-// could not show it.
-func (i *Inventory) markOOM(cs []docker.Container) {
+// oomTimes returns a copy of the kept oom times for a build. After a working
+// Docker fetch (fetched) it first forgets those of containers cs no longer
+// lists; a failed fetch proves nothing, so nothing is forgotten.
+func (i *Inventory) oomTimes(cs []docker.Container, fetched bool) map[string]time.Time {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	present := make(map[string]bool, len(cs))
-	for n := range cs {
-		present[cs[n].ID] = true
-		if i.oomPending[cs[n].ID] {
-			cs[n].OOMKilled = true
+	if fetched {
+		present := make(map[string]bool, len(cs))
+		for _, c := range cs {
+			present[c.ID] = true
+		}
+		for id := range i.oomAt {
+			if !present[id] {
+				delete(i.oomAt, id)
+			}
 		}
 	}
-	clear(i.oomPending)
-	for id := range i.oomSeen {
-		if !present[id] {
-			delete(i.oomSeen, id)
-		}
-	}
+	return maps.Clone(i.oomAt)
 }
 
 // onStatus tracks the events stream. A drop marks Docker down; a reconnect
@@ -419,10 +418,11 @@ func (i *Inventory) refresh(parent context.Context) {
 	if parent.Err() != nil {
 		return
 	}
-	if i.d.Docker != nil && reasons[iDocker] == "" {
-		i.markOOM(containers)
+	fetched := i.d.Docker != nil && reasons[iDocker] == ""
+	if fetched {
 		i.in.containers, i.in.networks = containers, networks
 	}
+	i.in.oomAt = i.oomTimes(containers, fetched)
 	if i.d.Prom != nil && reasons[iProm] == "" {
 		i.in.targets = targets
 	}

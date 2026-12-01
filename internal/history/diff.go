@@ -20,7 +20,7 @@ const (
 	ImageChanged       Kind = "image_changed"  // tag or digest (Image ref or ImageID)
 	Restarted          Kind = "restarted"      // RestartCount increased; Detail "N restarts"
 	HealthChanged      Kind = "health_changed" // container health or stack health; Detail "old → new"
-	OOMKilled          Kind = "oom_killed"     // false → true
+	OOMKilled          Kind = "oom_killed"     // a newer oom event, or the flag false → true
 	RouteAdded         Kind = "route_added"
 	RouteRemoved       Kind = "route_removed"
 	VolumeAdded        Kind = "volume_added"
@@ -100,7 +100,10 @@ func Diff(stack string, old, cur *StackFP) []Event {
 		if ov, cv := healthView(o), healthView(c); ov != cv {
 			ev(HealthChanged, transition(ov, cv))
 		}
-		if !o.OOMKilled && c.OOMKilled {
+		// A newer oom event is a kill. The inspect flag turning on with no
+		// newer event catches an event the stream missed; a kill with both
+		// is one event.
+		if c.LastOOMAt > o.LastOOMAt || (!o.OOMKilled && c.OOMKilled && c.LastOOMAt == o.LastOOMAt) {
 			ev(OOMKilled, "")
 		}
 		slices.SortStableFunc(evs, func(a, b Event) int { return cmp.Compare(a.Kind, b.Kind) })

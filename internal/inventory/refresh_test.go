@@ -258,11 +258,12 @@ func TestExecEventsIgnored(t *testing.T) {
 	}
 }
 
-// Review I2: under a restart policy the daemon restarts an OOM-killed
-// container before the debounced build inspects it, so State.OOMKilled is
-// already false. The oom event marks the container OOM-killed in the next
-// build, and only that one.
-func TestOOMEventMarksNextBuild(t *testing.T) {
+// Review I2 and concern 2: under a restart policy the daemon restarts an
+// OOM-killed container before the debounced build inspects it, so
+// State.OOMKilled is already false. The oom event's time is kept as the
+// container's LastOOMAt, in every build while that container exists, so a
+// build history skips or coalesces loses nothing.
+func TestOOMEventSetsLastOOMAt(t *testing.T) {
 	r := newRig(t)
 	i := New(r.deps())
 	ctx := context.Background()
@@ -276,48 +277,72 @@ func TestOOMEventMarksNextBuild(t *testing.T) {
 		return c
 	}
 	id := api().ID
-	at := time.Now()
+	if c := api(); !c.LastOOMAt.IsZero() {
+		t.Fatalf("LastOOMAt before any oom event: %+v", c)
+	}
+	at := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	oom := docker.Event{Type: "container", Action: "oom", ID: id, Time: at}
 	if !r.w.Mutate("oom_restart", "shop-api") { // the daemon's side: running again, flag clear
 		t.Fatal("mutate")
 	}
 	i.onEvent(oom)
 	i.refresh(ctx)
-	if c := api(); !c.OOMKilled || c.State != "running" {
+	if c := api(); !c.LastOOMAt.Equal(at) || c.OOMKilled || c.State != "running" {
 		t.Fatalf("build after the oom event: %+v", c)
 	}
 	i.refresh(ctx)
-	if c := api(); c.OOMKilled {
-		t.Fatalf("the oom stuck to a later build: %+v", c)
+	if c := api(); !c.LastOOMAt.Equal(at) {
+		t.Fatalf("LastOOMAt lost by a later build: %+v", c)
 	}
 
-	// A resumed events stream repeats its last event: that oom is not new.
+	// A resumed events stream repeats its last event: the time stays.
 	i.onEvent(oom)
+	i.onEvent(docker.Event{Type: "container", Action: "oom", ID: id, Time: at.Add(-time.Minute)})
 	i.refresh(ctx)
-	if c := api(); c.OOMKilled {
-		t.Fatalf("a replayed oom event marked the container again: %+v", c)
+	if c := api(); !c.LastOOMAt.Equal(at) {
+		t.Fatalf("a replayed or older oom event moved LastOOMAt: %+v", c)
 	}
 
-	// An oom seen while Docker can't be read waits for a build that reads it.
+	// An oom seen while Docker can't be read is in that build and the next.
 	r.docker.down.Store(true)
-	i.onEvent(docker.Event{Type: "container", Action: "oom", ID: id, Time: at.Add(time.Second)})
+	later := at.Add(time.Hour)
+	i.onEvent(docker.Event{Type: "container", Action: "oom", ID: id, Time: later})
 	i.refresh(ctx)
+	if c := api(); !c.LastOOMAt.Equal(later) {
+		t.Fatalf("Docker-down build: %+v", c)
+	}
 	r.docker.down.Store(false)
 	i.refresh(ctx)
-	if c := api(); !c.OOMKilled {
+	if c := api(); !c.LastOOMAt.Equal(later) {
 		t.Fatalf("the oom seen while Docker was down was lost: %+v", c)
 	}
 
-	// Other containers, and other actions and types, mark nothing.
-	i.onEvent(docker.Event{Type: "container", Action: "die", ID: id, Time: at.Add(2 * time.Second)})
-	i.onEvent(docker.Event{Type: "network", Action: "oom", ID: id, Time: at.Add(2 * time.Second)})
+	// Other actions and types set nothing.
+	i.onEvent(docker.Event{Type: "container", Action: "die", ID: id, Time: later.Add(time.Hour)})
+	i.onEvent(docker.Event{Type: "network", Action: "oom", ID: id, Time: later.Add(time.Hour)})
 	i.refresh(ctx)
 	for _, st := range i.Snapshot().Stacks {
 		for _, c := range st.Containers {
-			if c.OOMKilled {
-				t.Fatalf("%s marked OOM-killed: %+v", c.Name, c)
+			if c.ID == id && !c.LastOOMAt.Equal(later) || c.ID != id && !c.LastOOMAt.IsZero() {
+				t.Fatalf("%s LastOOMAt %v", c.Name, c.LastOOMAt)
 			}
 		}
+	}
+
+	// It lives as long as the container: a recreate is a new ID, and the
+	// old ID's time is forgotten.
+	if !r.w.Mutate("recreate", "shop-api") {
+		t.Fatal("mutate")
+	}
+	i.refresh(ctx)
+	if c := api(); c.ID == id || !c.LastOOMAt.IsZero() {
+		t.Fatalf("recreated container: %+v", c)
+	}
+	i.mu.RLock()
+	n := len(i.oomAt)
+	i.mu.RUnlock()
+	if n != 0 {
+		t.Fatalf("%d oom times kept for gone containers", n)
 	}
 }
 
