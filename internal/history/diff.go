@@ -94,8 +94,8 @@ func Diff(stack string, old, cur *StackFP) []Event {
 		if c.RestartCount > o.RestartCount {
 			ev(Restarted, fmt.Sprintf("%d restarts", c.RestartCount))
 		}
-		if o.Health != c.Health || o.State != c.State {
-			ev(HealthChanged, transition(healthOrState(o), healthOrState(c)))
+		if ov, cv := healthView(o), healthView(c); ov != cv {
+			ev(HealthChanged, transition(ov, cv))
 		}
 		if !o.OOMKilled && c.OOMKilled {
 			ev(OOMKilled, "")
@@ -119,9 +119,11 @@ func Diff(stack string, old, cur *StackFP) []Event {
 	return out
 }
 
-// healthOrState is the container's health, or its state when it has none.
-func healthOrState(c ContainerFP) string {
-	if c.Health != "" {
+// healthView is the container's health while it is running and has one;
+// otherwise its state, so a stopped or restarting container never shows a
+// stale health status.
+func healthView(c ContainerFP) string {
+	if c.State == "running" && c.Health != "" {
 		return c.Health
 	}
 	return c.State
