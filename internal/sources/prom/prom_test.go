@@ -101,6 +101,43 @@ func TestTargets(t *testing.T) {
 	}
 }
 
+func TestRulesDecode(t *testing.T) {
+	var req http.Request
+	c := serve(t, 200, `{"status":"success","data":{"groups":[
+	  {"name":"shop","file":"/etc/rules.yml","rules":[
+	    {"type":"alerting","name":"ShopApiDown","query":"up{compose_project=\"shop\"} == 0","labels":{"severity":"page"},"state":"firing","health":"ok","alerts":[]},
+	    {"type":"recording","name":"shop:up:count","query":"count(up)","health":"ok"}]},
+	  {"name":"host","rules":[
+	    {"type":"alerting","name":"HostDiskFull","query":"node_filesystem_avail_bytes < 1","state":"inactive","health":"err"}]}]}}`, &req)
+	rs, err := c.Rules(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.Method != http.MethodGet || req.URL.Path != "/api/v1/rules" {
+		t.Fatalf("%s %v", req.Method, req.URL)
+	}
+	if len(rs) != 3 {
+		t.Fatalf("groups not flattened: %+v", rs)
+	}
+	a := rs[0]
+	if a.Group != "shop" || a.Name != "ShopApiDown" || a.Type != "alerting" || a.State != "firing" || a.Health != "ok" ||
+		!strings.Contains(a.Expr, `compose_project="shop"`) || a.Labels["severity"] != "page" {
+		t.Fatalf("%+v", a)
+	}
+	if rs[1].Type != "recording" || rs[1].Name != "shop:up:count" || rs[1].Expr != "count(up)" || rs[1].State != "" {
+		t.Fatalf("recording rule: %+v", rs[1])
+	}
+	if rs[2].Group != "host" || rs[2].Health != "err" {
+		t.Fatalf("%+v", rs[2])
+	}
+	for _, body := range []string{`{"status":"error","error":"boom hunter2"}`, `{"status":"success","data":"x"}`, `not json`} {
+		_, err := serve(t, 200, body, nil).Rules(context.Background())
+		if err == nil || strings.Contains(err.Error(), "hunter2") {
+			t.Fatalf("bad envelope %q: %v", body, err)
+		}
+	}
+}
+
 func TestStatusErrorHasNoErrorText(t *testing.T) {
 	body := `{"status":"error","errorType":"bad_data","error":"parse error: unexpected \"hunter2\" in query"}`
 	for _, status := range []int{200, 400} {

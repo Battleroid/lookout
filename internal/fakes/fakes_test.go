@@ -842,3 +842,115 @@ func TestLokiPlantedSecretLine(t *testing.T) {
 		}
 	}
 }
+
+func TestFakeDockerMutations(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	inspect := func() docker.Container {
+		t.Helper()
+		c, err := r.dc.Inspect(ctx, r.idOf(t, "shop-api"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	post := func(srv, body string) int {
+		t.Helper()
+		resp, err := http.Post(srv+dockerSwitchPath, "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	mutate := func(op string) {
+		t.Helper()
+		if code := post(r.dockerS, `{"op":"`+op+`","name":"shop-api"}`); code != http.StatusNoContent {
+			t.Fatalf("%s: %d", op, code)
+		}
+	}
+	events := make(chan string, 64)
+	evCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	evs, _ := r.dc.Events(evCtx, time.Time{})
+	go func() {
+		for e := range evs {
+			events <- e.Action
+		}
+	}()
+	time.Sleep(200 * time.Millisecond)
+
+	before := inspect()
+	mutate("restart")
+	after := inspect()
+	if after.RestartCount != before.RestartCount+1 || after.State != "running" || after.ID != before.ID {
+		t.Fatalf("restart: %+v -> %+v", before, after)
+	}
+	mutate("recreate")
+	re := inspect()
+	if re.ID == before.ID || len(re.ID) != 64 || re.RestartCount != 0 || re.Name != "shop-api" {
+		t.Fatalf("recreate: %+v", re)
+	}
+	mutate("image")
+	img := inspect()
+	if img.ImageID == re.ImageID || img.Image == re.Image || img.ID != re.ID {
+		t.Fatalf("image: %+v -> %+v", re, img)
+	}
+	mutate("oom")
+	oom := inspect()
+	if !oom.OOMKilled || oom.State != "exited" || oom.ExitCode != 137 {
+		t.Fatalf("oom: %+v", oom)
+	}
+	mutate("start")
+	if st := inspect(); st.OOMKilled || st.State != "running" || st.ExitCode != 0 {
+		t.Fatalf("start: %+v", st)
+	}
+	mutate("stop")
+	if st := inspect(); st.State != "exited" || st.OOMKilled {
+		t.Fatalf("stop: %+v", st)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if len(events) == 0 {
+		t.Fatal("mutations emitted no Docker events")
+	}
+	for _, bad := range []string{`{"op":"nuke","name":"shop-api"}`, `{"op":"restart","name":"nope"}`, `not json`, `{"op":"restart"}`} {
+		if code := post(r.dockerS, bad); code != http.StatusBadRequest {
+			t.Fatalf("%s: %d", bad, code)
+		}
+	}
+	// The e2e suite reaches the switch over TCP, through the Prometheus fake's port.
+	if code := post(r.promS, `{"op":"restart","name":"shop-api"}`); code != http.StatusNoContent {
+		t.Fatalf("via prom port: %d", code)
+	}
+	resp, err := http.Get(r.dockerS + dockerSwitchPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("GET switch: %d", resp.StatusCode)
+	}
+}
+
+func TestFakeRules(t *testing.T) {
+	r := newRig(t)
+	rs, err := r.pc.Rules(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	alerting, recording := 0, 0
+	var shop, host bool
+	for _, x := range rs {
+		switch x.Type {
+		case "alerting":
+			alerting++
+		case "recording":
+			recording++
+		}
+		shop = shop || (x.Name == "ShopApiDown" && strings.Contains(x.Expr, `compose_project="shop"`))
+		host = host || x.Name == "HostDiskFull"
+	}
+	if alerting != 2 || recording != 1 || !shop || !host {
+		t.Fatalf("%+v", rs)
+	}
+}

@@ -540,6 +540,19 @@ func TestRedactKeepsExitCode(t *testing.T) {
 	}
 }
 
+func TestRedactKeepsOOMKilled(t *testing.T) {
+	var raw rawInspect
+	if err := json.Unmarshal([]byte(`{"Id":"x","Name":"/shop-api","State":{"Status":"exited","ExitCode":137,"OOMKilled":true}}`), &raw); err != nil {
+		t.Fatal(err)
+	}
+	if c := redactInspect(raw); !c.OOMKilled || c.ExitCode != 137 {
+		t.Fatalf("oom flag lost: %+v", c)
+	}
+	if c := redactInspect(rawInspect{}); c.OOMKilled {
+		t.Fatalf("oom flag set from nothing: %+v", c)
+	}
+}
+
 func TestNetworkSubnets(t *testing.T) {
 	var raw rawNetwork
 	doc := `{"Id":"n","Name":"proxy","IPAM":{"Driver":"default","Config":[{"Subnet":"172.20.0.0/16","Gateway":"172.20.0.1"},{"Subnet":"x"},{}]}}`

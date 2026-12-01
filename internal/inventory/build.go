@@ -133,7 +133,7 @@ func (b *builder) addContainers() {
 func toContainer(c docker.Container) Container {
 	out := Container{
 		ID: c.ID, Name: c.Name, Project: c.Project, Service: c.Service, Image: c.Image, ImageID: c.ImageID,
-		State: c.State, Health: c.Health, RestartCount: c.RestartCount, ExitCode: c.ExitCode, StartedAt: c.StartedAt, CreatedAt: c.CreatedAt,
+		State: c.State, Health: c.Health, RestartCount: c.RestartCount, ExitCode: c.ExitCode, OOMKilled: c.OOMKilled, StartedAt: c.StartedAt, CreatedAt: c.CreatedAt,
 		DependsOn: slices.Clone(c.DependsOn), EnvKeys: slices.Clone(c.EnvKeys),
 		MemLimit: c.MemLimit, NanoCPUs: c.NanoCPUs,
 		Labels: keptLabels(c.Labels),

@@ -83,6 +83,7 @@ type rawInspect struct {
 	State        struct {
 		Status    string
 		ExitCode  int
+		OOMKilled bool
 		StartedAt time.Time
 		Health    *struct{ Status string }
 	}
@@ -127,6 +128,7 @@ func redactInspect(raw rawInspect) Container {
 		State:        raw.State.Status,
 		RestartCount: raw.RestartCount,
 		ExitCode:     raw.State.ExitCode,
+		OOMKilled:    raw.State.OOMKilled,
 		StartedAt:    raw.State.StartedAt,
 		CreatedAt:    raw.Created,
 		Labels:       filterLabels(raw.Config.Labels),

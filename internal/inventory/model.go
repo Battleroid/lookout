@@ -238,6 +238,7 @@ type Container struct {
 	Health       string      `json:"health,omitempty"`
 	RestartCount int         `json:"restart_count"`
 	ExitCode     int         `json:"exit_code"`
+	OOMKilled    bool        `json:"oom_killed"`
 	StartedAt    time.Time   `json:"started_at"`
 	CreatedAt    time.Time   `json:"created_at"`
 	DependsOn    []string    `json:"depends_on"`

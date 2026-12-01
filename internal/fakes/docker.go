@@ -30,6 +30,10 @@ func writeJSONStatus(rw http.ResponseWriter, code int, v any) {
 // dockerHandler enforces the read-only protocol: GET only, /v1.47 paths only.
 func (w *World) dockerHandler() http.Handler {
 	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == dockerSwitchPath {
+			w.serveDockerSwitch(rw, r)
+			return
+		}
 		// HEAD answers like GET without a body (net/http drops it); the
 		// client never sends it, but the real API accepts it.
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -67,6 +71,78 @@ func (w *World) dockerHandler() http.Handler {
 	})
 }
 
+// dockerSwitchPath is the fake's test-only switch for changing the Docker
+// world: POST {"op": ..., "name": <container>} where op is restart, recreate,
+// stop, start, oom or image. Each op also emits the daemon's events. It is
+// served on the Docker socket and on the Prometheus fake's TCP port, which the
+// e2e suite can reach. No real Docker has this path and Lookout never calls it.
+const dockerSwitchPath = "/-/fake/docker"
+
+func (w *World) serveDockerSwitch(rw http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		rw.Header().Set("Allow", http.MethodPost)
+		rw.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct{ Op, Name string }
+	if err := json.NewDecoder(http.MaxBytesReader(rw, r.Body, 1<<10)).Decode(&req); err != nil || !w.Mutate(req.Op, req.Name) {
+		rw.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	rw.WriteHeader(http.StatusNoContent)
+}
+
+// Mutate applies a dockerSwitchPath op to the named container and emits its
+// events. It reports false, changing nothing, for an unknown op or name.
+func (w *World) Mutate(op, name string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	c := w.find(name)
+	if c == nil {
+		return false
+	}
+	if c.baseImage == "" {
+		c.baseImage, c.baseHealth = c.image, c.health
+	}
+	start := func() {
+		c.state, c.oomKilled, c.health = "running", false, c.baseHealth
+		w.emit("start", c)
+	}
+	switch op {
+	case "restart":
+		c.restarts++
+		w.emit("kill", c)
+		w.emit("die", c)
+		w.emit("stop", c)
+		start()
+		w.emit("restart", c)
+	case "recreate":
+		w.emit("destroy", c)
+		c.gen++
+		c.restarts = 0
+		w.emit("create", c)
+		start()
+	case "stop":
+		c.state, c.health = "exited", ""
+		w.emit("kill", c)
+		w.emit("die", c)
+		w.emit("stop", c)
+	case "start":
+		start()
+	case "oom":
+		c.state, c.health, c.oomKilled = "exited", "", true
+		w.emit("oom", c)
+		w.emit("die", c)
+	case "image":
+		c.imageN++
+		c.image = c.baseImage + "-" + strconv.Itoa(c.imageN+1)
+		w.emit("update", c)
+	default:
+		return false
+	}
+	return true
+}
+
 func (w *World) listContainers(rw http.ResponseWriter) {
 	w.mu.Lock()
 	out := make([]map[string]any, 0, len(w.containers))
@@ -98,7 +174,7 @@ func (w *World) inspect(rw http.ResponseWriter, r *http.Request, id string) {
 		http.NotFound(rw, r)
 		return
 	}
-	state := map[string]any{"Status": c.state, "Running": c.running(), "ExitCode": c.exitCode(), "StartedAt": created.Add(time.Hour).Format(time.RFC3339Nano)}
+	state := map[string]any{"Status": c.state, "Running": c.running(), "ExitCode": c.exitCode(), "OOMKilled": c.oomKilled, "StartedAt": created.Add(time.Hour).Format(time.RFC3339Nano)}
 	if c.health != "" {
 		streak := 0
 		if c.health == "unhealthy" {
