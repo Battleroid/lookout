@@ -76,6 +76,7 @@ func (p *Pages) Register(r *web.Router) {
 	r.Handle(web.Route{Pattern: "GET /api/stacks/{name}/logs/tail", Access: web.AccessReader, Handler: http.HandlerFunc(p.logsTail)})
 	r.Handle(web.Route{Pattern: "GET /api/stacks/{name}/metrics", Access: web.AccessReader, Handler: http.HandlerFunc(p.metricsStackFetch)})
 	r.Handle(web.Route{Pattern: "GET /api/stacks/{name}/c/{container}/metrics", Access: web.AccessReader, Handler: http.HandlerFunc(p.metricsContainerFetch)})
+	r.Handle(web.Route{Pattern: "GET /api/search", Access: web.AccessReader, Handler: http.HandlerFunc(p.search)})
 	r.Handle(web.Route{Pattern: "GET /{$}", Access: web.AccessReader, Handler: http.HandlerFunc(p.host)})
 	r.Handle(web.Route{Pattern: "GET /alerts", Access: web.AccessReader, Handler: http.HandlerFunc(p.alertsPage)})
 	r.Handle(web.Route{Pattern: "GET /changes", Access: web.AccessReader, Handler: http.HandlerFunc(p.changesPage)})

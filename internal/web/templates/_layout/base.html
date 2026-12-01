@@ -43,6 +43,7 @@ styles, scripts or handlers anywhere (templates_test.go).
   <header class="pb-shell__head">
     <button type="button" class="pb-shell__navbtn" data-nav-toggle aria-expanded="false" aria-controls="nav" aria-label="Menu"><span class="pb-icon pb-icon--menu" aria-hidden="true"></span></button>
     <a class="pb-brand" href="/"><span class="pb-brand__mark" aria-hidden="true">L</span>{{.Site}}</a>
+    {{if .P}}<button type="button" class="pb-btn pb-shell__search" data-pb-open="#cmd"><span class="pb-icon pb-icon--search" aria-hidden="true"></span>Search or jump to…<span class="pb-kbd" data-kbd="mod+K">Ctrl+K</span></button>{{end}}
     <div class="pb-shell__tools">{{template "theme.switch"}}{{if .P}}{{template "user.menu" .}}{{end}}</div>
   </header>
   <nav class="pb-shell__nav" id="nav" aria-label="Main">
@@ -59,7 +60,13 @@ styles, scripts or handlers anywhere (templates_test.go).
 {{template "content" .}}
     </div>
   </main>
-  {{if .P}}<footer class="pb-shell__foot">lookout {{version}} · {{commit}}</footer>{{end}}
+  {{if .P}}<dialog class="pb-dialog pb-cmd" id="cmd" aria-label="Command palette" data-cmd-src="/api/search">
+    <div class="pb-cmd__search"><span class="pb-icon pb-icon--search" aria-hidden="true"></span><input placeholder="Search stacks, containers, hostnames…" aria-label="Search" role="combobox" aria-controls="cmd-list" aria-expanded="true" autocomplete="off"><span class="pb-kbd">esc</span></div>
+    <ul class="pb-cmd__list" id="cmd-list" role="listbox"></ul>
+    <p class="pb-cmd__empty" hidden>No results. Try a stack, container or hostname.</p>
+    <div class="pb-cmd__foot"><span><span class="pb-kbd">↑</span><span class="pb-kbd">↓</span> move</span><span><span class="pb-kbd">↵</span> open</span><span><span class="pb-kbd">esc</span> close</span></div>
+  </dialog>
+  {{end}}{{if .P}}<footer class="pb-shell__foot">lookout {{version}} · {{commit}}</footer>{{end}}
 </div>
 {{end}}</body>
 </html>{{end}}
