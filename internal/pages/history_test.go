@@ -166,11 +166,24 @@ func TestHistoryStatuses(t *testing.T) {
 		{histNow, "shop", "container_removed", "a", ""},
 		{histNow, "shop", "stack_disappeared", "", ""},
 		{histNow, "shop", "health_changed", "", "ok → down"},
+		{histNow, "shop", "health_changed", "c1", "unhealthy → running"},
+		{histNow, "shop", "health_changed", "c2", "running → restarting"},
+		{histNow, "shop", "health_changed", "c3", "running → paused"},
+		{histNow, "shop", "health_changed", "c4", "ok → degraded"},
+		{histNow, "shop", "restarted", "c5", "<img src=x onerror=alert(1)>"},
 		{histNow, "shop", "image_changed", "a", "x → y"},
 	}
 	rt, _ := historyEnv(t, rows...)
 	body := get(rt, "/stacks/shop").Body.String()
+	if strings.Contains(body, "<img") || !strings.Contains(body, "&lt;img src=x onerror=alert(1)&gt;") {
+		t.Error("detail not escaped")
+	}
+	title := func(status, text string) string {
+		return `data-status="` + status + `"><span class="pb-event__mark"><span class="pb-icon pb-icon--status-` + status + `"></span></span><p class="pb-event__title">` + text
+	}
 	for _, want := range []string{
+		title("ok", "<b>c1</b> health changed"), title("warn", "<b>c2</b> health changed"),
+		title("info", "<b>c3</b> health changed"), title("warn", "<b>c4</b> health changed"),
 		`data-status="info"><span class="pb-event__mark"><span class="pb-icon pb-icon--status-info"></span></span><p class="pb-event__title"><b>a</b> image changed`,
 		`data-status="warn"><span class="pb-event__mark"><span class="pb-icon pb-icon--status-warn"></span></span><p class="pb-event__title">Stack <b>shop</b> health changed`,
 		`data-status="down"><span class="pb-event__mark"><span class="pb-icon pb-icon--status-down"></span></span><p class="pb-event__title">Stack <b>shop</b> disappeared`,
@@ -184,6 +197,12 @@ func TestHistoryStatuses(t *testing.T) {
 
 func TestHistoryTabEmptyAndUnmanaged(t *testing.T) {
 	rt, _ := historyEnv(t)
+	for _, p := range []string{"/stacks/shop", "/changes", "/changes?kind=restarted"} {
+		b := get(rt, p).Body.String()
+		if !strings.Contains(b, `<h2 class="pb-empty__title">No changes`) || strings.Contains(b, `<h3 class="pb-empty__title">No changes`) {
+			t.Errorf("%s: empty state heading is not h2", p)
+		}
+	}
 	body := get(rt, "/stacks/shop").Body.String()
 	if !strings.Contains(body, "No changes recorded yet") || !strings.Contains(body, "Changes appear here as stacks are deployed and restarted.") {
 		t.Errorf("no empty state:\n%s", body)

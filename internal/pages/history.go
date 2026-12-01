@@ -80,9 +80,9 @@ func eventStatus(c history.Change) string {
 	case history.HealthChanged:
 		_, to, _ := strings.Cut(c.Detail, " → ")
 		switch to {
-		case "unhealthy", "down":
+		case "degraded", "unhealthy", "down", "exited", "restarting":
 			return "warn"
-		case "healthy", "ok":
+		case "healthy", "ok", "running":
 			return "ok"
 		}
 	}
@@ -168,9 +168,9 @@ func historyDays(cs []history.Change, now time.Time, host bool) []DayGroup {
 		row := EventRow{Status: st, Icon: eventIcon(st), Lead: lead, Bold: bold, Rest: rest,
 			Detail: c.Detail, At: at, Clock: at.Format("15:04 UTC")}
 		if host {
-			if stackLevel(c) {
+			if stackLevel(c) && inventory.ValidStackName(c.Stack) {
 				row.BoldHref = "/stacks/" + url.PathEscape(c.Stack)
-			} else if inventory.ValidStackName(c.Stack) {
+			} else if !stackLevel(c) && inventory.ValidStackName(c.Stack) {
 				row.InStack = c.Stack
 			}
 		}

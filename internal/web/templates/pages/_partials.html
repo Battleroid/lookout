@@ -225,8 +225,8 @@ scripts. Sparkline paths are plain strings in d="" (the "spark" func).
 {{end}}{{else}}  <div class="pb-card">
     <div class="pb-empty">
       <span class="pb-empty__icon"><span class="pb-icon pb-icon--activity" aria-hidden="true"></span></span>
-      {{if .Filtered}}<h3 class="pb-empty__title">No changes</h3>
-      <p class="pb-empty__body">No recorded changes match these filters.</p>{{else}}<h3 class="pb-empty__title">No changes recorded yet</h3>
+      {{if .Filtered}}<h2 class="pb-empty__title">No changes</h2>
+      <p class="pb-empty__body">No recorded changes match these filters.</p>{{else}}<h2 class="pb-empty__title">No changes recorded yet</h2>
       <p class="pb-empty__body">Changes appear here as stacks are deployed and restarted.</p>{{end}}
     </div>
   </div>
