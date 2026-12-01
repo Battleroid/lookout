@@ -84,6 +84,27 @@ The Logs and Metrics tabs and the container charts send their range as `from` an
 - A refused range gets 400 with the code `bad_window`. The Logs and Metrics tabs and the container charts then go back to the last range that worked, once, and say so.
 - Charts use a step of the range divided by 240, rounded up to a multiple of 15 seconds and at least 15 seconds, so a series has at most 241 points. A chart shows at most four series, the four with the highest average over the range, and says how many more there are (in Grafana, when it is configured).
 
+### Alerts
+
+The Alerts tab of a stack's page and the `/alerts` page show firing alerts, silenced or inhibited alerts, active silences and Prometheus rules. Lookout only reads them: it never creates, changes or expires a silence.
+
+- **Reads.** Alertmanager's `/api/v2/alerts` and `/api/v2/silences`, and Prometheus's `/api/v1/rules` (every rule group, alerting and recording rules alike). Silences and rules are cached for 15 seconds.
+- **Which stack.** An alert belongs to a stack through its `compose_project`, container name or route instance label. A silence concerns a stack when one of its matchers (`=` or a `=~` regex) on `compose_project`, `container` or `name` matches the stack or one of its containers. A rule concerns a stack when it has a `compose_project` label naming it, or its expression contains `compose_project="<stack>"`, `container="<container>"`, `name="<container>"` or `job="<scrape job>"` in exactly that quoted form; expressions are never parsed. `/alerts` lists everything, each row tagged with its stacks or "host", and at most 200 rules.
+- **Operator text.** Annotations, rule names and expressions, silence comments and `createdBy` are shown as text. An expression over 400 characters and a silence comment over 200 are cut, with the full text in the tooltip.
+- **Sources down.** With Alertmanager down, the Alerts tab and `/alerts` say so in a notice; with Prometheus down, the rules section does. Without `LOOKOUT_ALERTMANAGER_URL` or `LOOKOUT_PROMETHEUS_URL`, those sections say the source isn't configured.
+- **The nav.** The Alerts item counts the alerts firing on the host and every stack.
+
+### Change history
+
+Lookout records what changes in each stack: stacks appearing and disappearing, containers created, removed or recreated, image changes, restarts, health changes, OOM kills, and routes and volumes added or removed. Each stack's History tab and the `/changes` page (filterable by stack and kind) show them newest first, 100 at a time with an "Older changes" link, and the host page shows each stack's last change.
+
+- **How.** After each inventory build, each managed stack is reduced to a fingerprint and compared with the stored one; the differences are the changes.
+- **What the database holds.** Observability data is never copied into the database. Change history keeps exactly two derived tables: `stack_fingerprints`, each stack's last fingerprint (container names, image refs and IDs, states, health, restart counts, the OOM flag, route keys and volume names; never env, labels or command lines), and `changes`, the change events.
+- **Baseline.** The first build on an empty history is a silent baseline: it stores fingerprints and records nothing, so a fresh install starts with an empty History. Nothing is recorded from a build while Docker is down or while any container could not be inspected, so an outage never reads as stacks disappearing. While the Caddyfile or the manifests are down, routes and volumes are carried over from the stored fingerprint, and while Prometheus is down, stack health is, so a down source reads as no change. After downtime, only real differences are recorded.
+- **Caps.** Each stack records at most 50 changes per build and 200 per rolling hour (stacks appearing and disappearing are not counted). Changes over a cap are folded into one "N more changes suppressed" event per stack per hour.
+- **Retention.** Changes are kept for 180 days. They are pruned at startup and once a day after that.
+- **Errors.** If the history can't be read, the History tab and `/changes` show a notice and the host page shows "—"; the rest of the page works.
+
 ### Grafana links
 
 With `LOOKOUT_GRAFANA_URL` set, pages link out to Grafana 13. Lookout never calls Grafana, and every link opens in a new tab with `rel="noopener noreferrer"`.

@@ -23,6 +23,8 @@ const GRAFANA = 'https://grafana.example.com';
 const HOSTILE_LINE = '<img src=x onerror=alert(1)>';
 const HOSTILE_LABEL = '"><script>alert(1)</script>.example.com';
 const HOSTILE_HOST = '<img>.crowd.example.com';
+// The fake Alertmanager's hostile annotation: the shop-web alert's summary (internal/fakes/testdata/alerts.json).
+const HOSTILE_SUMMARY = 'shop-web restarted 3 times in 10 minutes <img src=x onerror=alert(1)>';
 const CHARTS = ['cpu', 'memory', 'network', 'blockio', 'requests', 'status'];
 
 const PHONE = { width: 390, height: 844 };
@@ -49,8 +51,27 @@ function code(): string {
 // stackLink is a stack's row in the host page's stacks table.
 const stackLink = (name: string) => page.locator(`td.pb-table__name > a[href="/stacks/${name}"]`);
 
+// stackCell is the text in a stack's row of the host page's stacks table, in the column with that heading.
+async function stackCell(name: string, column: string): Promise<string> {
+  const table = page.locator('table', { has: stackLink(name) });
+  const heads = (await table.locator('thead th').allTextContents()).map((h) => h.trim());
+  const i = heads.indexOf(column);
+  expect(i, `the stacks table has a ${column} column`).toBeGreaterThanOrEqual(0);
+  return ((await table.locator('tbody tr', { has: stackLink(name) }).locator('td').nth(i).textContent()) || '').trim();
+}
+
+// palette is the command palette. openPalette opens it with Ctrl+K and waits until its index has loaded.
+const palette = () => page.locator('dialog.pb-cmd');
+async function openPalette() {
+  await page.keyboard.press('Control+k');
+  await expect(palette(), 'Ctrl+K opens the palette').toBeVisible();
+  await expect(palette().locator('input')).toBeFocused();
+  await expect(palette().locator('.pb-cmd__list')).not.toHaveAttribute('aria-busy', 'true');
+  await expect(palette().locator('.pb-cmd__item').first()).toBeAttached();
+}
+
 // panels are the stack page's tab panels. showPanel opens one by its hash and asserts that it, and only it, is on screen.
-const PANELS = ['panel-overview', 'panel-containers', 'panel-logs', 'panel-metrics', 'panel-diagrams', 'panel-networks', 'panel-storage'];
+const PANELS = ['panel-overview', 'panel-containers', 'panel-logs', 'panel-metrics', 'panel-diagrams', 'panel-networks', 'panel-storage', 'panel-alerts', 'panel-history'];
 async function showPanel(target: string, where = target) {
   await page.goto(target);
   const id = target.split('#')[1];
@@ -356,12 +377,20 @@ async function promOutage(down: boolean) {
   const res = await fetch(`${promURL()}/-/fake/outage?down=${down ? 1 : 0}`, { method: 'POST' });
   expect(res.status, 'the fake Prometheus takes the outage switch').toBe(204);
 }
+// fakeDocker changes the fake Docker world (restart, recreate, stop, start, oom or image on one container). The fake
+// Docker listens on a unix socket only, so its switch is also served on the fake Prometheus's port. Each change emits
+// Docker events, and Lookout rebuilds its inventory after a 2s debounce.
+async function fakeDocker(op: 'restart' | 'recreate' | 'stop' | 'start' | 'oom' | 'image', name: string) {
+  const res = await fetch(`${promURL()}/-/fake/docker`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ op, name }) });
+  expect(res.status, `the fake Docker takes ${op} ${name}`).toBe(204);
+}
 
 test.afterAll(async () => {
   await context?.close();
   // The outage and burst cases restore their fake in a finally; this covers a body abandoned on a timeout.
   await promOutage(false).catch(() => {});
   await lokiBurst(0).catch(() => {});
+  await fakeDocker('start', 'shop-api').catch(() => {});
 });
 
 test('totp matches the RFC 6238 SHA-1 vector', () => {
@@ -451,6 +480,121 @@ test('stack page tabs switch and the URL hash follows them', async () => {
   await expect(tab(/^Networks/)).toHaveAttribute('aria-selected', 'true');
   await expect(page.locator('#panel-networks')).toBeVisible();
   await expect(page.locator('#panel-overview')).toBeHidden();
+});
+
+test('change history starts empty: the first inventory build is a silent baseline', async () => {
+  await visit('/');
+  expect(await stackCell('shop', 'Last change'), 'shop has no change yet').toBe('—');
+  await showPanel('/stacks/shop#panel-history');
+  const panel = page.locator('#panel-history');
+  await expect(panel.locator('.pb-empty__title')).toHaveText('No changes recorded yet');
+  await expect(panel.locator('.pb-event')).toHaveCount(0);
+  await keep();
+  await visit('/changes');
+  await expect(page.locator('main .pb-empty__title')).toHaveText('No changes recorded yet');
+  await expect(page.locator('main .pb-timeline')).toHaveCount(0);
+});
+
+test('the Alerts tab and /alerts list firing and silenced alerts, silences and rules, with annotations as text', async () => {
+  const section = (scope: Locator, id: string) => scope.locator(`section[aria-labelledby="alerts-${id}-title"]`);
+  const row = (scope: Locator, id: string, text: string) => section(scope, id).locator('tbody tr', { hasText: text });
+
+  await showPanel('/stacks/shop#panel-alerts');
+  const tab = page.locator('#panel-alerts');
+  await expect(row(tab, 'firing', 'HighErrorRate'), 'the shop project alert is firing').toHaveCount(1);
+  await expect(row(tab, 'firing', 'ContainerRestarting'), 'the shop-web alert is firing').toHaveCount(1);
+  await expect(row(tab, 'firing', 'ProbeFailed'), 'the wiki alert is not on shop').toHaveCount(0);
+  await expect(row(tab, 'firing', 'ContainerRestarting').locator('td').last(), 'the hostile summary is text').toHaveText(HOSTILE_SUMMARY);
+  const shopFiring = await section(tab, 'firing').locator('tbody tr').count();
+  await expect(page.getByRole('tab', { name: /^Alerts/ }).locator('.pb-count'), 'the tab counts what fires').toHaveText(String(shopFiring));
+  await expect(row(tab, 'silenced', 'DiskSpaceLow'), 'the silenced host alert is not on shop').toHaveCount(0);
+  await expect(row(tab, 'rules', 'ShopApiDown'), 'the rule that references shop is listed').toHaveCount(1);
+  await expect(row(tab, 'rules', 'HostDiskFull'), 'the host rule is not').toHaveCount(0);
+  await expect(tab.locator('img, [onerror]')).toHaveCount(0);
+  await keep();
+
+  await visit('/alerts');
+  const main = page.locator('main');
+  for (const name of ['HighErrorRate', 'ProbeFailed', 'ContainerRestarting']) {
+    await expect(row(main, 'firing', name), `${name} is firing`).toHaveCount(1);
+  }
+  await expect(row(main, 'firing', 'DiskSpaceLow'), 'the silenced alert is not firing').toHaveCount(0);
+  await expect(row(main, 'firing', 'ContainerRestarting').locator('td').last(), 'the hostile summary is text').toHaveText(HOSTILE_SUMMARY);
+  const silenced = row(main, 'silenced', 'DiskSpaceLow');
+  await expect(silenced, 'the silenced alert is in the silenced section').toHaveCount(1);
+  await expect(silenced.locator('.pb-pill')).toHaveText('silenced');
+  await expect(row(main, 'silences', 'alertname="DiskSpaceLow"'), 'its silence is listed').toContainText('known, cleanup scheduled');
+  await expect(row(main, 'rules', 'ShopApiDown').locator('td').first(), 'the shop rule names its stack').toHaveText('shop');
+  await expect(row(main, 'rules', 'HostDiskFull').locator('td').first(), 'the host rule names none').toHaveText('host');
+  await expect(main.locator('img, [onerror]')).toHaveCount(0);
+  const firing = await section(main, 'firing').locator('tbody tr').count();
+  expect(firing, 'three fake alerts fire').toBe(3);
+  await expect(page.locator('.pb-nav__item[href="/alerts"] .pb-count'), 'the nav counts what fires').toHaveText(String(firing));
+});
+
+test('the palette fetches its index once, Escape closes it, and Ctrl+K, a name and Enter open that container', async () => {
+  const asked: string[] = [];
+  const onReq = (r: { url(): string }) => { if (new URL(r.url()).pathname === '/api/search') asked.push(r.url()); };
+  await fresh('/');
+  page.on('request', onReq);
+  try {
+    await page.locator('button[data-pb-open="#cmd"]').click();
+    await expect(palette(), 'the header button opens the palette').toBeVisible();
+    await expect(palette().locator('.pb-cmd__item').first()).toBeAttached();
+    await page.keyboard.press('Escape');
+    await expect(palette(), 'Escape closes the palette').toBeHidden();
+    await openPalette();
+    await page.keyboard.press('Escape');
+    await expect(palette()).toBeHidden();
+    await page.waitForLoadState('networkidle');
+    expect(asked, 'the index is fetched once, on the first open').toHaveLength(1);
+  } finally {
+    page.off('request', onReq);
+  }
+
+  await openPalette();
+  await page.keyboard.type('shop-api');
+  await expect(palette().locator('.pb-cmd__item[aria-selected="true"] .pb-cmd__label'), 'the container is the first match').toHaveText('shop-api');
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(/\/stacks\/shop\/c\/shop-api$/);
+  await expect(page.getByRole('heading', { level: 1, name: 'shop-api' })).toBeVisible();
+  await expect(palette()).toBeHidden();
+});
+
+test('palette entries are text: the index leaves out a hostile hostname, and one served anyway shows as text', async () => {
+  // The index lists only plain hostnames (internal/pages/search.go), so the crowd stack's hostile route host is left out.
+  const res = await page.request.get('/api/search');
+  expect(res.ok()).toBe(true);
+  const idx: { sections: { label: string; items: { label: string }[] }[] } = await res.json();
+  const labels = idx.sections.flatMap((s) => s.items.map((i) => i.label));
+  expect(labels, 'the crowd stack\'s plain hostname is listed').toContain('crowd.example.com');
+  expect(labels.filter((l) => /[<>"']/.test(l)), 'no entry carries markup').toEqual([]);
+
+  // The kit draws entries as text: serve the index with the hostile host added, as a looser index would.
+  const glob = '**/api/search';
+  await page.route(glob, async (route) => {
+    const r = await route.fetch();
+    const body: { sections: { label: string; items: object[] }[] } = await r.json();
+    const hosts = body.sections.find((s) => s.label === 'Hostnames');
+    hosts?.items.push({ label: HOSTILE_HOST, href: '/stacks/crowd', keywords: 'crowd', hint: 'internet', icon: 'link' });
+    await route.fulfill({ response: r, json: body });
+  });
+  try {
+    await fresh('/');
+    await openPalette();
+    const item = palette().locator('.pb-cmd__item:not([hidden])', { hasText: HOSTILE_HOST });
+    await page.keyboard.type('crowd');
+    await expect(item, 'the hostile host is listed').toHaveCount(1);
+    await expect(item.locator('.pb-cmd__label')).toHaveText(HOSTILE_HOST);
+    // A query that is itself markup marks the match as text too.
+    await palette().locator('input').fill('<img>');
+    await expect(item.locator('.pb-cmd__label')).toHaveText(HOSTILE_HOST);
+    await expect(palette().locator('img, script, [onerror]')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(palette()).toBeHidden();
+  } finally {
+    await page.unroute(glob);
+  }
 });
 
 test('metrics tab fetches once on first show and draws charts', async () => {
@@ -1317,9 +1461,75 @@ test('a route whose probe is down draws a failing edge to a node marked down', a
   expect(spoken.filter((l) => l.includes(' to admin.example.com,') && l.endsWith(', down')), 'the spoken list says the link is down').toHaveLength(1);
 });
 
+test('a restart, a recreate and an OOM kill of shop-api show on shop\'s History tab and on /changes, newest first', async () => {
+  // This changes the fake world, so it runs after every case that needs shop-api as it was, and starts shop-api
+  // again at the end. The pages after it (spacing, axe, secrets) then see a History tab with events.
+  test.setTimeout(150_000);
+  const RESTARTED = 'shop-api restarted';
+  const RECREATED = 'shop-api was recreated';
+  const OOM = 'shop-api was killed for running out of memory';
+  const titles = (scope: Locator) => scope.locator('.pb-event__title').allTextContents();
+  const times = (scope: Locator) => scope.locator('.pb-event__time').evaluateAll((ts) => ts.map((t) => Date.parse(t.getAttribute('datetime') || '')));
+  const history = page.locator('#panel-history');
+  // recorded reloads shop's History tab until the change shows: the 2s debounce, the inventory build and the
+  // history run. Each change is waited for before the next, so no two land in one build.
+  async function recorded(title: string) {
+    await expect.poll(async () => {
+      await fresh('/stacks/shop#panel-history');
+      return titles(history);
+    }, { message: `shop's History shows "${title}"`, timeout: 20_000, intervals: [1_000] }).toContain(title);
+  }
+
+  await visit('/');
+  const containers = await stackCell('shop', 'Containers');
+  try {
+    await fakeDocker('restart', 'shop-api');
+    await recorded(RESTARTED);
+    await fakeDocker('recreate', 'shop-api');
+    await recorded(RECREATED);
+    await fakeDocker('oom', 'shop-api');
+    await recorded(OOM);
+
+    const tab = await titles(history);
+    const at = [OOM, RECREATED, RESTARTED].map((t) => tab.indexOf(t));
+    expect(at, `the History tab lists them newest first: ${tab.join(' | ')}`).toEqual([...at].sort((a, b) => a - b));
+    const tabTimes = await times(history);
+    expect(tabTimes.every((t) => !Number.isNaN(t)), 'every event has a time').toBe(true);
+    expect(tabTimes, 'every event is newest first').toEqual([...tabTimes].sort((a, b) => b - a));
+    expect(tab.filter((t) => t === 'shop-api was removed' || t === 'shop-api was created'), 'a recreate is one change').toEqual([]);
+    await keep();
+
+    await visit('/changes');
+    const main = page.locator('main');
+    const all = await titles(main);
+    const onAll = [OOM, RECREATED, RESTARTED].map((t) => all.indexOf(`${t} in shop`));
+    expect(onAll.every((i) => i >= 0), `/changes lists all three: ${all.join(' | ')}`).toBe(true);
+    expect(onAll, '/changes lists them newest first').toEqual([...onAll].sort((a, b) => a - b));
+    const allTimes = await times(main);
+    expect(allTimes, 'every event is newest first').toEqual([...allTimes].sort((a, b) => b - a));
+    // Each is recorded as its kind.
+    for (const [kind, title] of [['restarted', RESTARTED], ['container_recreated', RECREATED], ['oom_killed', OOM]]) {
+      await visit(`/changes?stack=shop&kind=${kind}`);
+      const ts = await titles(main);
+      expect(ts.length, `${kind}: one change`).toBe(1);
+      expect([title, `${title} in shop`], `${kind}: ${ts[0]}`).toContain(ts[0]);
+    }
+
+    await visit('/');
+    expect(await stackCell('shop', 'Last change'), 'shop has a last change').not.toBe('—');
+  } finally {
+    await fakeDocker('start', 'shop-api');
+  }
+  // shop-api runs again, so the cases after this one see the containers they did before.
+  await expect.poll(async () => {
+    await fresh('/');
+    return stackCell('shop', 'Containers');
+  }, { message: 'shop-api runs again', timeout: 20_000, intervals: [1_000] }).toBe(containers);
+});
+
 test('stacked components never touch, on every page, at desktop and phone width', async ({ browser }, info) => {
-  test.setTimeout(240_000);
-  const targets = ['/', '/stacks/shop#panel-overview', '/stacks/shop#panel-containers', '/stacks/shop#panel-logs', '/stacks/wiki#panel-logs', '/stacks/shop#panel-metrics', '/stacks/crowd#panel-metrics', '/stacks/shop#panel-diagrams', '/stacks/crowd#panel-diagrams', '/stacks/shop#panel-networks', '/stacks/shop#panel-storage', '/stacks/shop/c/shop-api', '/stacks/shop/c/shop-web', '/settings', '/admin/users', '/admin/audit'];
+  test.setTimeout(300_000);
+  const targets = ['/', '/stacks/shop#panel-overview', '/stacks/shop#panel-containers', '/stacks/shop#panel-logs', '/stacks/wiki#panel-logs', '/stacks/shop#panel-metrics', '/stacks/crowd#panel-metrics', '/stacks/shop#panel-diagrams', '/stacks/crowd#panel-diagrams', '/stacks/shop#panel-networks', '/stacks/shop#panel-storage', '/stacks/shop#panel-alerts', '/stacks/shop#panel-history', '/stacks/shop/c/shop-api', '/stacks/shop/c/shop-web', '/alerts', '/changes', '/settings', '/admin/users', '/admin/audit'];
   // The sign-in page needs no session: a fresh context sees it, where this one would be sent on.
   const anon = await browser.newContext({ baseURL: info.project.use.baseURL });
   failOnDialog(anon);
@@ -1345,12 +1555,16 @@ test('stacked components never touch, on every page, at desktop and phone width'
 });
 
 test('axe finds nothing in light and dark, at phone and desktop width, and nothing overflows on a phone', async () => {
-  test.setTimeout(360_000);
+  test.setTimeout(480_000);
   await visit('/');
   await theme('system'); // follow emulateMedia below
 
   // wiki's Logs tab always holds the planted 8 KiB unbroken line, the widest thing a phone has to fit.
-  const targets = ['/', '/stacks/shop#panel-overview', '/stacks/shop#panel-containers', '/stacks/shop#panel-logs', '/stacks/wiki#panel-logs', '/stacks/shop#panel-metrics', '/stacks/crowd#panel-metrics', '/stacks/shop#panel-diagrams', '/stacks/crowd#panel-diagrams', '/stacks/shop#panel-networks', '/stacks/shop#panel-storage', '/stacks/shop/c/shop-api', '/stacks/shop/c/shop-web'];
+  const targets = ['/', '/stacks/shop#panel-overview', '/stacks/shop#panel-containers', '/stacks/shop#panel-logs', '/stacks/wiki#panel-logs', '/stacks/shop#panel-metrics', '/stacks/crowd#panel-metrics', '/stacks/shop#panel-diagrams', '/stacks/crowd#panel-diagrams', '/stacks/shop#panel-networks', '/stacks/shop#panel-storage', '/stacks/shop#panel-alerts', '/stacks/shop#panel-history', '/stacks/shop/c/shop-api', '/stacks/shop/c/shop-web', '/alerts', '/changes'];
+  const overflow = async (where: string) => {
+    const { scroll, inner } = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, inner: window.innerWidth }));
+    expect.soft(scroll, `${where}: page scrolls sideways`).toBeLessThanOrEqual(inner);
+  };
   for (const size of [PHONE, DESKTOP]) {
     await page.setViewportSize(size);
     for (const scheme of SCHEMES) {
@@ -1363,8 +1577,7 @@ test('axe finds nothing in light and dark, at phone and desktop width, and nothi
         await page.waitForLoadState('networkidle');
         await axe(where);
         if (size === PHONE) {
-          const { scroll, inner } = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, inner: window.innerWidth }));
-          expect.soft(scroll, `${where}: page scrolls sideways`).toBeLessThanOrEqual(inner);
+          await overflow(where);
           if (target.endsWith('#panel-diagrams')) {
             // The diagrams are wider than a phone: their scrollers scroll instead of the page.
             const wide = await page.locator('#panel-diagrams .lk-flow-scroll').evaluateAll((ss) => ss.filter((s) => s.scrollWidth > s.clientWidth).length);
@@ -1372,6 +1585,13 @@ test('axe finds nothing in light and dark, at phone and desktop width, and nothi
           }
         }
       }
+      // The open command palette, over the last page.
+      const where = `the open palette ${scheme} ${size.width}x${size.height}`;
+      await openPalette();
+      await axe(where);
+      if (size === PHONE) await overflow(where);
+      await page.keyboard.press('Escape');
+      await expect(palette(), where).toBeHidden();
     }
   }
   await page.setViewportSize(DESKTOP);
@@ -1412,7 +1632,9 @@ test('no planted secret reaches any page', async () => {
     await keep();
   }
   await visit('/settings');
-  for (const path of ['/api/stacks', '/api/stacks/shop/logs', '/api/stacks/shop/metrics', '/api/stacks/shop/c/shop-api/metrics', '/api/stacks/crowd/metrics']) {
+  await visit('/alerts');
+  await visit('/changes');
+  for (const path of ['/api/stacks', '/api/stacks/shop/logs', '/api/stacks/shop/metrics', '/api/stacks/shop/c/shop-api/metrics', '/api/stacks/crowd/metrics', '/api/search']) {
     const api = await page.request.get(path);
     expect(api.ok(), path).toBe(true);
     let text = await api.text();
