@@ -155,7 +155,7 @@ Notes:
   on every network the container joins, including `proxy`, which every app
   behind your reverse proxy shares, so port 8081 answers there too. With this
   layout, set `LOOKOUT_METRICS_TOKEN` (it is required here, not optional; see
-  below). `/healthz` stays open to anything that can reach the port.. See [configuration.md](configuration.md#metrics).
+  below). `/healthz` stays open to anything that can reach the port. See [configuration.md](configuration.md#metrics).
 - **Mount directories, not files.** Tools that rewrite the Caddyfile
   atomically replace its inode, and a single-file bind mount would keep
   pointing at the old one.
