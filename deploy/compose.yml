@@ -83,7 +83,9 @@ services:
       # LOOKOUT_OIDC_ISSUER: https://gitea.example.com   # your Gitea; also CLIENT_ID, ADMIN_SUBS, ALLOWED_USERS
       # LOOKOUT_SMTP_HOST: smtp.example.com   # also SMTP_FROM, SMTP_USERNAME
       # To let a Prometheus on a private network scrape /metrics, listen on all
-      # interfaces and publish the port only to that network. Set a token too.
+      # interfaces. That includes every network this container joins (also
+      # `proxy`), so set LOOKOUT_METRICS_TOKEN too, and never add a `ports:`
+      # entry for 8081.
       # LOOKOUT_INTERNAL_LISTEN: 0.0.0.0:8081
 
       # Data sources. Each is optional; remove the ones you do not run. Docker

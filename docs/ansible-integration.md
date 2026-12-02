@@ -34,6 +34,9 @@ else, only the template changes.
 - **`storage_classes`:** `{fast: {dataset: "fastpool/data", mountpoint: "/fast"}, bulk: {...}}`.
 - **`lookout_lan_only_zones`:** a list of zones that are reachable only on
   the LAN. It is the same idea as `LOOKOUT_LAN_ONLY_SUFFIXES`.
+- **`lookout_data_path`, `lookout_caddy_conf_dir`:** the host paths of
+  Lookout's data volume (see below) and of the directory that holds the
+  Caddyfile.
 - **`lookout_manifests_dir`:** where manifests are written on the host, e.g.
   `/opt/stacks/lookout/manifests`.
 
@@ -50,7 +53,7 @@ guarantee.
 ```yaml
 name: lookout
 images:
-  lookout: "ghcr.io/battleroid/lookout:0.3.0"        # pin the release you run
+  lookout: "ghcr.io/battleroid/lookout:X.Y.Z"        # pin the release you run; see the note below
   socket_proxy: "tecnativa/docker-socket-proxy:0.3.0"
 volumes:
   data: { class: fast, owner: 10001, mode: "0700" }  # the image runs as 10001:10001
@@ -62,6 +65,9 @@ audit_allow:
   lookout:
     host-mount: "read-only binds of the Caddyfile directory and the manifests directory, nothing else"
 ```
+
+Pin the Lookout release you run in place of `X.Y.Z`. `/metrics` needs the
+first release that includes it; check the CHANGELOG.
 
 `docker-compose.yml.j2`:
 
@@ -142,11 +148,14 @@ Notes:
 
 - **No `ports:`.** The reverse proxy reaches Lookout at `lookout:8080` over the
   `proxy` network. Prometheus reaches `lookout:8081` over the `monitoring`
-  network. Nothing is published on the host.
+  network. Nothing is published on the host, and you should never add a
+  `ports:` entry for 8081.
 - **Why `0.0.0.0:8081`.** The internal listener is loopback-only by default,
-  and a scraper in another container can't reach that. Because it serves
-  `/healthz` and `/metrics`, only ever attach it to private networks, and set
-  a token (below). See [configuration.md](configuration.md#metrics).
+  and a scraper in another container can't reach that. But `0.0.0.0` listens
+  on every network the container joins, including `proxy`, which every app
+  behind your reverse proxy shares, so port 8081 answers there too. With this
+  layout, set `LOOKOUT_METRICS_TOKEN` (it is required here, not optional; see
+  below). `/healthz` stays open to anything that can reach the port.. See [configuration.md](configuration.md#metrics).
 - **Mount directories, not files.** Tools that rewrite the Caddyfile
   atomically replace its inode, and a single-file bind mount would keep
   pointing at the old one.
@@ -281,8 +290,8 @@ list of stack names and `stacks` is a map from name to the parsed
 `stack_def: "{{ item.value }}"`, using `item.key` in `dest`.)
 
 These tasks don't delete the manifest of a stack you remove. Delete its file
-yourself; Lookout then shows the stack from Docker alone, or drops it when
-nothing is running.
+yourself; Lookout then shows the stack from Docker alone, or drops it when it
+has no containers left (for example after `docker compose down`).
 
 What the template maps:
 
@@ -368,12 +377,14 @@ scrape_configs:
 Write the token once, for both sides:
 
 - **Lookout:** `LOOKOUT_METRICS_TOKEN` in `lookout.env`, as above (or
-  `LOOKOUT_METRICS_TOKEN_FILE` pointing at the same file).
+  `LOOKOUT_METRICS_TOKEN_FILE` pointing at the same file, which you then
+  also mount read-only into the Lookout container).
 - **Prometheus:** a file with just the token, mode 0600, mounted read-only
   into the Prometheus container at the `credentials_file` path.
 
-Without a token, `/metrics` is open to anything that can reach port 8081, so
-keep it on the private network. `/healthz` never needs one.
+Without a token, `/metrics` is open to anything that can reach port 8081,
+which with `0.0.0.0:8081` includes the `proxy` network. Treat the token as
+required in this layout. `/healthz` never needs one.
 
 ## 4. SSO and passkeys
 

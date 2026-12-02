@@ -6,7 +6,7 @@ Lookout is configured entirely through environment variables.
 |---|---|---|
 | `LOOKOUT_BASE_URL` | none (required) | Public origin, `scheme://host[:port]`, no path. Must be `https` unless the host is loopback (`localhost`, `127.0.0.1`, `[::1]`). The host must be a DNS name, an IPv4 address or a bracketed IPv6 address, with an optional numeric port. A trailing slash is stripped. Passkeys need a host name here, not an IP address (browsers refuse them on one): with an IP address, passkeys are unavailable and a warning is logged at startup. |
 | `LOOKOUT_LISTEN` | `:8080` | Address of the public HTTP listener. |
-| `LOOKOUT_INTERNAL_LISTEN` | `127.0.0.1:8081` | Address of the internal listener (health and metrics). It is loopback-only by default; set `:8081` to expose it to a metrics scraper on a private network. |
+| `LOOKOUT_INTERNAL_LISTEN` | `127.0.0.1:8081` | Address of the internal listener (health and metrics). It is loopback-only by default; set `0.0.0.0:8081` to expose it to a metrics scraper on a private network (see [Metrics](#metrics)). |
 | `LOOKOUT_DATA_DIR` | `/data` | Directory for persistent state. Lookout creates it with mode 0700; the database files (`lookout.db`, `-wal`, `-shm`) are 0600, and so is `setup-token`. |
 | `LOOKOUT_LOG_LEVEL` | `info` | One of `debug`, `info`, `warn`, `error`. |
 
@@ -117,7 +117,7 @@ Invalid configuration is reported all at once, each problem prefixed with its va
 
 ## Metrics
 
-Lookout serves Prometheus metrics at `GET /metrics` on the internal listener (`LOOKOUT_INTERNAL_LISTEN`), never on the public one. The internal listener is loopback-only by default, so a scraper in another container needs `LOOKOUT_INTERNAL_LISTEN=0.0.0.0:8081` (the `healthcheck` subcommand still probes `127.0.0.1`). Anything that can reach that port reads `/healthz` and, unless you set a token, `/metrics`: publish it only to a private network.
+Lookout serves Prometheus metrics at `GET /metrics` on the internal listener (`LOOKOUT_INTERNAL_LISTEN`), never on the public one. The internal listener is loopback-only by default, so a scraper in another container needs `LOOKOUT_INTERNAL_LISTEN=0.0.0.0:8081` (the `healthcheck` subcommand still probes `127.0.0.1`). `0.0.0.0` listens on every network the container joins, including a shared reverse-proxy network, so anything that can reach that port reads `/healthz` and, unless you set a token, `/metrics`. Set `LOOKOUT_METRICS_TOKEN` whenever you listen on `0.0.0.0`, never add a `ports:` entry for 8081, and attach the container only to networks you trust.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -129,8 +129,8 @@ Series (every label value comes from a fixed set; no series carries a path, stac
 |---|---|---|
 | `lookout_build_info` | `version`, `commit` | Always 1. |
 | `lookout_http_requests_total` | `route`, `method`, `class` | Requests by registered route pattern (`other` for an unmatched path), method (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, else `other`) and status class (`1xx` to `5xx`, else `other`). |
-| `lookout_http_request_duration_seconds` | `route` | Request duration histogram. |
-| `lookout_inventory_builds_total` | `result` | Inventory builds: `ok`, or `error` when a source failed during the build. |
+| `lookout_http_request_duration_seconds` | `route` | Request duration histogram. It includes the live-tail route `GET /api/stacks/{name}/logs/tail`, whose requests last until the stream ends (up to 5 minutes), so exclude that route when aggregating latency. |
+| `lookout_inventory_builds_total` | `result` | Inventory builds: `ok`, or `error` when a source failed during the build. It reflects the sources polled during that build, so it can be `ok` while the Docker events stream is down; alert on `lookout_source_up` instead. |
 | `lookout_inventory_build_duration_seconds` | none | Build duration histogram. |
 | `lookout_inventory_stacks`, `lookout_inventory_containers` | none | Size of the latest build; the `_unmanaged` pseudo-stack is not a stack. |
 | `lookout_source_up` | `source` | 1 when an enabled source is ok, 0 when down. A disabled source is absent. |
