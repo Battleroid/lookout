@@ -243,7 +243,9 @@ template renders it from `stack_def`, `stack_volumes`, `proxy_routes` and
 {{ manifest | to_nice_json(indent=2, sort_keys=False) }}
 ```
 
-The tasks that write it, once per enabled stack:
+The tasks that write it. The primary form goes in the role that deploys each
+stack, which runs once per stack with `stack_def` already set to that stack's
+parsed `stack.yml`, so it is one task with no loop:
 
 ```yaml
 - name: Create the manifests directory
@@ -252,16 +254,35 @@ The tasks that write it, once per enabled stack:
     state: directory
     mode: "0755"
 
-- name: Render a Lookout manifest per stack
+- name: Render this stack's Lookout manifest
   ansible.builtin.template:
     src: lookout-manifest.json.j2
     dest: "{{ lookout_manifests_dir }}/{{ stack_def.name }}.json"
     mode: "0644"
-  loop: "{{ enabled_stacks }}"
-  loop_control:
-    loop_var: stack_def
-    label: "{{ stack_def.name }}"
 ```
+
+If you would rather write every manifest from one play-level task, loop over
+the stacks and set `stack_def` for each. This assumes `enabled_stacks` is a
+list of stack names and `stacks` is a map from name to the parsed
+`stack.yml`; those variable names are assumptions, so adapt them to your role.
+
+```yaml
+- name: Render a Lookout manifest per stack
+  ansible.builtin.template:
+    src: lookout-manifest.json.j2
+    dest: "{{ lookout_manifests_dir }}/{{ item }}.json"
+    mode: "0644"
+  vars:
+    stack_def: "{{ stacks[item] }}"
+  loop: "{{ enabled_stacks }}"
+```
+
+(Equivalently, loop over `{{ stacks | dict2items }}` and set
+`stack_def: "{{ item.value }}"`, using `item.key` in `dest`.)
+
+These tasks don't delete the manifest of a stack you remove. Delete its file
+yourself; Lookout then shows the stack from Docker alone, or drops it when
+nothing is running.
 
 What the template maps:
 
