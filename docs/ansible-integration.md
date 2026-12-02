@@ -58,7 +58,7 @@ proxy:
   - { host: lookout, upstream: "lookout:8080", lan_only: true }
 audit_allow:
   lookout-socket-proxy:
-    host-mount: "mounts the Docker socket read-only; it is the only container that does, and it allows only read sections (POST=0)"
+    docker-socket: "mounts the Docker socket read-only behind a GET-only proxy: POST=0, and only CONTAINERS, NETWORKS, IMAGES, EVENTS, INFO and VERSION are enabled"
   lookout:
     host-mount: "read-only binds of the Caddyfile directory and the manifests directory, nothing else"
 ```
@@ -175,9 +175,11 @@ Leave out the lines for features you don't use. Each secret also accepts a
 If your role audits stacks (for example, flagging host mounts or the Docker
 socket), Lookout needs two allowances, both in its `audit_allow` above:
 
-- **The socket proxy mounts the Docker socket read-only.** It is the only
-  container that sees the socket, and it refuses every write.
-- **Lookout's host mounts are read-only,** and are only the Caddyfile
+- **The socket proxy mounts the Docker socket read-only** (`docker-socket`).
+  It is the only container that sees the socket, and it refuses every write.
+  The socket bind is covered by this check alone; the proxy has no other host
+  mounts, so it needs no `host-mount` allowance.
+- **Lookout's host mounts are read-only** (`host-mount`), and are only the Caddyfile
   directory and the manifests directory (plus its own data volume).
 
 ## 2. A manifest per stack
