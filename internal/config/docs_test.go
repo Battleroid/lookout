@@ -169,3 +169,50 @@ func TestDocsConfigVarsInSync(t *testing.T) {
 		}
 	}
 }
+
+// mdLinkRe matches an inline Markdown link or image target: "](target)". A
+// title after the target ("](x "t")") is cut off by brokenLinks.
+var mdLinkRe = regexp.MustCompile(`\]\(([^)\s]+)(?:\s+"[^"]*")?\)`)
+
+// brokenLinks returns the relative links in md (a file at rel, relative to
+// the repository root) whose target file or directory does not exist, and
+// how many relative links it checked. Absolute URLs, mailto links and pure
+// #anchors are skipped; a #fragment is stripped before the lookup.
+func brokenLinks(rel, md string) (broken []string, checked int) {
+	for _, m := range mdLinkRe.FindAllStringSubmatch(md, -1) {
+		target := m[1]
+		if strings.HasPrefix(target, "#") || strings.HasPrefix(target, "mailto:") ||
+			strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") {
+			continue
+		}
+		if i := strings.IndexByte(target, '#'); i >= 0 {
+			target = target[:i]
+		}
+		checked++
+		path := filepath.Join(repoRoot, filepath.Dir(rel), filepath.FromSlash(target))
+		if _, err := os.Stat(path); err != nil {
+			broken = append(broken, target)
+		}
+	}
+	return broken, checked
+}
+
+func TestDocsLinksResolve(t *testing.T) {
+	// The checker itself must notice a broken link and accept a good one.
+	got, n := brokenLinks("docs/x.md", "[a](deploy.md#steps) [b](nope.md) [c](https://example.com/nope) [d](#top) [e](../README.md)")
+	if n != 3 || len(got) != 1 || got[0] != "nope.md" {
+		t.Fatalf("brokenLinks = %v (checked %d), want only nope.md of 3 checked", got, n)
+	}
+
+	total := 0
+	for _, rel := range docFiles(t, false) {
+		broken, n := brokenLinks(rel, readRepoFile(t, rel))
+		total += n
+		for _, b := range broken {
+			t.Errorf("%s links to %s, which does not exist", rel, b)
+		}
+	}
+	if total < 20 {
+		t.Fatalf("checked only %d relative links; the link pattern is probably wrong", total)
+	}
+}

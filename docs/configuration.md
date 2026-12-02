@@ -121,14 +121,14 @@ Lookout serves Prometheus metrics at `GET /metrics` on the internal listener (`L
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `LOOKOUT_METRICS_TOKEN` / `_FILE` | none | A bearer token `/metrics` requires: `Authorization: Bearer <token>`. A request with no token, a different token or another scheme gets `401` with an empty body. The comparison is exact (the `_FILE` contents are trimmed, the header is not). Unset leaves `/metrics` open; `/healthz` never needs a token. |
+| `LOOKOUT_METRICS_TOKEN` / `_FILE` | none | A bearer token `/metrics` requires: `Authorization: Bearer <token>`. A request with no token, a different token or another scheme gets `401` with an empty body. The comparison is exact (the `_FILE` contents are trimmed, the header is not). Unset leaves `/metrics` open, and so does a value that is only whitespace; `/healthz` never needs a token. |
 
 Series (every label value comes from a fixed set; no series carries a path, stack or container name, or user):
 
 | Series | Labels | Meaning |
 |---|---|---|
 | `lookout_build_info` | `version`, `commit` | Always 1. |
-| `lookout_http_requests_total` | `route`, `method`, `class` | Requests by registered route pattern (`other` for an unmatched path), method (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, else `other`) and status class (`1xx` to `5xx`). |
+| `lookout_http_requests_total` | `route`, `method`, `class` | Requests by registered route pattern (`other` for an unmatched path), method (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, else `other`) and status class (`1xx` to `5xx`, else `other`). |
 | `lookout_http_request_duration_seconds` | `route` | Request duration histogram. |
 | `lookout_inventory_builds_total` | `result` | Inventory builds: `ok`, or `error` when a source failed during the build. |
 | `lookout_inventory_build_duration_seconds` | none | Build duration histogram. |

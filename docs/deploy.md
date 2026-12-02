@@ -74,6 +74,68 @@ Lookout does not parse Caddy configuration. It reads comments from a Caddyfile t
 
 If your Caddyfile is hand-written, leave `LOOKOUT_CADDYFILE` unset; routes will simply be absent.
 
+## Troubleshooting
+
+Start with `docker exec lookout lookout check-sources`. It builds the inventory once, prints one line per source and exits non-zero when a configured source is down. Add `--dump` to also print the redacted snapshot as JSON (environment variable values never appear in it; error text is a fixed reason, never a raw message). A source line is one of:
+
+| Line | Meaning |
+|---|---|
+| `<source> ok` | The source answered. Its counts follow in parentheses (containers, manifests loaded and problems, Caddyfile routes, skipped and unverified). |
+| `<source> disabled` | Not configured: its URL, directory or file variable is unset. Nothing is wrong; the pages that need it say it isn't configured. (Docker is never disabled: see below.) |
+| `<source> down: <reason>` | Configured but failing. The reason is one of a fixed set: `timeout`, `unreachable`, `unexpected status`, `response too large`, `request failed`, `events stream down` (Docker's events), `inconsistent` (Docker listed containers but every inspect failed) or `invalid metrics prefix` (`LOOKOUT_ZFS_METRICS_PREFIX`). |
+
+The sources are `docker`, `prometheus`, `prometheus_datasets` (the ZFS dataset query, tracked apart so one can fail while the other works), `alertmanager`, `manifests` and `caddyfile`. Loki prints `loki configured (not queried yet)` or `loki disabled`: `check-sources` does not call it, so test Loki from a stack's Logs tab.
+
+What to check for a `down` source:
+
+- **Any HTTP source** (`prometheus`, `alertmanager`): the URL, the container network (the Lookout container must share one with the service) and the service itself. `unexpected status` means it answered with something other than success. Requests never follow redirects, so a URL that redirects to another scheme or host fails.
+- **`docker`:** the socket proxy must be running, on the `lookout-docker` network, with `CONTAINERS=1`, `NETWORKS=1`, `IMAGES=1`, `EVENTS=1`, `INFO=1` and `VERSION=1`, and `LOOKOUT_DOCKER_HOST` (see [configuration.md](configuration.md)) must name it. `docker ok (N containers, M containers not inspected)` means some containers vanished or were refused during inspection; history records nothing from such a build.
+- **`manifests`:** down only when the directory cannot be read (is it mounted, and readable by user 10001?). An invalid file is listed as a problem with a reason, one per line (the first 20), and the source stays `ok`; see [manifest.md](manifest.md).
+- **`caddyfile`:** down when the file cannot be read, or is cut off with no earlier good copy. `file truncated, last good copy kept` means the current file was cut short and Lookout kept the previous one. Check that you mounted the directory, not the single file.
+
+Below the sources, `unmatched: N targets, N routes, N route conflicts` counts what could not be joined. With `--dump`, look in the `unmatched` object: a scrape target whose host names no container (or several), a route whose upstream names no container, and routes that disagree about the same host and path. A route can be unmatched and still listed in its stack, when the stack is declared but the upstream is unresolved. A `caddyfile` count of skipped routes means comment lines that broke the format (see above); unverified means the `handle` block did not match its comment.
+
+If `check-sources` works but the app does not, raise the log level (see Operations), and check that `LOOKOUT_BASE_URL` matches the address you browse to.
+
+## Operations
+
+### Backups
+
+Everything Lookout stores is in the data directory (`/data` in the container, `LOOKOUT_DATA_DIR`): accounts, sessions, sign-in settings and change history, in `lookout.db`. Metrics, logs and alerts are never copied into it; they stay in their own systems. It runs in SQLite WAL mode, so next to `lookout.db` there are `lookout.db-wal` and `lookout.db-shm`, and **copying `lookout.db` alone while Lookout runs can lose recent writes or give an inconsistent file**.
+
+The runtime image has no `sqlite3` tool. The simple, safe backup is to stop the container, copy the whole directory and start it again:
+
+```sh
+docker compose stop lookout
+sudo cp -a data /backups/lookout-data-$(date +%F)
+docker compose start lookout
+```
+
+The files are mode 0600 and owned by 10001, so the copy needs root, and the copy keeps that mode. To back up without stopping Lookout, use `sqlite3` from the host or a throwaway container against the data directory: `sqlite3 data/lookout.db ".backup '/backups/lookout.db'"` takes a consistent snapshot of a live WAL database. Treat the backup as a secret: it holds password hashes and sealed TOTP secrets, and `LOOKOUT_SECRET_KEY` is needed to read the TOTP ones, so keep that key (not the backup) in a separate place. To restore, stop Lookout, put the files back with the same owner and mode, and start it. Because the history is derived, losing it costs only the past changes: the next build records a fresh baseline.
+
+### History retention and caps
+
+Change history is kept for 180 days. It is pruned at startup and once a day. Each stack writes at most 50 changes per build and 200 per rolling hour; changes over a cap are folded into one "N more changes suppressed" event per stack per hour. See [configuration.md](configuration.md#change-history) for what is recorded and when nothing is.
+
+### Metrics
+
+Lookout serves Prometheus metrics at `/metrics` on the internal listener, never the public one. It is loopback-only by default; set `LOOKOUT_INTERNAL_LISTEN=0.0.0.0:8081` to let a scraper on a private network reach it, and set `LOOKOUT_METRICS_TOKEN` so the scrape needs a bearer token. The series and the variables are in [configuration.md](configuration.md#metrics). A scrape job for the sample setup:
+
+```yaml
+scrape_configs:
+  - job_name: lookout
+    authorization:
+      credentials_file: /etc/prometheus/lookout-token
+    static_configs:
+      - targets: ["lookout:8081"]
+```
+
+`lookout_source_up` is the series to alert on: 0 means an enabled source is down, the same fact `check-sources` prints.
+
+### Log levels
+
+Lookout logs JSON lines to stderr, so `docker logs lookout` shows them. `LOOKOUT_LOG_LEVEL` is one of `debug`, `info` (the default), `warn` or `error`. Use `debug` while diagnosing and put it back afterwards. Whatever the level, secrets, environment values, tokens and response bodies are never logged. Changing the level needs a restart: `docker compose up -d` after editing the environment.
+
 ## Updating
 
 The image tag in the sample `compose.yml` follows the latest release. Set it to the release you want, then `docker compose pull && docker compose up -d`.
