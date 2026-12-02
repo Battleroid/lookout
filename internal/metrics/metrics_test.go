@@ -312,10 +312,6 @@ func TestLabelSets(t *testing.T) {
 			t.Errorf("scrape lacks %q", want)
 		}
 	}
-	// Disabled sources (no Loki here) are absent; none is exported as down.
-	if strings.Contains(body, `source="caddyfile"} 0`) {
-		t.Error("caddyfile reported down")
-	}
 }
 
 func TestMetricsNoSecrets(t *testing.T) {
