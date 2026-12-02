@@ -36,6 +36,21 @@ type stackView struct {
 	TrafficGraph topology.Graph
 	LoggingGraph topology.Graph
 	StorageGraph topology.Graph
+	// Alerts is whether the page has an Alerts tab: every stack but
+	// _unmanaged. AlertsView is its content.
+	Alerts     bool
+	AlertsView AlertsView
+	// History is whether the page has a History tab, with HistoryView its
+	// content: every stack but _unmanaged.
+	History     bool
+	HistoryView HistoryView
+}
+
+// alertsView is the /alerts template's data. Host adds the Stack column.
+type alertsView struct {
+	AlertsView
+	Host bool
+	Down []DownSource
 }
 
 // containerView is the container template's data: the page and its frame.

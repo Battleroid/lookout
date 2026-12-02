@@ -29,7 +29,8 @@ type inputs struct {
 	problems     []manifest.Problem
 	routes       []caddyfile.Route
 	caddyStats   caddyfile.Stats
-	caddyEnabled bool // whether manifest routes can be checked against the Caddyfile
+	caddyEnabled bool                 // whether manifest routes can be checked against the Caddyfile
+	oomAt        map[string]time.Time // newest oom event time by container ID
 }
 
 // targetRec is every target, placed or not, kept for the alert job rule.
@@ -115,6 +116,7 @@ func (b *builder) stack(name string) *Stack {
 func (b *builder) addContainers() {
 	for _, c := range b.in.containers {
 		out := toContainer(c)
+		out.LastOOMAt = b.in.oomAt[c.ID]
 		if c.Project == "" {
 			b.snap.Unmanaged = append(b.snap.Unmanaged, out)
 			continue
@@ -133,7 +135,7 @@ func (b *builder) addContainers() {
 func toContainer(c docker.Container) Container {
 	out := Container{
 		ID: c.ID, Name: c.Name, Project: c.Project, Service: c.Service, Image: c.Image, ImageID: c.ImageID,
-		State: c.State, Health: c.Health, RestartCount: c.RestartCount, ExitCode: c.ExitCode, StartedAt: c.StartedAt, CreatedAt: c.CreatedAt,
+		State: c.State, Health: c.Health, RestartCount: c.RestartCount, ExitCode: c.ExitCode, OOMKilled: c.OOMKilled, StartedAt: c.StartedAt, CreatedAt: c.CreatedAt,
 		DependsOn: slices.Clone(c.DependsOn), EnvKeys: slices.Clone(c.EnvKeys),
 		MemLimit: c.MemLimit, NanoCPUs: c.NanoCPUs,
 		Labels: keptLabels(c.Labels),

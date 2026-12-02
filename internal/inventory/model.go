@@ -228,25 +228,29 @@ func (s Snapshot) Stack(name string) (Stack, bool) {
 // Container is a redacted container: env key names only, kept labels only,
 // no command lines.
 type Container struct {
-	ID           string      `json:"id"`
-	Name         string      `json:"name"`
-	Project      string      `json:"project,omitempty"`
-	Service      string      `json:"service,omitempty"`
-	Image        string      `json:"image"`
-	ImageID      string      `json:"image_id"`
-	State        string      `json:"state"`
-	Health       string      `json:"health,omitempty"`
-	RestartCount int         `json:"restart_count"`
-	ExitCode     int         `json:"exit_code"`
-	StartedAt    time.Time   `json:"started_at"`
-	CreatedAt    time.Time   `json:"created_at"`
-	DependsOn    []string    `json:"depends_on"`
-	EnvKeys      []string    `json:"env_keys"`
-	Ports        []Port      `json:"ports"`
-	Networks     []NetAttach `json:"networks"`
-	Mounts       []Mount     `json:"mounts"`
-	MemLimit     int64       `json:"mem_limit"`
-	NanoCPUs     int64       `json:"nano_cpus"`
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Project      string `json:"project,omitempty"`
+	Service      string `json:"service,omitempty"`
+	Image        string `json:"image"`
+	ImageID      string `json:"image_id"`
+	State        string `json:"state"`
+	Health       string `json:"health,omitempty"`
+	RestartCount int    `json:"restart_count"`
+	ExitCode     int    `json:"exit_code"`
+	OOMKilled    bool   `json:"oom_killed"`
+	// LastOOMAt is the time of the newest oom event Lookout saw for this
+	// container; zero for none.
+	LastOOMAt time.Time   `json:"last_oom_at,omitzero"`
+	StartedAt time.Time   `json:"started_at"`
+	CreatedAt time.Time   `json:"created_at"`
+	DependsOn []string    `json:"depends_on"`
+	EnvKeys   []string    `json:"env_keys"`
+	Ports     []Port      `json:"ports"`
+	Networks  []NetAttach `json:"networks"`
+	Mounts    []Mount     `json:"mounts"`
+	MemLimit  int64       `json:"mem_limit"`
+	NanoCPUs  int64       `json:"nano_cpus"`
 	// Labels are the compose and OCI labels the Docker client kept; no other
 	// label is listed.
 	Labels map[string]string `json:"labels"`
@@ -375,6 +379,11 @@ type Alert struct {
 	InhibitedBy []string          `json:"inhibited_by"`
 	Stack       string            `json:"stack,omitempty"`
 	MatchedBy   string            `json:"matched_by,omitempty"`
+}
+
+// Firing says the alert is active and neither silenced nor inhibited.
+func (a Alert) Firing() bool {
+	return a.State == "active" && len(a.SilencedBy) == 0 && len(a.InhibitedBy) == 0
 }
 
 // Alert match rules, in the order they are tried.

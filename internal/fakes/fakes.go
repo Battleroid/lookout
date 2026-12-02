@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -64,9 +65,18 @@ type container struct {
 	restarts                      int
 	oneShot                       bool // exits 0 when done, instead of being killed (137)
 	n                             int  // creation order, for stable addresses
+	gen                           int  // recreations (mutate "recreate" and "image"), part of the ID
+	oomKilled                     bool // State.OOMKilled
+	baseImage, baseHealth         string
+	imageN                        int // image changes (mutate "image"), the tag suffix
 }
 
-func (c *container) id() string { return hexID("container:" + c.name) }
+func (c *container) id() string {
+	if c.gen > 0 {
+		return hexID("container:" + c.name + ":" + strconv.Itoa(c.gen))
+	}
+	return hexID("container:" + c.name)
+}
 
 func hexID(s string) string {
 	h := sha256.Sum256([]byte(s))

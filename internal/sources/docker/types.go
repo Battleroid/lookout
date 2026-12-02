@@ -59,7 +59,8 @@ type Mount struct {
 type Container struct {
 	ID, Name, Image, ImageID, State, Health string
 	RestartCount                            int
-	ExitCode                                int // State.ExitCode; 0 while running
+	ExitCode                                int  // State.ExitCode; 0 while running
+	OOMKilled                               bool // State.OOMKilled
 	StartedAt, CreatedAt                    time.Time
 	Project, Service                        string
 	DependsOn                               []string

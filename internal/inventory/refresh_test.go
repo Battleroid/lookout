@@ -258,6 +258,127 @@ func TestExecEventsIgnored(t *testing.T) {
 	}
 }
 
+// Review I2 and concern 2: under a restart policy the daemon restarts an
+// OOM-killed container before the debounced build inspects it, so
+// State.OOMKilled is already false. The oom event's time is kept as the
+// container's LastOOMAt, in every build while that container exists, so a
+// build history skips or coalesces loses nothing.
+func TestOOMEventSetsLastOOMAt(t *testing.T) {
+	r := newRig(t)
+	i := New(r.deps())
+	ctx := context.Background()
+	i.refresh(ctx)
+	api := func() Container {
+		t.Helper()
+		c, ok := containerOf(stackOf(t, i.Snapshot(), "shop"), "shop-api")
+		if !ok {
+			t.Fatal("no shop-api")
+		}
+		return c
+	}
+	id := api().ID
+	if c := api(); !c.LastOOMAt.IsZero() {
+		t.Fatalf("LastOOMAt before any oom event: %+v", c)
+	}
+	at := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	oom := docker.Event{Type: "container", Action: "oom", ID: id, Time: at}
+	if !r.w.Mutate("oom_restart", "shop-api") { // the daemon's side: running again, flag clear
+		t.Fatal("mutate")
+	}
+	i.onEvent(oom)
+	i.refresh(ctx)
+	if c := api(); !c.LastOOMAt.Equal(at) || c.OOMKilled || c.State != "running" {
+		t.Fatalf("build after the oom event: %+v", c)
+	}
+	i.refresh(ctx)
+	if c := api(); !c.LastOOMAt.Equal(at) {
+		t.Fatalf("LastOOMAt lost by a later build: %+v", c)
+	}
+
+	// A resumed events stream repeats its last event: the time stays.
+	i.onEvent(oom)
+	i.onEvent(docker.Event{Type: "container", Action: "oom", ID: id, Time: at.Add(-time.Minute)})
+	i.refresh(ctx)
+	if c := api(); !c.LastOOMAt.Equal(at) {
+		t.Fatalf("a replayed or older oom event moved LastOOMAt: %+v", c)
+	}
+
+	// An oom seen while Docker can't be read is in that build and the next.
+	r.docker.down.Store(true)
+	later := at.Add(time.Hour)
+	i.onEvent(docker.Event{Type: "container", Action: "oom", ID: id, Time: later})
+	i.refresh(ctx)
+	if c := api(); !c.LastOOMAt.Equal(later) {
+		t.Fatalf("Docker-down build: %+v", c)
+	}
+	r.docker.down.Store(false)
+	i.refresh(ctx)
+	if c := api(); !c.LastOOMAt.Equal(later) {
+		t.Fatalf("the oom seen while Docker was down was lost: %+v", c)
+	}
+
+	// Other actions and types set nothing.
+	i.onEvent(docker.Event{Type: "container", Action: "die", ID: id, Time: later.Add(time.Hour)})
+	i.onEvent(docker.Event{Type: "network", Action: "oom", ID: id, Time: later.Add(time.Hour)})
+	i.refresh(ctx)
+	for _, st := range i.Snapshot().Stacks {
+		for _, c := range st.Containers {
+			if c.ID == id && !c.LastOOMAt.Equal(later) || c.ID != id && !c.LastOOMAt.IsZero() {
+				t.Fatalf("%s LastOOMAt %v", c.Name, c.LastOOMAt)
+			}
+		}
+	}
+
+	// It lives as long as the container: a recreate is a new ID, and the
+	// old ID's time is forgotten.
+	if !r.w.Mutate("recreate", "shop-api") {
+		t.Fatal("mutate")
+	}
+	i.refresh(ctx)
+	if c := api(); c.ID == id || !c.LastOOMAt.IsZero() {
+		t.Fatalf("recreated container: %+v", c)
+	}
+	i.mu.RLock()
+	n := len(i.oomAt)
+	i.mu.RUnlock()
+	if n != 0 {
+		t.Fatalf("%d oom times kept for gone containers", n)
+	}
+}
+
+// Review M9: FiringCount counts the firing alerts (active, neither silenced
+// nor inhibited) of the host and every stack, without copying the snapshot.
+func TestFiringCount(t *testing.T) {
+	r := newRig(t)
+	i := New(r.deps())
+	if n := i.FiringCount(); n != 0 {
+		t.Fatalf("before the first build: %d", n)
+	}
+	i.refresh(context.Background())
+	s := i.Snapshot()
+	want, quiet := 0, 0
+	for _, as := range append([][]Alert{s.HostAlerts}, func() (out [][]Alert) {
+		for _, st := range s.Stacks {
+			out = append(out, st.Alerts)
+		}
+		return out
+	}()...) {
+		for _, a := range as {
+			if a.State == "active" && len(a.SilencedBy) == 0 && len(a.InhibitedBy) == 0 {
+				want++
+			} else {
+				quiet++
+			}
+		}
+	}
+	if want == 0 || quiet == 0 {
+		t.Fatalf("the fake world needs firing and quiet alerts: %d, %d", want, quiet)
+	}
+	if n := i.FiringCount(); n != want {
+		t.Fatalf("FiringCount %d, want %d", n, want)
+	}
+}
+
 func TestRunStops(t *testing.T) {
 	r := newRig(t)
 	cd := &countingDocker{DockerSource: r.dc, connected: make(chan struct{})}
@@ -576,5 +697,34 @@ func TestSlowDockerDoesNotStallOthers(t *testing.T) {
 	}
 	if c, _ := containerOf(shop, "shop-api"); c.State != "running" {
 		t.Fatalf("last good docker data not kept: %+v", c)
+	}
+}
+
+// OnBuild gets each published build, as a deep copy with the source states;
+// a cancelled build publishes nothing and calls nothing.
+func TestOnBuildAfterPublish(t *testing.T) {
+	r := newRig(t)
+	d := r.deps()
+	var got []Snapshot
+	d.OnBuild = func(s Snapshot) { got = append(got, s) }
+	i := New(d)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	i.BuildOnce(ctx)
+	if len(got) != 0 {
+		t.Fatalf("cancelled build called OnBuild %d times", len(got))
+	}
+	i.BuildOnce(context.Background())
+	if len(got) != 1 {
+		t.Fatalf("OnBuild called %d times", len(got))
+	}
+	s := got[0]
+	if s.BuiltAt.IsZero() || !s.BuiltAt.Equal(i.Snapshot().BuiltAt) || sourceOf(s, NameDocker).State != StateOK {
+		t.Fatalf("snapshot %v docker %+v", s.BuiltAt, sourceOf(s, NameDocker))
+	}
+	shop := stackOf(t, s, "shop")
+	shop.Containers[0].Name = "scribbled"
+	if c := stackOf(t, i.Snapshot(), "shop").Containers[0].Name; c == "scribbled" {
+		t.Fatal("OnBuild got a shared copy")
 	}
 }

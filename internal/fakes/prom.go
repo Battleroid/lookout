@@ -355,6 +355,9 @@ func (w *World) promHandler() http.Handler {
 		w.mu.Unlock()
 		promOK(rw, map[string]any{"resultType": "matrix", "result": result})
 	})
+	mux.HandleFunc("GET /api/v1/rules", func(rw http.ResponseWriter, r *http.Request) {
+		promOK(rw, map[string]any{"groups": promRuleGroups})
+	})
 	mux.HandleFunc("GET /api/v1/targets", func(rw http.ResponseWriter, r *http.Request) {
 		if s := r.URL.Query().Get("state"); s != "" && s != "active" { // absent means active, as in the real API
 			promErr(rw, http.StatusBadRequest, "bad_data")
@@ -382,6 +385,10 @@ func (w *World) promHandler() http.Handler {
 		promOK(rw, map[string]any{"activeTargets": active, "droppedTargets": []any{}})
 	})
 	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == dockerSwitchPath {
+			w.serveDockerSwitch(rw, r)
+			return
+		}
 		if r.URL.Path == outagePath {
 			w.serveOutage(rw, r)
 			return
@@ -433,4 +440,30 @@ func dropConn(rw http.ResponseWriter) {
 		return
 	}
 	_ = conn.Close()
+}
+
+// promRuleGroups is the fake's rule file: two alerting rules, one scoped to
+// the shop stack and one for the host, and one recording rule. Labels are
+// operator config, so they are served as they are.
+var promRuleGroups = []map[string]any{
+	{"name": "shop", "file": "/etc/prometheus/rules/shop.yml", "interval": 60, "rules": []map[string]any{
+		{
+			"type": "alerting", "name": "ShopApiDown", "query": `up{compose_project="shop",job="shop-api"} == 0`,
+			"duration": 300, "labels": map[string]string{"severity": "page", "team": "shop"},
+			"annotations": map[string]string{"summary": "The shop API is down"},
+			"state":       "inactive", "health": "ok", "alerts": []any{},
+		},
+		{
+			"type": "recording", "name": "shop:http_requests:rate5m", "query": `sum(rate(http_requests_total{compose_project="shop"}[5m]))`,
+			"labels": map[string]string{"team": "shop"}, "health": "ok",
+		},
+	}},
+	{"name": "host", "file": "/etc/prometheus/rules/host.yml", "interval": 60, "rules": []map[string]any{
+		{
+			"type": "alerting", "name": "HostDiskFull", "query": `node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"} < 0.1`,
+			"duration": 600, "labels": map[string]string{"severity": "warning"},
+			"annotations": map[string]string{"summary": "The root filesystem is nearly full"},
+			"state":       "inactive", "health": "ok", "alerts": []any{},
+		},
+	}},
 }

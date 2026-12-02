@@ -17,6 +17,7 @@ import (
 	"github.com/Battleroid/lookout/internal/config"
 	"github.com/Battleroid/lookout/internal/db"
 	"github.com/Battleroid/lookout/internal/grafana"
+	"github.com/Battleroid/lookout/internal/history"
 	"github.com/Battleroid/lookout/internal/inventory"
 	"github.com/Battleroid/lookout/internal/invites"
 	"github.com/Battleroid/lookout/internal/mail"
@@ -34,6 +35,8 @@ type App struct {
 	invites  *invites.Service
 	queue    *mail.Queue // nil without SMTP
 	sources  *Sources
+	history  *history.Runner
+	changes  *history.Store
 	// streams is done once the server starts shutting down; open log tails
 	// end with it.
 	streams     context.Context
@@ -116,8 +119,16 @@ func New(cfg config.Config, log *slog.Logger, opts ...Option) (a *App, err error
 	admin.New(admin.Deps{Cfg: cfg, DB: d, Log: log, Render: rd, Errors: errs, Accounts: acc, Invites: inv, Mail: sender}).Register(rt)
 	settings.New(settings.Deps{Cfg: cfg, Log: log, Render: rd, Errors: errs, Accounts: acc}).Register(rt)
 	rt.SetAuthenticator(acc)
+	clock := o.clock
+	if clock == nil {
+		clock = time.Now
+	}
+	// Change history: each inventory build is offered to the runner, which
+	// diffs and stores it off the refresh goroutine.
+	changes := history.NewStore(d, clock, log)
+	hist := history.NewRunner(changes, log)
 	// Building the sources makes no network calls; Run starts them.
-	src, err := NewSources(cfg, log)
+	src, err := NewSources(cfg, log, hist.Offer)
 	if err != nil {
 		return nil, err
 	}
@@ -126,7 +137,16 @@ func New(cfg config.Config, log *slog.Logger, opts ...Option) (a *App, err error
 		return nil, fmt.Errorf("LOOKOUT_GRAFANA_URL: %w", err)
 	}
 	streams, stopStreams := context.WithCancel(context.Background())
-	pages.New(pages.Deps{Render: rd, Errors: errs, Inv: src.Inv, Readings: src.Readings, Grafana: links, Logs: src.Logs, Shutdown: streams}).Register(rt)
+	pd := pages.Deps{Render: rd, Errors: errs, Inv: src.Inv, Readings: src.Readings, Grafana: links, Logs: src.Logs, History: changes, Shutdown: streams}
+	// A nil source stays a nil interface: a typed nil pointer would look configured.
+	if src.AM != nil {
+		pd.Silences = src.AM
+	}
+	if src.Prom != nil {
+		pd.Rules = src.Prom
+	}
+	rd.SetNav(pages.NavFunc(src.Inv))
+	pages.New(pd).Register(rt)
 	registerInventoryAPI(rt, src.Inv)
 	rt.Handle(web.Route{Pattern: "GET /static/", Access: web.AccessPublic, Handler: assets.Handler()})
 	rt.Handle(web.Route{Pattern: "/", Access: web.AccessPublic, Handler: http.HandlerFunc(errs.NotFound)})
@@ -135,12 +155,14 @@ func New(cfg config.Config, log *slog.Logger, opts ...Option) (a *App, err error
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("ok\n"))
 	})
-	return &App{router: rt, internal: mux, db: d, accounts: acc, invites: inv, queue: q, sources: src, streams: streams, stopStreams: stopStreams}, nil
+	return &App{router: rt, internal: mux, db: d, accounts: acc, invites: inv, queue: q, sources: src, history: hist, changes: changes, streams: streams, stopStreams: stopStreams}, nil
 }
 
 // Run does the app's background work until ctx ends: the accounts service
 // (the setup token, session last-seen writes and the sweep), the sources and
-// inventory, and the mail queue, which spends up to ten seconds delivering what is left.
+// inventory, the change history runner, and the mail queue, which spends up
+// to ten seconds delivering what is left. It returns once all have stopped,
+// so Close never closes the database under one of them.
 func (a *App) Run(ctx context.Context) {
 	// The queue is stopped only after the accounts service has returned, so
 	// mail that service sends while shutting down (a late reset notice) is
@@ -154,6 +176,8 @@ func (a *App) Run(ctx context.Context) {
 	}
 	wg.Add(1)
 	go func() { defer wg.Done(); a.sources.Run(ctx) }()
+	wg.Add(1)
+	go func() { defer wg.Done(); a.history.Run(ctx) }()
 	a.accounts.Run(ctx)
 	stopQueue()
 	wg.Wait()
@@ -178,6 +202,9 @@ func (a *App) Invites() *invites.Service { return a.invites }
 
 // DB is the app's database.
 func (a *App) DB() *db.DB { return a.db }
+
+// History is the change history store the runner writes; pages read it.
+func (a *App) History() *history.Store { return a.changes }
 
 // Inventory is the inventory the pages read (tests walk its snapshot).
 func (a *App) Inventory() *inventory.Inventory { return a.sources.Inv }

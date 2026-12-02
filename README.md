@@ -4,7 +4,7 @@ Lookout is read-only observability for the Docker Compose stacks on one host. Te
 
 ## Status
 
-Milestone 6 of 8: diagrams. Each stack's page has a Diagrams tab with three flow diagrams: traffic (internet or LAN through Caddy and the routes to the containers), logging (containers through Docker and Vector to Loki, Grafana and alerts) and storage (containers to host paths, volumes, ZFS datasets and pools), labelled with request and log rates and storage usage. These join the Logs and Metrics tabs and Grafana links from milestone 5, the host overview, stack and container pages from milestone 4 and the accounts and sign-in from milestone 2. Alerts and history arrive in later milestones; design notes and milestone plans are kept privately by the maintainer.
+Milestone 7 of 8: alerts, change history and search. Each stack's page has an Alerts tab (firing and silenced alerts, the silences and Prometheus rules that concern the stack) and a History tab (containers created, recreated, restarted or killed, image and health changes, routes and volumes), and the `/alerts` and `/changes` pages show them for the whole host. A command palette (Ctrl+K, or ⌘K) jumps to any page, stack, container, hostname, image, network or dataset. These join the Diagrams tab from milestone 6, the Logs and Metrics tabs and Grafana links from milestone 5, the host overview, stack and container pages from milestone 4 and the accounts and sign-in from milestone 2. Design notes and milestone plans are kept privately by the maintainer.
 
 ## Quick start
 

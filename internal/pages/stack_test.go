@@ -281,7 +281,18 @@ func TestStackPagePromDown(t *testing.T) {
 	}
 	// The outage is one notice; the shop's firing alerts keep theirs.
 	var outage []string
-	titles := noticeTitles(t, body)
+	var titles []string
+	alertsNotices := 0
+	for _, ti := range noticeTitles(t, body) {
+		if ti == "Source unavailable" { // the Alerts tab's own notice, one per failed source
+			alertsNotices++
+			continue
+		}
+		titles = append(titles, ti)
+	}
+	if alertsNotices != 1 {
+		t.Errorf("%d Alerts tab notices, want 1 (Prometheus is down, Alertmanager is not configured)", alertsNotices)
+	}
 	if len(titles) != 2 {
 		t.Errorf("notices = %q, want the metrics and firing-alerts notices", titles)
 	}

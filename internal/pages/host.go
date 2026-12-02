@@ -46,6 +46,8 @@ type DiskSummary struct {
 type AlertRow struct {
 	Name, Severity, Stack, Summary string
 	StartsAt                       time.Time
+	// Why is "silenced" or "inhibited" for a suppressed alert, else "".
+	Why string
 }
 
 // StackRow is one line of the stack table. CPU (cores) and Mem (bytes) are
@@ -57,6 +59,9 @@ type StackRow struct {
 	Exposures    []string
 	Routes       int
 	CPU, Mem     readings.Series
+	// LastChange is the time of the stack's newest recorded change; zero
+	// shows a dash.
+	LastChange time.Time
 }
 
 // Notice is a message above the page's content.
@@ -182,7 +187,7 @@ func firing(s inventory.Snapshot) []AlertRow {
 func firingOf(stack string, as []inventory.Alert) []AlertRow {
 	var out []AlertRow
 	for _, a := range as {
-		if a.State != "active" || len(a.SilencedBy) > 0 || len(a.InhibitedBy) > 0 {
+		if !a.Firing() {
 			continue
 		}
 		out = append(out, AlertRow{Name: a.Name, Severity: a.Severity, Stack: stack, Summary: a.Annotations["summary"], StartsAt: a.StartsAt})

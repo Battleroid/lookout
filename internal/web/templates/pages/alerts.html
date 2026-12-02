@@ -1,0 +1,7 @@
+{{define "content"}}<header class="pb-pagehead">
+  <h1 class="pb-pagehead__title">Alerts</h1>
+</header>
+{{template "sources.notice" .Data.Down}}
+<div class="pb-stack">
+{{template "alerts.body" (dict "V" .Data.AlertsView "Host" true)}}</div>
+{{end}}

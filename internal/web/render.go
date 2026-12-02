@@ -39,14 +39,30 @@ type pageData struct {
 	CSRF string
 	Site string
 	Auth bool
+	// Full says the page is an AppShell page for a full principal: signed
+	// in, with no password change or two-factor setup still owed. Only then
+	// does it show the firing count and the command palette; the gate would
+	// refuse a gated session's /api/search anyway.
+	Full bool
+	// Nav is the navigation's live numbers; the zero Nav unless Full.
+	Nav Nav
 }
+
+// Nav is what the main navigation shows besides its links. Firing is the
+// number of firing alerts; the Alerts item shows it when above zero.
+type Nav struct{ Firing int }
 
 // Renderer executes page templates.
 type Renderer struct {
 	pages  map[string]*template.Template
 	assets *Assets
 	log    *slog.Logger
+	nav    func() Nav
 }
+
+// SetNav sets the function Page calls for the navigation's numbers, only for
+// AppShell pages with a principal. Call it once, before serving.
+func (rd *Renderer) SetNav(f func() Nav) { rd.nav = f }
 
 // NewRenderer parses every template. templates/_layout holds the document and
 // its frame; every other templates/<feature>/<page>.html is a page, named
@@ -100,6 +116,10 @@ func (rd *Renderer) Page(w http.ResponseWriter, r *http.Request, status int, pag
 		CSRF: csrfTokenFrom(r.Context()),
 		Site: "Lookout",
 		Auth: strings.HasPrefix(page, "auth/") || strings.HasPrefix(page, "core/"),
+	}
+	d.Full = d.P != nil && !d.Auth && !d.P.MustEnrollMFA && !d.P.MustChangePassword
+	if rd.nav != nil && d.Full {
+		d.Nav = rd.nav()
 	}
 	if err := t.ExecuteTemplate(&buf, "base", d); err != nil {
 		rd.log.Error("render failed", "page", page, "err", err)

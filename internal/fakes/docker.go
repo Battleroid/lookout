@@ -30,6 +30,10 @@ func writeJSONStatus(rw http.ResponseWriter, code int, v any) {
 // dockerHandler enforces the read-only protocol: GET only, /v1.47 paths only.
 func (w *World) dockerHandler() http.Handler {
 	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == dockerSwitchPath {
+			w.serveDockerSwitch(rw, r)
+			return
+		}
 		// HEAD answers like GET without a body (net/http drops it); the
 		// client never sends it, but the real API accepts it.
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -67,6 +71,106 @@ func (w *World) dockerHandler() http.Handler {
 	})
 }
 
+// dockerSwitchPath is the fake's test-only switch for changing the Docker
+// world: POST {"op": ..., "name": <container>} where op is restart, recreate,
+// stop, start, oom, oom_restart or image. Each op also emits the daemon's
+// events. It is served on the Docker socket and on the Prometheus fake's TCP
+// port, which the e2e suite can reach. No real Docker has this path and
+// Lookout never calls it.
+const dockerSwitchPath = "/-/fake/docker"
+
+func (w *World) serveDockerSwitch(rw http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		rw.Header().Set("Allow", http.MethodPost)
+		rw.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct{ Op, Name string }
+	if err := json.NewDecoder(http.MaxBytesReader(rw, r.Body, 1<<10)).Decode(&req); err != nil || !w.Mutate(req.Op, req.Name) {
+		rw.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	rw.WriteHeader(http.StatusNoContent)
+}
+
+// Mutate applies a dockerSwitchPath op to the named container and emits its
+// events. It reports false, changing nothing, for an unknown op or name.
+//
+// Each op is a transition a real daemon makes (moby daemon/monitor.go,
+// daemon/start.go, daemon/container/state.go):
+//   - restart: RestartCount goes up as a restart-policy restart makes it
+//     (the only kind that bumps it; a manual docker restart does not), but
+//     the events are a manual docker restart's (kill, die, stop, start,
+//     restart). Lookout reads no meaning into those actions; any of them
+//     only schedules a rebuild.
+//   - recreate, image: a new container with a new ID and RestartCount 0;
+//     a container's image is fixed at create, so a new image is a recreate.
+//   - oom: an OOM kill with no restart policy; the container stays exited
+//     with State.OOMKilled set.
+//   - oom_restart: an OOM kill under a restart policy; the daemon restarts
+//     the container, and setRunning clears State.OOMKilled before any
+//     inspect can see it. Only the oom event tells.
+func (w *World) Mutate(op, name string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	c := w.find(name)
+	if c == nil {
+		return false
+	}
+	if c.baseImage == "" {
+		c.baseImage, c.baseHealth = c.image, c.health
+	}
+	start := func() {
+		c.state, c.oomKilled, c.health = "running", false, c.baseHealth
+		w.emit("start", c)
+	}
+	// recreate removes the container and creates its successor, changed by
+	// f, under a new ID.
+	recreate := func(f func()) {
+		w.emit("destroy", c)
+		f()
+		c.gen++
+		c.restarts = 0
+		w.emit("create", c)
+		start()
+	}
+	switch op {
+	case "restart":
+		c.restarts++
+		w.emit("kill", c)
+		w.emit("die", c)
+		w.emit("stop", c)
+		start()
+		w.emit("restart", c)
+	case "recreate":
+		recreate(func() {})
+	case "stop":
+		c.state, c.health = "exited", ""
+		w.emit("kill", c)
+		w.emit("die", c)
+		w.emit("stop", c)
+	case "start":
+		start()
+	case "oom":
+		c.state, c.health, c.oomKilled = "exited", "", true
+		w.emit("oom", c)
+		w.emit("die", c)
+	case "oom_restart":
+		c.restarts++
+		w.emit("oom", c)
+		w.emit("die", c)
+		start()
+	case "image":
+		recreate(func() {
+			c.imageN++
+			c.image = c.baseImage + "-" + strconv.Itoa(c.imageN+1)
+		})
+	default:
+		return false
+	}
+	return true
+}
+
 func (w *World) listContainers(rw http.ResponseWriter) {
 	w.mu.Lock()
 	out := make([]map[string]any, 0, len(w.containers))
@@ -98,7 +202,7 @@ func (w *World) inspect(rw http.ResponseWriter, r *http.Request, id string) {
 		http.NotFound(rw, r)
 		return
 	}
-	state := map[string]any{"Status": c.state, "Running": c.running(), "ExitCode": c.exitCode(), "StartedAt": created.Add(time.Hour).Format(time.RFC3339Nano)}
+	state := map[string]any{"Status": c.state, "Running": c.running(), "ExitCode": c.exitCode(), "OOMKilled": c.oomKilled, "StartedAt": created.Add(time.Hour).Format(time.RFC3339Nano)}
 	if c.health != "" {
 		streak := 0
 		if c.health == "unhealthy" {

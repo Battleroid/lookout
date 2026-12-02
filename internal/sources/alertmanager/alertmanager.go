@@ -3,6 +3,7 @@ package alertmanager
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -38,6 +39,22 @@ type Matcher struct {
 	Value   string `json:"value"`
 	IsRegex bool   `json:"isRegex"`
 	IsEqual bool   `json:"isEqual"`
+}
+
+// UnmarshalJSON reads a matcher. Alertmanager before 0.22 omits isEqual, and
+// the API treats a missing field as true, so it defaults to true.
+func (m *Matcher) UnmarshalJSON(b []byte) error {
+	var raw struct {
+		Name    string `json:"name"`
+		Value   string `json:"value"`
+		IsRegex bool   `json:"isRegex"`
+		IsEqual *bool  `json:"isEqual"`
+	}
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return err
+	}
+	*m = Matcher{Name: raw.Name, Value: raw.Value, IsRegex: raw.IsRegex, IsEqual: raw.IsEqual == nil || *raw.IsEqual}
+	return nil
 }
 
 // Silence is one silence.

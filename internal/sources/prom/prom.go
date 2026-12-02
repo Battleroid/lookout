@@ -198,6 +198,47 @@ func (c *Client) Targets(ctx context.Context) ([]Target, error) {
 	return out, nil
 }
 
+// Rule is one alerting or recording rule. Labels are operator config from the
+// rule file and are returned as they are.
+type Rule struct {
+	Group, Name, Type string // Type: "alerting" | "recording"
+	Expr              string
+	Labels            map[string]string
+	State             string // alerting rules: "inactive" | "pending" | "firing"
+	Health            string // "ok" | "err" | "unknown"
+}
+
+// Rules lists every rule group's rules, flattened, recording rules included.
+func (c *Client) Rules(ctx context.Context) ([]Rule, error) {
+	// Warnings are not surfaced for rules.
+	data, _, err := httpx.GetEnvelope[struct {
+		Groups []struct {
+			Name  string `json:"name"`
+			Rules []struct {
+				Type   string            `json:"type"`
+				Name   string            `json:"name"`
+				Query  string            `json:"query"`
+				Labels map[string]string `json:"labels"`
+				State  string            `json:"state"`
+				Health string            `json:"health"`
+			} `json:"rules"`
+		} `json:"groups"`
+	}](ctx, c.hc, source, c.base+"/api/v1/rules")
+	if err != nil {
+		return nil, err
+	}
+	var out []Rule
+	for _, g := range data.Groups {
+		for _, r := range g.Rules {
+			out = append(out, Rule{
+				Group: g.Name, Name: r.Name, Type: r.Type, Expr: r.Query,
+				Labels: r.Labels, State: r.State, Health: r.Health,
+			})
+		}
+	}
+	return out, nil
+}
+
 // hostPort returns only the host[:port] of a scrape URL, or "" if unparseable.
 func hostPort(raw string) string {
 	u, err := url.Parse(raw)

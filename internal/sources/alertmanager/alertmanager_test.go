@@ -2,6 +2,7 @@ package alertmanager
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -85,5 +86,16 @@ func TestAlertStates(t *testing.T) {
 		as[2].State != "suppressed" || len(as[2].SilencedBy) != 0 || len(as[2].InhibitedBy) != 1 || as[2].InhibitedBy[0] != "a1" ||
 		as[3].State != "unprocessed" {
 		t.Fatalf("%+v", as)
+	}
+}
+
+func TestMatcherIsEqualDefaultsTrue(t *testing.T) {
+	var ms []Matcher
+	in := `[{"name":"a","value":"1"},{"name":"b","value":"2","isEqual":false},{"name":"c","value":"3","isRegex":true,"isEqual":true}]`
+	if err := json.Unmarshal([]byte(in), &ms); err != nil {
+		t.Fatal(err)
+	}
+	if !ms[0].IsEqual || ms[1].IsEqual || !ms[2].IsEqual || !ms[2].IsRegex {
+		t.Errorf("matchers = %+v", ms)
 	}
 }
