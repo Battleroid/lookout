@@ -76,6 +76,7 @@ Releases are automatic.
 - [Deploying](docs/deploy.md)
 - [Configuration](docs/configuration.md)
 - [Stack manifests](docs/manifest.md)
+- [Ansible integration](docs/ansible-integration.md)
 - [Patchbay kit docs](docs/dev/patchbay), vendored
 
 ## License
