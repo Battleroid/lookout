@@ -728,3 +728,30 @@ func TestOnBuildAfterPublish(t *testing.T) {
 		t.Fatal("OnBuild got a shared copy")
 	}
 }
+
+// ObserveBuild gets each published build's duration and whether every source
+// answered; a cancelled build reports nothing.
+func TestObserveBuild(t *testing.T) {
+	r := newRig(t)
+	d := r.deps()
+	type obs struct {
+		d  time.Duration
+		ok bool
+	}
+	var got []obs
+	d.ObserveBuild = func(dur time.Duration, ok bool) { got = append(got, obs{dur, ok}) }
+	i := New(d)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	i.BuildOnce(ctx)
+	if len(got) != 0 {
+		t.Fatalf("cancelled build reported %v", got)
+	}
+	i.BuildOnce(context.Background())
+	if len(got) != 1 || !got[0].ok || got[0].d < 0 {
+		t.Fatalf("working build reported %v", got)
+	}
+	if names := SourceNames(); len(names) != 6 || names[0] != NameDocker {
+		t.Fatalf("SourceNames = %v", names)
+	}
+}

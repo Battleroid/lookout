@@ -48,7 +48,7 @@ func checkSources(ctx context.Context, args []string, stdout, stderr io.Writer, 
 		return err
 	}
 	log := slog.New(slog.NewJSONHandler(stderr, &slog.HandlerOptions{Level: slog.LevelError}))
-	src, err := app.NewSources(cfg, log, nil)
+	src, err := app.NewSources(cfg, log, nil, nil)
 	if err != nil {
 		return err
 	}

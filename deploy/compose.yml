@@ -75,12 +75,18 @@ services:
     #   LOOKOUT_SECRET_KEY=            (required; e.g. output of: head -c 48 /dev/urandom | base64)
     #   LOOKOUT_OIDC_CLIENT_SECRET=    (only with SSO)
     #   LOOKOUT_SMTP_PASSWORD=         (only with mail)
+    #   LOOKOUT_METRICS_TOKEN=         (optional bearer token for /metrics; see docs/configuration.md)
     env_file: lookout.env
     environment:
       LOOKOUT_BASE_URL: https://lookout.internal.example.com
       # LOOKOUT_TRUSTED_PROXIES: 172.18.0.0/16   # your reverse proxy's network
       # LOOKOUT_OIDC_ISSUER: https://gitea.example.com   # your Gitea; also CLIENT_ID, ADMIN_SUBS, ALLOWED_USERS
       # LOOKOUT_SMTP_HOST: smtp.example.com   # also SMTP_FROM, SMTP_USERNAME
+      # To let a Prometheus on a private network scrape /metrics, listen on all
+      # interfaces. That includes every network this container joins (also
+      # `proxy`), so set LOOKOUT_METRICS_TOKEN too, and never add a `ports:`
+      # entry for 8081.
+      # LOOKOUT_INTERNAL_LISTEN: 0.0.0.0:8081
 
       # Data sources. Each is optional; remove the ones you do not run. Docker
       # is the exception: unset, LOOKOUT_DOCKER_HOST falls back to

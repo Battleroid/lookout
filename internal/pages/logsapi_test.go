@@ -231,7 +231,15 @@ type logsEnv struct {
 	loki     *fakeLoki
 	clk      *fakeClock
 	shutdown context.CancelFunc // ends open tails, as App.StopStreams does
+	obs      *logsObs
 }
+
+// logsObs counts what the pages report to a LogsObserver.
+type logsObs struct{ opened, closed, busy atomic.Int32 }
+
+func (o *logsObs) TailOpened() { o.opened.Add(1) }
+func (o *logsObs) TailClosed() { o.closed.Add(1) }
+func (o *logsObs) LogsBusy()   { o.busy.Add(1) }
 
 // newLogsEnv builds the pages over a fake Loki and clock, with test timing:
 // poll 2s, ping 1h and life 1h unless the test sets its own.
@@ -250,7 +258,7 @@ func newLogsEnv(t *testing.T, enabled bool, links *grafana.Links) *logsEnv {
 	rt := web.NewRouter(log, "", false, web.RouterOptions{CSRF: web.NewCSRF([]byte(strings.Repeat("k", 32)))})
 	rt.SetErrorPages(errs)
 	rt.SetAuthenticator(sessionAuthn{})
-	e := &logsEnv{loki: &fakeLoki{}, clk: newFakeClock()}
+	e := &logsEnv{loki: &fakeLoki{}, clk: newFakeClock(), obs: &logsObs{}}
 	var svc *logs.Service
 	if enabled {
 		svc = logs.New(e.loki, e.clk.Now)
@@ -258,7 +266,7 @@ func newLogsEnv(t *testing.T, enabled bool, links *grafana.Links) *logsEnv {
 	shutdown, stop := context.WithCancel(context.Background())
 	t.Cleanup(stop)
 	e.shutdown = stop
-	e.p = pages.New(pages.Deps{Render: rd, Errors: errs, Inv: snapInv{logsSnap()}, Grafana: links, Logs: svc, Shutdown: shutdown})
+	e.p = pages.New(pages.Deps{Render: rd, Errors: errs, Inv: snapInv{logsSnap()}, Grafana: links, Logs: svc, Shutdown: shutdown, LogsObs: e.obs})
 	e.p.SetTailTiming(2*time.Second, time.Hour, time.Hour, e.clk.Now, e.clk.After)
 	e.p.Register(rt)
 	e.h = rt
@@ -446,6 +454,9 @@ func TestLogsFetchBusy(t *testing.T) {
 	}
 	if n := e.loki.fetches.Load(); n != 4 {
 		t.Errorf("%d fetches reached Loki, want 4", n)
+	}
+	if n := e.obs.busy.Load(); n != 1 {
+		t.Errorf("%d busy refusals reported, want 1", n)
 	}
 	close(e.loki.gate)
 	wg.Wait()
@@ -944,6 +955,9 @@ func TestTailDisconnect(t *testing.T) {
 	tl.close()
 	// The handler returns (releasing its slot) without the clock moving.
 	waitActive(t, e.p, 0)
+	if o, c := e.obs.opened.Load(), e.obs.closed.Load(); o != 1 || c != 1 {
+		t.Errorf("tail reported opened %d closed %d, want 1 and 1", o, c)
+	}
 	for range 3 {
 		e.clk.Advance(2 * time.Second)
 	}

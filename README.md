@@ -4,7 +4,18 @@ Lookout is read-only observability for the Docker Compose stacks on one host. Te
 
 ## Status
 
-Milestone 7 of 8: alerts, change history and search. Each stack's page has an Alerts tab (firing and silenced alerts, the silences and Prometheus rules that concern the stack) and a History tab (containers created, recreated, restarted or killed, image and health changes, routes and volumes), and the `/alerts` and `/changes` pages show them for the whole host. A command palette (Ctrl+K, or ⌘K) jumps to any page, stack, container, hostname, image, network or dataset. These join the Diagrams tab from milestone 6, the Logs and Metrics tabs and Grafana links from milestone 5, the host overview, stack and container pages from milestone 4 and the accounts and sign-in from milestone 2. Design notes and milestone plans are kept privately by the maintainer.
+v1: every milestone of the design is implemented.
+
+- Host overview, stack pages and container pages, discovered from Docker, with optional per-stack manifests and routes read from a generated Caddyfile.
+- Logs (Loki, with a live tail) and Metrics (Prometheus) tabs, and links out to Grafana.
+- Alerts: firing and silenced alerts, silences and Prometheus rules, per stack and for the whole host.
+- Change history: containers created, recreated, restarted or killed, image and health changes, routes and volumes, kept for 180 days.
+- Diagrams of traffic, logging and storage for each stack.
+- A command palette (Ctrl+K, or ⌘K) that jumps to any page, stack, container, hostname, image, network or dataset.
+- Accounts and sign-in: passwords, TOTP, passkeys and SSO, with admin and reader roles.
+- Prometheus metrics of its own on the internal listener, and `lookout check-sources` to see which data sources work.
+
+Design notes and milestone plans are kept privately by the maintainer.
 
 ## Quick start
 
@@ -73,9 +84,10 @@ Releases are automatic.
 
 ## Documentation
 
-- [Deploying](docs/deploy.md)
+- [Deploying](docs/deploy.md), with troubleshooting and operations
 - [Configuration](docs/configuration.md)
 - [Stack manifests](docs/manifest.md)
+- [Ansible integration](docs/ansible-integration.md)
 - [Patchbay kit docs](docs/dev/patchbay), vendored
 
 ## License

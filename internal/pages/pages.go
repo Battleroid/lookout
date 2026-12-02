@@ -43,7 +43,22 @@ type Deps struct {
 	// Shutdown is done when the server starts shutting down; open log tails
 	// then end. nil: they end only with their request.
 	Shutdown context.Context
+	// Logs's activity is reported to LogsObs (internal/metrics); nil: not.
+	LogsObs LogsObserver
 }
+
+// LogsObserver is told about the live log tails and refused log fetches.
+type LogsObserver interface {
+	TailOpened()
+	TailClosed()
+	LogsBusy() // a fetch was refused as busy
+}
+
+type noLogsObserver struct{}
+
+func (noLogsObserver) TailOpened() {}
+func (noLogsObserver) TailClosed() {}
+func (noLogsObserver) LogsBusy()   {}
 
 // Pages serves the pages.
 type Pages struct {
@@ -63,6 +78,9 @@ type Pages struct {
 
 // New builds the pages.
 func New(d Deps) *Pages {
+	if d.LogsObs == nil {
+		d.LogsObs = noLogsObserver{}
+	}
 	return &Pages{d: d, tail: defaultTailOptions(), tails: newTailLimiter(), fetches: make(chan struct{}, maxFetches),
 		rates: d.Logs.ContainerRates, alerts: newAlertFetcher(d.Silences, d.Rules, time.Now), now: time.Now}
 }

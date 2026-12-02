@@ -116,3 +116,6 @@ is a JSON Schema (draft 2020-12) for the same rules. The Go validation is the
 authority; a test keeps the two in agreement (same fields, enums and patterns).
 Two checks are Go-only: the stack name must equal the file name, and `upstream`
 and `target` port ranges are checked numerically.
+
+To render manifests from an Ansible role's stack definitions, see
+[ansible-integration.md](ansible-integration.md#2-a-manifest-per-stack).

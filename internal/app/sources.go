@@ -36,10 +36,12 @@ type Sources struct {
 
 // NewSources builds the clients and pollers cfg configures. onBuild, if not
 // nil, gets each inventory build (inventory.Deps.OnBuild); it must not block.
-func NewSources(cfg config.Config, log *slog.Logger, onBuild func(inventory.Snapshot)) (*Sources, error) {
+// observe, if not nil, gets each build's duration and outcome
+// (inventory.Deps.ObserveBuild).
+func NewSources(cfg config.Config, log *slog.Logger, onBuild func(inventory.Snapshot), observe func(time.Duration, bool)) (*Sources, error) {
 	sc := cfg.Sources
 	s := &Sources{}
-	d := inventory.Deps{Log: log, ZFSPrefix: sc.ZFSMetricsPrefix, OnBuild: onBuild}
+	d := inventory.Deps{Log: log, ZFSPrefix: sc.ZFSMetricsPrefix, OnBuild: onBuild, ObserveBuild: observe}
 	if sc.DockerHost != "" {
 		c, err := docker.New(sc.DockerHost, log)
 		if err != nil {

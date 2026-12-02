@@ -50,8 +50,9 @@ func recoverPanic(log *slog.Logger, next http.Handler) http.Handler {
 
 // requestLog logs one line per request: method, matched route pattern, status
 // and duration. The path and query are never logged, since a URL may carry a
-// token.
-func requestLog(log *slog.Logger, next http.Handler) http.Handler {
+// token. observe, if not nil, also gets the route pattern, method, status and
+// duration; the catch-all "/" (the not-found page) counts as route "other".
+func requestLog(log *slog.Logger, observe func(route, method string, status int, d time.Duration), next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		sw := &statusWriter{ResponseWriter: w}
@@ -62,6 +63,13 @@ func requestLog(log *slog.Logger, next http.Handler) http.Handler {
 		pattern := r.Pattern // set by the mux on this request
 		if pattern == "" {
 			pattern = "unmatched"
+		}
+		if observe != nil {
+			route := pattern
+			if route == "unmatched" || route == "/" {
+				route = "other"
+			}
+			observe(route, r.Method, sw.status, time.Since(start))
 		}
 		log.LogAttrs(r.Context(), levelFor(sw.status), "request",
 			slog.String("request_id", RequestID(r.Context())),
