@@ -875,3 +875,38 @@ func TestApplyStackEventsExempt(t *testing.T) {
 		t.Fatalf("%d suppressed", n)
 	}
 }
+
+type obsRec struct {
+	kinds      map[string]int
+	suppressed int
+	errs       int
+}
+
+func (o *obsRec) HistoryEvents(kind string, n int) { o.kinds[kind] += n }
+func (o *obsRec) HistorySuppressed(n int)          { o.suppressed += n }
+func (o *obsRec) HistoryApplyError()               { o.errs++ }
+
+// The observer hears each written kind, the dropped count and a failed apply,
+// and nothing for a baseline or a skipped build.
+func TestObserver(t *testing.T) {
+	s, d, clk := newStore(t)
+	o := &obsRec{kinds: map[string]int{}}
+	s.SetObserver(o)
+	apply(t, s, snap(stk("shop", ctr("web", "c1", 0))))
+	if len(o.kinds) != 0 {
+		t.Fatalf("baseline reported %v", o.kinds)
+	}
+	clk.Advance(time.Minute)
+	cs := []inventory.Container{ctr("web", "c1", 0)}
+	for i := range 80 {
+		cs = append(cs, ctr(fmt.Sprintf("w%02d", i), fmt.Sprintf("n%02d", i), 0))
+	}
+	apply(t, s, snap(stk("shop", cs...)))
+	if o.kinds[string(history.ContainerCreated)] != 50 || o.kinds[string(history.Suppressed)] != 1 || o.suppressed != 30 {
+		t.Fatalf("reported %v, suppressed %d", o.kinds, o.suppressed)
+	}
+	_ = d.Close()
+	if _, err := s.Apply(context.Background(), snap(stk("shop"))); err == nil || o.errs != 1 {
+		t.Fatalf("closed database: %v, %d errors reported", err, o.errs)
+	}
+}

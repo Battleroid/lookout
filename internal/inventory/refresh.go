@@ -86,6 +86,10 @@ type Deps struct {
 	// Snapshot returns it. It runs on the refresh goroutine, so it must
 	// return at once (hand the snapshot off; never do I/O in it).
 	OnBuild func(Snapshot)
+	// ObserveBuild, if set, gets the duration of each published build and
+	// whether every enabled source answered (false: at least one is down).
+	// It runs on the refresh goroutine, so it must return at once.
+	ObserveBuild func(d time.Duration, ok bool)
 }
 
 // Fixed source error reasons. Raw error text never reaches status or logs.
@@ -113,6 +117,9 @@ const (
 )
 
 var sourceNames = [nSources]string{NameDocker, NamePrometheus, NameDatasets, NameAlertmanager, NameManifests, NameCaddyfile}
+
+// SourceNames lists the fixed names a SourceStatus can carry.
+func SourceNames() []string { return slices.Clone(sourceNames[:]) }
 
 // Inventory is the live, joined model. Run keeps it fresh; Snapshot reads it.
 type Inventory struct {
@@ -361,6 +368,7 @@ func (i *Inventory) refresh(parent context.Context) {
 	i.buildMu.Lock()
 	defer i.buildMu.Unlock()
 	now := i.d.Clock()
+	began := time.Now() // wall time of the build itself, not the injected clock
 	var (
 		wg           sync.WaitGroup
 		reasons      [nSources]string
@@ -442,6 +450,9 @@ func (i *Inventory) refresh(parent context.Context) {
 		i.in.routes, i.in.caddyStats, reasons[iCaddy] = i.d.Caddy.Snapshot()
 	}
 	i.publish(build(i.in, now), reasons, notInspected)
+	if i.d.ObserveBuild != nil {
+		i.d.ObserveBuild(time.Since(began), !slices.ContainsFunc(reasons[:], func(r string) bool { return r != "" }))
+	}
 	if i.d.OnBuild != nil {
 		i.d.OnBuild(i.Snapshot())
 	}

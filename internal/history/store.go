@@ -87,13 +87,32 @@ type ListQuery struct {
 	Limit  int // clamped to 1..100; 0 means 100
 }
 
+// Observer is told what Apply wrote. internal/metrics satisfies it; it is
+// declared here so history does not import it. Calls come after a successful
+// commit, from the goroutine that called Apply.
+type Observer interface {
+	HistoryEvents(kind string, n int) // n events of kind written
+	HistorySuppressed(n int)          // n events dropped by the caps
+	HistoryApplyError()               // Apply failed (not for a cancelled context)
+}
+
+// tally counts one Apply's writes by kind, to report after the commit.
+type tally struct {
+	kinds   map[Kind]int
+	dropped int
+}
+
 // Store keeps stack fingerprints and the changes found between builds.
 type Store struct {
 	d      *db.DB
 	now    func() time.Time
 	log    *slog.Logger
 	paused atomic.Bool // the last gated build was skipped for uninspected containers
+	obs    Observer    // nil: nothing is reported
 }
+
+// SetObserver sets the Observer. Call it before the store is used.
+func (s *Store) SetObserver(o Observer) { s.obs = o }
 
 // NewStore returns a Store on d that timestamps changes with now (nil:
 // time.Now) and logs to log (nil: slog.Default()).
@@ -179,8 +198,10 @@ func (s *Store) Apply(ctx context.Context, snap inventory.Snapshot) (int, error)
 	}
 	at := db.Millis(s.now())
 	written := 0
+	var tl tally
 	err := s.d.Tx(ctx, func(tx *sql.Tx) error {
 		written = 0
+		tl = tally{kinds: map[Kind]int{}}
 		stored, err := storedFingerprints(ctx, tx)
 		if err != nil {
 			return err
@@ -222,7 +243,7 @@ func (s *Store) Apply(ctx context.Context, snap inventory.Snapshot) (int, error)
 				src.apply(next, old)
 			}
 			if !baseline {
-				n, err := writeEvents(ctx, tx, name, at, Diff(name, old, next))
+				n, err := writeEvents(ctx, tx, name, at, Diff(name, old, next), &tl)
 				if err != nil {
 					return err
 				}
@@ -240,7 +261,20 @@ func (s *Store) Apply(ctx context.Context, snap inventory.Snapshot) (int, error)
 		return nil
 	})
 	if err != nil {
+		if s.obs != nil && ctx.Err() == nil {
+			s.obs.HistoryApplyError()
+		}
 		return 0, err
+	}
+	if s.obs != nil {
+		for _, k := range Kinds() {
+			if n := tl.kinds[k]; n > 0 {
+				s.obs.HistoryEvents(string(k), n)
+			}
+		}
+		if tl.dropped > 0 {
+			s.obs.HistorySuppressed(tl.dropped)
+		}
 	}
 	return written, nil
 }
@@ -318,8 +352,8 @@ func capExempt(k Kind) bool { return k == StackAppeared || k == StackDisappeared
 // not counting Suppressed or stack appeared/disappeared events. What is
 // dropped is counted in the stack's Suppressed event for the hour: a new one,
 // or the one already in the window, whose count grows. It returns the rows
-// inserted.
-func writeEvents(ctx context.Context, tx *sql.Tx, stack string, at int64, evs []Event) (int, error) {
+// inserted, and adds them to tl.
+func writeEvents(ctx context.Context, tx *sql.Tx, stack string, at int64, evs []Event, tl *tally) (int, error) {
 	capped := 0
 	for _, e := range evs {
 		if !capExempt(e.Kind) {
@@ -342,6 +376,7 @@ func writeEvents(ctx context.Context, tx *sql.Tx, stack string, at int64, evs []
 		if err != nil {
 			return fmt.Errorf("history: write change: %w", err)
 		}
+		tl.kinds[k]++
 		return nil
 	}
 	written, used, dropped := 0, 0, 0
@@ -358,6 +393,7 @@ func writeEvents(ctx context.Context, tx *sql.Tx, stack string, at int64, evs []
 		}
 		written++
 	}
+	tl.dropped += dropped
 	if dropped == 0 {
 		return written, nil
 	}

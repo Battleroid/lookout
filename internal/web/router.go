@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
+	"time"
 
 	"github.com/Battleroid/lookout/internal/clientip"
 )
@@ -56,6 +57,11 @@ type Router struct {
 type RouterOptions struct {
 	Trusted []netip.Prefix // proxies whose X-Forwarded-For is believed
 	CSRF    *CSRF          // checks session-bound requests; nil refuses them
+	// Observe, if set, gets every request once it is answered: the matched
+	// route pattern ("other" when none, or the catch-all), the method, the
+	// status and the duration. The route comes from the registered patterns,
+	// never from the URL.
+	Observe func(route, method string, status int, d time.Duration)
 }
 
 // NewRouter creates a router that sends csp on every response, and
@@ -73,7 +79,7 @@ func NewRouter(log *slog.Logger, csp string, hsts bool, opts RouterOptions) *Rou
 	h := cop.Handler(rt.mux)
 	h = staticGuard(h)
 	h = recoverPanic(log, h)
-	h = requestLog(log, h)
+	h = requestLog(log, opts.Observe, h)
 	h = requestID(h)
 	h = clientip.Resolver{Trusted: opts.Trusted}.Middleware(h)
 	rt.handler = securityHeaders(csp, hsts, h)

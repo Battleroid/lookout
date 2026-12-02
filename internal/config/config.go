@@ -27,6 +27,9 @@ type Config struct {
 	OIDC           OIDC           // LOOKOUT_OIDC_*
 	SMTP           SMTP           // LOOKOUT_SMTP_*
 	Sources        Sources        // LOOKOUT_DOCKER_HOST, LOOKOUT_*_URL and friends
+	// MetricsToken, when set, is the bearer token /metrics requires on the
+	// internal listener: LOOKOUT_METRICS_TOKEN / _FILE. Empty leaves it open.
+	MetricsToken string
 }
 
 // OIDC configures single sign-on; it is enabled iff Issuer is set.
@@ -103,6 +106,7 @@ func Load(getenv func(string) string) (Config, error) {
 	c.OIDC = l.oidc()
 	c.SMTP = l.smtp()
 	c.Sources = l.sources()
+	c.MetricsToken, _ = l.secret("METRICS_TOKEN")
 	errs = append(errs, l.errs...)
 
 	if err := errors.Join(errs...); err != nil {

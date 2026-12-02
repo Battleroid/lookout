@@ -198,6 +198,7 @@ func (p *Pages) logsFetch(w http.ResponseWriter, r *http.Request) {
 	case p.fetches <- struct{}{}:
 		defer func() { <-p.fetches }()
 	default:
+		p.d.LogsObs.LogsBusy()
 		web.APIError(w, http.StatusTooManyRequests, "busy", msgLogsBusy)
 		return
 	}
@@ -257,6 +258,8 @@ func (p *Pages) logsTail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer p.tails.release(key, user)
+	p.d.LogsObs.TailOpened()
+	defer p.d.LogsObs.TailClosed()
 
 	o := p.tail
 	start := o.now()

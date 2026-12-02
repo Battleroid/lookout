@@ -21,8 +21,10 @@ import (
 	"github.com/Battleroid/lookout/internal/inventory"
 	"github.com/Battleroid/lookout/internal/invites"
 	"github.com/Battleroid/lookout/internal/mail"
+	"github.com/Battleroid/lookout/internal/metrics"
 	"github.com/Battleroid/lookout/internal/pages"
 	"github.com/Battleroid/lookout/internal/settings"
+	"github.com/Battleroid/lookout/internal/version"
 	"github.com/Battleroid/lookout/internal/web"
 )
 
@@ -96,8 +98,13 @@ func New(cfg config.Config, log *slog.Logger, opts ...Option) (a *App, err error
 		}
 	}()
 	errs := &web.ErrorPages{R: rd}
+	kinds := make([]string, 0, len(history.Kinds()))
+	for _, k := range history.Kinds() {
+		kinds = append(kinds, string(k))
+	}
+	m := metrics.New(metrics.BuildInfo{Version: version.Version, Commit: version.Short()}, inventory.SourceNames(), kinds)
 	rt := web.NewRouter(log, web.NewCSP(cfg.Origin()), strings.HasPrefix(cfg.Origin(), "https://"),
-		web.RouterOptions{Trusted: cfg.TrustedProxies, CSRF: web.NewCSRF(cfg.SecretKey)})
+		web.RouterOptions{Trusted: cfg.TrustedProxies, CSRF: web.NewCSRF(cfg.SecretKey), Observe: m.ObserveHTTP})
 	rt.SetErrorPages(errs)
 	var q *mail.Queue
 	sender := o.mail
@@ -126,9 +133,13 @@ func New(cfg config.Config, log *slog.Logger, opts ...Option) (a *App, err error
 	// Change history: each inventory build is offered to the runner, which
 	// diffs and stores it off the refresh goroutine.
 	changes := history.NewStore(d, clock, log)
+	changes.SetObserver(m)
 	hist := history.NewRunner(changes, log)
 	// Building the sources makes no network calls; Run starts them.
-	src, err := NewSources(cfg, log, hist.Offer)
+	src, err := NewSources(cfg, log, func(snap inventory.Snapshot) {
+		hist.Offer(snap)
+		observeSnapshot(m, snap)
+	}, m.ObserveBuild)
 	if err != nil {
 		return nil, err
 	}
@@ -137,7 +148,7 @@ func New(cfg config.Config, log *slog.Logger, opts ...Option) (a *App, err error
 		return nil, fmt.Errorf("LOOKOUT_GRAFANA_URL: %w", err)
 	}
 	streams, stopStreams := context.WithCancel(context.Background())
-	pd := pages.Deps{Render: rd, Errors: errs, Inv: src.Inv, Readings: src.Readings, Grafana: links, Logs: src.Logs, History: changes, Shutdown: streams}
+	pd := pages.Deps{Render: rd, Errors: errs, Inv: src.Inv, Readings: src.Readings, Grafana: links, Logs: src.Logs, History: changes, Shutdown: streams, LogsObs: m}
 	// A nil source stays a nil interface: a typed nil pointer would look configured.
 	if src.AM != nil {
 		pd.Silences = src.AM
@@ -155,6 +166,7 @@ func New(cfg config.Config, log *slog.Logger, opts ...Option) (a *App, err error
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("ok\n"))
 	})
+	mux.Handle("GET /metrics", m.Handler(cfg.MetricsToken))
 	return &App{router: rt, internal: mux, db: d, accounts: acc, invites: inv, queue: q, sources: src, history: hist, changes: changes, streams: streams, stopStreams: stopStreams}, nil
 }
 
@@ -212,8 +224,29 @@ func (a *App) Inventory() *inventory.Inventory { return a.sources.Inv }
 // Handler is the app router.
 func (a *App) Handler() http.Handler { return a.router }
 
-// InternalHandler serves GET /healthz only.
+// InternalHandler serves GET /healthz, and GET /metrics (behind the bearer
+// token, if one is set). Neither is ever on the app router.
 func (a *App) InternalHandler() http.Handler { return a.internal }
 
 // Routes lists the app router's routes.
 func (a *App) Routes() []web.Route { return a.router.Routes() }
+
+// observeSnapshot reports a build's size and each enabled source's state. The
+// _unmanaged pseudo-stack is not a stack; its containers still count.
+func observeSnapshot(m *metrics.Metrics, snap inventory.Snapshot) {
+	stacks, containers := 0, len(snap.Unmanaged)
+	for _, st := range snap.Stacks {
+		if st.Name != inventory.UnmanagedStack {
+			stacks++
+			containers += len(st.Containers)
+		}
+	}
+	m.SetInventory(stacks, containers)
+	up := map[string]bool{}
+	for _, st := range snap.Sources {
+		if st.State != inventory.StateDisabled {
+			up[st.Name] = st.State == inventory.StateOK
+		}
+	}
+	m.SetSources(up)
+}
